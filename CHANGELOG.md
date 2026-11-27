@@ -8,7 +8,18 @@ Dates for published releases use Europe/Berlin.
 
 ## [Unreleased]
 
+- **The station keeps making new programming when background upkeep hits a snag.** A connection cut off while refreshing the charts, or a cached song file moved at the wrong moment, could leave Mamma Mi Radio repeating its fallback audio until a restart. Now that upkeep simply tries again later and the show goes on.
+
+- **Song requests are size-checked before the station reads them.** A listener still waiting out the 30-second pause between requests is answered straight away, and an oversized request is turned away with a friendly note to trim it and send it again. One huge request can no longer make the stream stutter for everyone listening.
+
+- **Admin controls are protected from other websites open on the same computer.** On a standalone install, a page from another site in your browser can no longer stop, skip or purge the station or change your API keys behind your back. The dashboard, curl, scripts and Home Assistant automations keep working as before; if the dashboard ever says a change was not accepted, reload /admin and try again.
+
+- **Time checks name the minute you actually hear them.** Mamma Mi Radio prepares each time check a few minutes ahead, so the host used to announce a clock time that was already 4 to 15 minutes old by the time it aired. The station now counts the song on air and everything queued ahead, so "Sono le 14 e 11" really means 14:11, including across midnight.
+
+- **Saved keys can no longer run commands when the station starts.** On a standalone install, a pasted key containing anything other than the letters, digits and punctuation real keys use is now turned away with a plain message instead of being written to `.env`, where the start scripts would have treated it as shell code. Nothing is saved until the key is clean; copy it again from your provider and paste it in.
+
 - **An unplayed Jamendo song no longer triggers a fresh download every half hour.** When a prepared Jamendo song goes unused for 30 minutes, the station now waits until music is actually requested before preparing the next one, instead of downloading and discarding tracks around the clock.
+
 - **Ready-to-play songs no longer need their original download.** When a song’s original download has been cleared, the station can reuse its verified prepared copy instead of trying to fetch it again. Source permissions and audio checks still apply.
 
 - **Hosts and voices talk to Anthropic and OpenAI through the current SDKs.** The station now runs the Anthropic 1.x and OpenAI 3.x Python SDKs, which bring their own HTTP transport (httpx2). Request logging from that transport is quietened the same way as before, so nothing new appears in the logs at the default level.
@@ -404,7 +415,7 @@ First listen, then home context. v2.17 makes the station easier to start and giv
 
 - **Home Assistant context now adapts to each home.** The add-on scores prompt-safe
   entities from the full Home Assistant state snapshot instead of only using a
-  hardcoded apartment list, so newly paired devices can contribute ambient radio
+  hardcoded entity list, so newly paired devices can contribute ambient radio
   context without code changes. Location, camera, alarm, and free-text helper
   entities plus secret-shaped attributes are filtered before prompt assembly;
   who's home stays as simple home/away (never location) so the hosts can still
@@ -716,7 +727,7 @@ entrypoint `mammamiradio.main:app` and Docker invocations are unaffected.
 
 ### Added
 
-- **Jamendo `country` and `order` filters — Italian-trending music as the default Jamendo source.** Two new fields in `[playlist]`: `jamendo_country` (ISO 3166-1 alpha-3, e.g. `"ITA"`, `"DEU"`, `"FRA"`; empty disables the filter) and `jamendo_order` (`popularity_week` | `popularity_month` | `popularity_total` | `releasedate_desc` | empty for default). Both are also overridable via `JAMENDO_COUNTRY` / `JAMENDO_ORDER` env vars, validated at config load (3-letter uppercase for country, known-set for order). The Jamendo API URL builder threads them as `country=` and `order=` query params; the persisted `jamendo://playlist?...` round-trip URL encodes them so reload via `/api/playlist/load` reproduces the same fetch (round-trip test guards). `radio.toml` ships with `jamendo_country = "ITA"` and `jamendo_order = "popularity_week"` — Italian-trending music is now the actual Jamendo result, not "any-country pop". Same engine + different `country=` is the foundation for future country-specific radio "skins" (mammamiradio/ITA → faux-german-radio/DEU, etc.). Replaces the yt-dlp charts dance for the most common path: properly licensed, no `MAMMAMIRADIO_ALLOW_YTDLP` toggle. Python defaults stay empty for backward compat — existing radio.toml files without these fields get the prior behavior.
+- **Jamendo `country` and `order` filters — Italian-trending music as the default Jamendo source.** Two new fields in `[playlist]`: `jamendo_country` (ISO 3166-1 alpha-3, e.g. `"ITA"`, `"DEU"`, `"FRA"`; empty disables the filter) and `jamendo_order` (`popularity_week` | `popularity_month` | `popularity_total` | `releasedate_desc` | empty for default). Both are also overridable via `JAMENDO_COUNTRY` / `JAMENDO_ORDER` env vars, validated at config load (3-letter uppercase for country, known-set for order). The Jamendo API URL builder threads them as `country=` and `order=` query params; the persisted `jamendo://playlist?...` round-trip URL encodes them so reload via `/api/playlist/load` reproduces the same fetch (round-trip test guards). `radio.toml` ships with `jamendo_country = "ITA"` and `jamendo_order = "popularity_week"` — Italian-trending music is now the actual Jamendo result, not "any-country pop". Same engine + different `country=` is the foundation for country-specific stations built on the same engine (for example `DEU` or `FRA` music). Replaces the yt-dlp charts dance for the most common path: properly licensed, no `MAMMAMIRADIO_ALLOW_YTDLP` toggle. Python defaults stay empty for backward compat — existing radio.toml files without these fields get the prior behavior.
 - **README rewritten as a 30-second product pitch**: repo guidance now lists four proposal principles every change should pass. New principle: a new reader should understand the product in 30 seconds or less, and the source tree should support the same clarity.
 - **Repository restructure plan**: a file-by-file doc maps the move from 27 flat files to 7 subpackages (`core`, `audio`, `playlist`, `hosts`, `home`, `scheduling`, `web`), mirrors the test tree, consolidates root docs under `docs/`, and rewrites README to a 30-second pitch.
 - **Regia Screen 2 — live queue view**: queue rendering from `queued_segments`, break-structure card, skip-current and purge-all controls, inline search against `/api/search`, and per-item removal via the new `POST /api/queue/remove` endpoint. Replaces the browser `confirm()` panic dialog with an in-page CSS overlay that doesn't drop the stream. Drag-to-reorder is deferred (asyncio.Queue is not random-access). The Regia design language now lives on `/admin` — see Removed below for the standalone `/regia` route cleanup.
@@ -1026,7 +1037,7 @@ UI truth and playback safety fixes — five admin and log fixes, plus a normaliz
 - **Coffee machine mood**: `classify_home_mood` now returns "Caffè in preparazione" when coffee machine power exceeds 50W at any time of day (not just morning via switch check).
 - **Qualitative power formatting**: `_format_state` now translates coffee machine power to `in funzione / riscaldamento / fredda` and total household power to `casa tranquilla / normale / tutto acceso` instead of raw watts.
 - **Mood prompt examples**: `_MOOD_EXAMPLES` in `scriptwriter.py` now covers all 11 moods including the 6 previously uncovered (Caffè in preparazione, La casa si sta svegliando, Stanno svegliandosi, Il robot sta pulendo, Casa vuota, Qualcuno sta facendo la doccia).
-- **Deeper HA context**: 10 new entities (room-level light groups, power sensors, star projectors, terrace lights). 4 new mood classifications (Atmosfera rilassata, Lavatrice in funzione, Serata sotto le stelle, La casa si sta svegliando). Terrace lights reactive trigger.
+- **Deeper HA context**: 10 new entities (light groups, power sensors, ambient and outdoor lighting). 4 new mood classifications (Atmosfera rilassata, Lavatrice in funzione, Serata sotto le stelle, La casa si sta svegliando). Outdoor-lights reactive trigger.
 - **Casa dashboard card**: Ambient awareness card showing HA mood, weather, and recent events on the listener dashboard. Appears only when HA is connected and has data. Fades in/out with eyebrow pulse on updates. WCAG AA compliant.
 - **`ha_moments` API**: `/public-status` now includes `ha_moments` object with mood, weather, and last event (person-filtered, staleness-guarded). `/status` includes full `ha_details` for admin.
 - **Tiered HA prompt references**: When a mood scene is active, hosts may reference up to 2 home details (mood counts toward cap). Weather-mood fusion instruction when both are present.
