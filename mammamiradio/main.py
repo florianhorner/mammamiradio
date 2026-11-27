@@ -39,6 +39,7 @@ from mammamiradio.core.first_listen import (
     capture_first_listen_install_origin,
     migrate_first_listen_install_origin,
 )
+from mammamiradio.core.logging_setup import configure_logging, stamp_uvicorn_handlers
 from mammamiradio.core.models import GenerationWasteReason, PlaylistSource, SourceReadinessEvidence, StationState
 from mammamiradio.core.sync import init_db
 from mammamiradio.home.atomic_json import prune_stale_atomic_json_tmp_files
@@ -108,11 +109,7 @@ from mammamiradio.web.streamer import (
     run_playback_loop,
 )
 
-logging.basicConfig(
-    level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
-    format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
-    datefmt="%H:%M:%S",
-)
+configure_logging()
 
 
 def _configure_http_logging() -> None:
@@ -348,6 +345,10 @@ def _admit_restart_handoff(queue: asyncio.Queue, state: StationState, config) ->
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
+    # A script that imports this module and then calls uvicorn.run gets
+    # uvicorn's handlers installed after the import-time pass, so stamp them
+    # again here: its lines carry the shared format from startup onward.
+    stamp_uvicorn_handlers()
     await startup()
     yield
     await shutdown()

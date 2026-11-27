@@ -8,6 +8,8 @@ Dates for published releases use Europe/Berlin.
 
 ## [Unreleased]
 
+- **Log lines now carry a date and time.** App, web server and add-on startup lines in the Home Assistant log tab start with `YYYY-MM-DD HH:MM:SS+ZZZZ`, so you can match them to what you heard on air.
+
 - **The station keeps making new programming when background upkeep hits a snag.** A connection cut off while refreshing the charts, or a cached song file moved at the wrong moment, could leave Mamma Mi Radio repeating its fallback audio until a restart. Now that upkeep simply tries again later and the show goes on.
 
 - **Song requests are size-checked before the station reads them.** A listener still waiting out the 30-second pause between requests is answered straight away, and an oversized request is turned away with a friendly note to trim it and send it again. One huge request can no longer make the stream stutter for everyone listening.
