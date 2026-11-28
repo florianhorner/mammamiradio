@@ -11,7 +11,6 @@ from __future__ import annotations
 import logging
 import os
 
-from uvicorn.config import LOGGING_CONFIG
 from uvicorn.logging import AccessFormatter, DefaultFormatter
 
 LOG_FORMAT = "%(asctime)s [%(name)s] %(levelname)s: %(message)s"
@@ -19,9 +18,11 @@ DATE_FORMAT = "%Y-%m-%d %H:%M:%S%z"
 
 UVICORN_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
 # uvicorn's stock formatters: its own class paired with its own format string.
+# Written out, not read from uvicorn.config.LOGGING_CONFIG: a launcher may edit
+# that dict before the app is imported, and its format must not count as stock.
 _UVICORN_STOCK_FORMATTERS = {
-    (DefaultFormatter, LOGGING_CONFIG["formatters"]["default"]["fmt"]),
-    (AccessFormatter, LOGGING_CONFIG["formatters"]["access"]["fmt"]),
+    (DefaultFormatter, "%(levelprefix)s %(message)s"),
+    (AccessFormatter, '%(levelprefix)s %(client_addr)s - "%(request_line)s" %(status_code)s'),
 }
 
 

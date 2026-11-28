@@ -130,6 +130,38 @@ def test_formatter_with_a_non_string_format_is_kept(restore_logging):
     assert uv.handlers[-1].formatter is custom
 
 
+@pytest.mark.parametrize(
+    ("edit", "expected"),
+    [
+        (
+            "LOGGING_CONFIG['formatters']['access']['fmt'] = '%(levelprefix)s %(client_addr)s %(status_code)s'",
+            {"uvicorn": "stamped", "uvicorn.access": "kept"},
+        ),
+        (
+            "LOGGING_CONFIG['formatters']['default'] = {'()': 'logging.Formatter', 'format': 'MINE %(message)s'}",
+            {"uvicorn": "kept", "uvicorn.access": "stamped"},
+        ),
+    ],
+)
+def test_default_log_config_edited_before_import_is_kept(edit, expected):
+    # A launcher may edit uvicorn's default config in place, for example to keep URLs out of the access log.
+    script = (
+        "import logging, uvicorn\n"
+        "from uvicorn.config import LOGGING_CONFIG\n"
+        f"{edit}\n"
+        "uvicorn.Config('mammamiradio.main:app', access_log=True)\n"
+        "names = ('uvicorn', 'uvicorn.access')\n"
+        "before = {n: logging.getLogger(n).handlers[0].formatter for n in names}\n"
+        "import mammamiradio.main\n"
+        "for n in names:\n"
+        "    same = logging.getLogger(n).handlers[0].formatter is before[n]\n"
+        "    print('RESULT', n, 'kept' if same else 'stamped')\n"
+    )
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True, timeout=120)
+    seen = dict(line.split()[1:] for line in result.stdout.splitlines() if line.startswith("RESULT "))
+    assert seen == expected, result.stdout + result.stderr
+
+
 def test_stock_formats_match_what_uvicorn_installs(restore_logging):
     # Guards the stock-format lookup against a uvicorn release that changes its defaults.
     import uvicorn
