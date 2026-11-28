@@ -1638,8 +1638,9 @@ def _continuity_slot_seconds(state: StationState, *, self_heal: bool = True) -> 
         # Queue replacement can park an admitted Air Next break in this slot.
         # A status read measures it; only a transport mutation settles its retry.
         if self_heal:
-            state.continuity_slot = None
-            _discard_queued_segment(state, slot, reason=GenerationWasteReason.STALE_PLAYED_TRACK_REF)
+            if not _is_continuity_reservation(slot):
+                _discard_queued_segment(state, slot, reason=GenerationWasteReason.STALE_PLAYED_TRACK_REF)
+            _discard_continuity_slot(state)
         return 0.0
     if not _indexed_audio_path_is_file(slot.path):
         if self_heal:
@@ -6401,9 +6402,6 @@ async def run_playback_loop(app) -> None:
                 segment = _stamp_playback_gap_fill(segment, state)
 
         segment_metadata = segment.metadata if isinstance(segment.metadata, dict) else {}
-        # Air Next ownership follows an admitted break even when a live control
-        # moves it from the queue to the capacity-exempt slot.
-        counted_in_produced = pulled_from_queue or segment.air_next_force_revision is not None
         admitted_on_current_timeline = segment_metadata.get(
             _CONTINUITY_ADMISSION_EPOCH
         ) == state.continuity_epoch and bool(segment_metadata.get(_CONTINUITY_RESERVATION_FLAG))
@@ -6449,7 +6447,7 @@ async def run_playback_loop(app) -> None:
             state.record_discard(
                 segment,
                 reason=GenerationWasteReason.STALE_CONTINUITY,
-                already_counted_in_produced=counted_in_produced,
+                already_counted_in_produced=pulled_from_queue,
             )
             _drop_segment_moment_receipts(state, segment, GenerationWasteReason.STALE_CONTINUITY)
             _settle_discarded_selection_handoff(
@@ -6487,7 +6485,7 @@ async def run_playback_loop(app) -> None:
             state.record_discard(
                 segment,
                 reason=GenerationWasteReason.LISTENER_SESSION_STALE,
-                already_counted_in_produced=counted_in_produced,
+                already_counted_in_produced=pulled_from_queue,
             )
             _drop_segment_moment_receipts(state, segment, GenerationWasteReason.LISTENER_SESSION_STALE)
             _settle_discarded_selection_handoff(
@@ -6511,7 +6509,7 @@ async def run_playback_loop(app) -> None:
             state.record_discard(
                 segment,
                 reason=GenerationWasteReason.SESSION_STOPPED,
-                already_counted_in_produced=counted_in_produced,
+                already_counted_in_produced=pulled_from_queue,
             )
             _drop_segment_moment_receipts(state, segment, GenerationWasteReason.SESSION_STOPPED)
             _settle_discarded_selection_handoff(
@@ -6532,7 +6530,7 @@ async def run_playback_loop(app) -> None:
             state.record_discard(
                 segment,
                 reason=GenerationWasteReason.STALE_PLAYED_TRACK_REF,
-                already_counted_in_produced=counted_in_produced,
+                already_counted_in_produced=pulled_from_queue or segment.air_next_force_revision is not None,
             )
             _drop_segment_moment_receipts(state, segment, GenerationWasteReason.STALE_PLAYED_TRACK_REF)
             _settle_discarded_selection_handoff(
@@ -6558,7 +6556,7 @@ async def run_playback_loop(app) -> None:
             state.record_discard(
                 segment,
                 reason=GenerationWasteReason.PLAYBACK_ADMISSION_DENIED,
-                already_counted_in_produced=counted_in_produced,
+                already_counted_in_produced=pulled_from_queue,
             )
             _drop_segment_moment_receipts(state, segment, GenerationWasteReason.PLAYBACK_ADMISSION_DENIED)
             _settle_discarded_selection_handoff(
@@ -6577,7 +6575,7 @@ async def run_playback_loop(app) -> None:
             state.record_discard(
                 segment,
                 reason=GenerationWasteReason.OPERATOR_PURGE,
-                already_counted_in_produced=counted_in_produced,
+                already_counted_in_produced=pulled_from_queue,
             )
             _drop_segment_moment_receipts(state, segment, GenerationWasteReason.OPERATOR_PURGE)
             _settle_discarded_selection_handoff(
@@ -6604,7 +6602,7 @@ async def run_playback_loop(app) -> None:
             state.record_discard(
                 segment,
                 reason=music_discard_reason,
-                already_counted_in_produced=counted_in_produced,
+                already_counted_in_produced=pulled_from_queue,
             )
             _drop_segment_moment_receipts(state, segment, music_discard_reason)
             _settle_discarded_selection_handoff(segment_queue, state, segment, reason=music_discard_reason)
@@ -6724,7 +6722,11 @@ async def run_playback_loop(app) -> None:
                         state.record_discard(
                             segment,
                             reason=pre_air_discard_reason,
-                            already_counted_in_produced=counted_in_produced,
+                            already_counted_in_produced=pulled_from_queue
+                            or (
+                                pre_air_discard_reason == GenerationWasteReason.STALE_PLAYED_TRACK_REF
+                                and segment.air_next_force_revision is not None
+                            ),
                         )
                         _drop_segment_moment_receipts(state, segment, pre_air_discard_reason)
                         listener_request_reservation_released = True
@@ -6780,7 +6782,7 @@ async def run_playback_loop(app) -> None:
                                 state.record_discard(
                                     segment,
                                     reason=GenerationWasteReason.LISTENER_SESSION_STALE,
-                                    already_counted_in_produced=counted_in_produced,
+                                    already_counted_in_produced=pulled_from_queue,
                                 )
                                 companionship_discard_recorded = True
                             logger.info(
@@ -6829,7 +6831,7 @@ async def run_playback_loop(app) -> None:
                                 state.record_discard(
                                     segment,
                                     reason=GenerationWasteReason.LISTENER_SESSION_STALE,
-                                    already_counted_in_produced=counted_in_produced,
+                                    already_counted_in_produced=pulled_from_queue,
                                 )
                                 companionship_discard_recorded = True
                                 logger.info("Abandoning companionship cue because no listener accepted its first chunk")
@@ -7043,7 +7045,7 @@ async def run_playback_loop(app) -> None:
                 state.record_discard(
                     segment,
                     reason=GenerationWasteReason.LISTENER_SESSION_STALE,
-                    already_counted_in_produced=counted_in_produced,
+                    already_counted_in_produced=pulled_from_queue,
                 )
             if selected_playback_epoch is not None and state.playback_epoch == selected_playback_epoch:
                 state.current_stream_audible = False
