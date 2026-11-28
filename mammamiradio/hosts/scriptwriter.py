@@ -18,7 +18,7 @@ import re
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import cycle, pairwise
 from typing import TYPE_CHECKING, Any
 
@@ -495,6 +495,7 @@ class BanterCommit:
     exchange_shape_id: str | None = None
     exchange_shape_skip_reason: str | None = None
     exchange_lore_id: str | None = None
+    restore_air_next_directive: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
 
     def apply_queue_acceptance(self, state: StationState) -> None:
         """Apply synchronous mutations at the successful queue boundary."""
@@ -542,6 +543,7 @@ def _banter_commit(
     exchange_shape_id: str | None = None,
     exchange_shape_skip_reason: str | None = None,
     exchange_lore_id: str | None = None,
+    restore_air_next_directive: Callable[[], bool] | None = None,
 ) -> BanterCommit | ListenerRequestCommit | None:
     if (
         heading_announcement is None
@@ -554,6 +556,7 @@ def _banter_commit(
         and exchange_shape_id is None
         and exchange_shape_skip_reason is None
         and exchange_lore_id is None
+        and restore_air_next_directive is None
     ):
         return listener_request
     return BanterCommit(
@@ -568,6 +571,7 @@ def _banter_commit(
         exchange_shape_id=exchange_shape_id,
         exchange_shape_skip_reason=exchange_shape_skip_reason,
         exchange_lore_id=exchange_lore_id,
+        restore_air_next_directive=restore_air_next_directive,
     )
 
 
@@ -2634,6 +2638,41 @@ def _retire_disabled_home_directive(state: StationState, config: StationConfig) 
     state.ha_running_gag_moment_id = ""
 
 
+def _consume_banter_directive(
+    state: StationState, config: StationConfig, submission_guard: Callable[[], bool] | None
+) -> Callable[[], bool]:
+    """Consume the one-shot, retaining a private, conditional return of its original receipt."""
+    directive = state.ha_pending_directive
+    source = state.ha_pending_directive_source
+    moment_id = state.ha_pending_directive_moment_id
+    home_generation = state.home_context_policy_generation
+    state.ha_pending_directive = state.ha_pending_directive_source = state.ha_pending_directive_moment_id = ""
+    state.banter_directive_revision += 1
+    revision = state.banter_directive_revision
+
+    def restore() -> bool:
+        if state.ha_pending_directive or state.banter_directive_revision != revision:
+            return False
+        if source not in {"operator", "skip_bit"}:
+            if (
+                not config.homeassistant.enabled
+                or not config.homeassistant.context_enabled
+                or state.home_context_policy_generation != home_generation
+            ):
+                return False
+            try:
+                if submission_guard is not None and not submission_guard():
+                    return False
+            except Exception:
+                return False
+        state.ha_pending_directive = directive
+        state.ha_pending_directive_source = source
+        state.ha_pending_directive_moment_id = moment_id
+        return True
+
+    return restore
+
+
 async def write_banter(
     state: StationState,
     config: StationConfig,
@@ -2891,7 +2930,7 @@ specific person has arrived, returned, tuned in, or is being identified.
         bindings=(state.home_authorization or HomeAuthorization.narrow()).bindings,
     )
     pending_directive = _sanitize_prompt_data(raw_pending_directive, max_len=300)
-    consumed_pending_directive = False
+    restore_directive = None
     if pending_directive:
         reactive_block = f"""
 HIGH PRIORITY — HOME EVENT DIRECTIVE:
@@ -2913,10 +2952,7 @@ Make this the focus of this banter break. It happened just now — react natural
             or state.urgent_interrupt_force_next_revision is not None
         )
         if not is_interrupt:
-            state.ha_pending_directive = ""
-            state.ha_pending_directive_moment_id = ""
-            state.ha_pending_directive_source = ""
-            consumed_pending_directive = True
+            restore_directive = _consume_banter_directive(state, config, submission_guard)
 
     # Record Hunt narration has its own one-shot slot. It is planned after the
     # higher-priority prompt opportunities below, so it never clobbers a real
@@ -3441,6 +3477,7 @@ Return JSON:
             exchange_shape_id=exchange_shape_id,
             exchange_shape_skip_reason=exchange_shape_skip_reason,
             exchange_lore_id=exchange_lore_id,
+            restore_air_next_directive=restore_directive if playback_tracks else None,
         )
 
     except asyncio.CancelledError:
@@ -3465,28 +3502,8 @@ Return JSON:
         # lines would air wearing the moment's id and mint a false "aired"
         # receipt (pre-ship coverage audit, P0).
         state.last_banter_ritual_moment_id = ""
-        submission_revoked = False
-        if submission_guard is not None:
-            try:
-                submission_revoked = not submission_guard()
-            except Exception:
-                # A broken privacy predicate cannot authorize restoration.
-                submission_revoked = True
-        restore_source_is_explicit_non_home = raw_pending_directive_source in {"operator", "skip_bit"}
-        restore_pending_directive = not submission_revoked or restore_source_is_explicit_non_home
-        if consumed_pending_directive and not state.ha_pending_directive and restore_pending_directive:
-            state.ha_pending_directive = raw_pending_directive
-            # The receipt id travels with the directive in both directions: a
-            # failed generation restores both, so the elected row is never
-            # orphaned — it airs with the retry instead.
-            state.ha_pending_directive_moment_id = raw_pending_directive_moment_id
-            state.ha_pending_directive_source = raw_pending_directive_source
-        elif consumed_pending_directive and submission_revoked and not restore_source_is_explicit_non_home:
-            # A Home privacy cutover can race the fallback path after this
-            # iteration consumed its one-shot.  Empty/HA/timer sources are Home
-            # owned and must stay retired across the next producer iteration;
-            # only explicit operator/skip-bit work survives the cutover.
-            logger.info("Discarded consumed Home directive after submission revocation")
+        if restore_directive is not None:
+            restore_directive()
         if heading_announcement_commit is not None and raw_heading is not None:
             current_heading = state.heading
             if current_heading is not None and current_heading.id == raw_heading.id:

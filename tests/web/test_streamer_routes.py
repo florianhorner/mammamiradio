@@ -864,7 +864,9 @@ async def test_exact_packaged_banter_rechecks_its_audible_predecessor(tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("predecessor_change", ["skipped", "before_selection", "during_prelude"])
+@pytest.mark.parametrize(
+    "predecessor_change", ["skipped", "before_selection", "during_prelude", "parked_during_prelude"]
+)
 @pytest.mark.parametrize("newer_directive", [None, "pending", "consumed"])
 async def test_air_next_rechecks_song_at_listener_boundary(tmp_path, monkeypatch, predecessor_change, newer_directive):
     app = _make_test_app()
@@ -883,6 +885,7 @@ async def test_air_next_rechecks_song_at_listener_boundary(tmp_path, monkeypatch
     audio = b"that was Heard"
     path = tmp_path / "back-announcement.mp3"
     path.write_bytes(audio)
+    released = asyncio.Event()
     segment = Segment(
         type=SegmentType.BANTER,
         path=path,
@@ -890,14 +893,18 @@ async def test_air_next_rechecks_song_at_listener_boundary(tmp_path, monkeypatch
         metadata={"queue_id": "air-next", AIR_NEXT_PREDECESSOR_EPOCH_KEY: expected_epoch},
         air_next_force_revision=consumed_revision,
         ephemeral=False,
+        release_callback=released.set,
     )
     other = Segment(
         type=SegmentType.MUSIC, path=tmp_path / "second.mp3", duration_sec=2.0, metadata={"title": "Second"}
     )
     if predecessor_change == "before_selection":
         state.on_stream_segment_selected(other)
-    app.state.queue.put_nowait(segment)
-    state.queued_segments = [{"id": "air-next", "type": "banter"}]
+    if predecessor_change == "parked_during_prelude":
+        state.continuity_slot = segment
+    else:
+        app.state.queue.put_nowait(segment)
+        state.queued_segments = [{"id": "air-next", "type": "banter"}]
     if newer_directive is not None:
         state.set_force_next(SegmentType.NEWS_FLASH)
         if newer_directive == "pending":
@@ -921,6 +928,7 @@ async def test_air_next_rechecks_song_at_listener_boundary(tmp_path, monkeypatch
 
     task = asyncio.create_task(run_playback_loop(app))
     try:
+        await asyncio.wait_for(released.wait(), timeout=2.0)
         await asyncio.wait_for(app.state.queue.join(), timeout=2.0)
         if predecessor_change == "skipped":
             assert listener_queue.get_nowait() == audio
@@ -9049,6 +9057,86 @@ async def test_successful_resume_delivers_listener_bytes_within_two_seconds(tmp_
 
 
 @pytest.mark.asyncio
+async def test_restart_after_stop_resumes_listener_and_skips_stale_air_next(tmp_path, monkeypatch):
+    from mammamiradio import main
+    from mammamiradio.web.streamer import _audio_generator
+
+    app = _make_test_app()
+    config = app.state.config
+    config.cache_dir = tmp_path
+    config.tmp_dir = tmp_path / "scratch"
+    marker = tmp_path / "session_stopped.flag"
+    marker.touch()
+    monkeypatch.setattr(main, "app", app)
+    monkeypatch.setattr(main, "load_config", lambda: config)
+    monkeypatch.setattr(main, "fetch_startup_playlist", lambda *_args, **_kwargs: ([], None, ""))
+    monkeypatch.setattr(main, "prewarm_first_segment", AsyncMock())
+    monkeypatch.setattr(main, "run_producer", AsyncMock())
+
+    def clip(kind, title, payload):
+        path = tmp_path / f"{title}.mp3"
+        path.write_bytes(payload)
+        return Segment(type=kind, path=path, duration_sec=2, metadata={"title": title}, ephemeral=False)
+
+    await main.startup()
+    connected = asyncio.Event()
+    request = MagicMock(app=app)
+
+    async def is_disconnected():
+        connected.set()
+        return False
+
+    request.is_disconnected = is_disconnected
+    stream = _audio_generator(request, prelude=False)
+    first_bytes = asyncio.create_task(anext(stream))
+    try:
+        await asyncio.wait_for(connected.wait(), timeout=2)
+        state = app.state.station_state
+        assert state.listeners_active == 1 and state.session_stopped and marker.exists()
+        assert state.audible_playback_epoch == 0 and not first_bytes.done()
+        cached = _write_indexed_cache_track(
+            tmp_path, "norm_resume.mp3", title="Resume", artist="Band", duration=1, state=state
+        )
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            assert (await client.post("/api/resume")).status_code == 200
+            assert await asyncio.wait_for(first_bytes, timeout=2) == cached.read_bytes()
+            assert not marker.exists() and not state.session_stopped
+
+            app.state.queue.put_nowait(clip(SegmentType.MUSIC, "First", b"first song"))
+            assert await asyncio.wait_for(anext(stream), timeout=2) == b"first song"
+            speech = clip(SegmentType.BANTER, "Credit", b"That was First")
+            speech.metadata["air_next"] = True
+            speech.metadata[AIR_NEXT_PREDECESSOR_EPOCH_KEY] = state.audible_playback_epoch
+            state.set_force_next(SegmentType.BANTER)
+            state.clear_force_next()
+            speech.air_next_force_revision = state.force_next_revision
+
+            # Second reaches the listener before the credit prepared for First.
+            app.state.queue.put_nowait(clip(SegmentType.MUSIC, "Second", b"S" * 65536))
+            app.state.queue.put_nowait(speech)
+            app.state.queue.put_nowait(clip(SegmentType.MUSIC, "Third", b"third song"))
+            assert (await asyncio.wait_for(anext(stream), timeout=2)).startswith(b"S")
+            assert state.audible_playback_epoch != speech.metadata[AIR_NEXT_PREDECESSOR_EPOCH_KEY]
+            assert (await client.post("/api/skip")).json() == {"ok": True, "bridged": False}
+            assert state.discard_by_reason[GenerationWasteReason.STALE_PLAYED_TRACK_REF] == 1
+            assert state.force_next is SegmentType.BANTER
+            # Packets of the interrupted song can already be in the listener's buffer.
+            async with asyncio.timeout(2):
+                async for packet in stream:
+                    if packet == b"third song":
+                        break
+                    assert packet == b"S" * len(packet)
+                else:
+                    pytest.fail("the listener disconnected before the replacement song")
+    finally:
+        first_bytes.cancel()
+        await asyncio.gather(first_bytes, return_exceptions=True)
+        await stream.aclose()
+        await main.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_stop_and_resume_move_the_marker_on_disk(tmp_path):
     """Persistence is the session boundary — assert the boundary, not just the flag.
 
@@ -9081,7 +9169,8 @@ async def test_stop_and_resume_move_the_marker_on_disk(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_assetless_running_station_synthesizes_through_producer_queue_playback_listener(tmp_path):
+@pytest.mark.parametrize("stale_break", [False, True], ids=["forced-banter", "air-next-retry"])
+async def test_assetless_running_station_synthesizes_through_producer_queue_playback_listener(tmp_path, stale_break):
     """A running station may recover asynchronously even though Resume cannot."""
     from mammamiradio.audio.tts import TTSUnavailableError
     from mammamiradio.scheduling.producer import run_producer
@@ -9092,7 +9181,25 @@ async def test_assetless_running_station_synthesizes_through_producer_queue_play
     config.cache_dir = tmp_path
     config.tmp_dir = tmp_path
     state.playlist.clear()
-    state.force_next = SegmentType.BANTER
+    state.set_force_next(SegmentType.BANTER)
+    if stale_break:
+        state.on_stream_segment(
+            Segment(type=SegmentType.MUSIC, path=tmp_path / "first.mp3", metadata={"title": "First"})
+        )
+        state.clear_force_next()
+        stale_path = tmp_path / "outdated.mp3"
+        stale_path.write_bytes(b"superseded speech")
+        app.state.queue.put_nowait(
+            Segment(
+                type=SegmentType.BANTER,
+                path=stale_path,
+                metadata={AIR_NEXT_PREDECESSOR_EPOCH_KEY: state.audible_playback_epoch},
+                air_next_force_revision=state.force_next_revision,
+            )
+        )
+        state.on_stream_segment(
+            Segment(type=SegmentType.MUSIC, path=tmp_path / "second.mp3", metadata={"title": "Second"})
+        )
     _listener_id, listener_queue = app.state.stream_hub.subscribe()
     missing_assets = tmp_path / "missing-demo-assets"
     synthesized = tmp_path / "recovery_sweeper.mp3"
@@ -9124,9 +9231,15 @@ async def test_assetless_running_station_synthesizes_through_producer_queue_play
         patch("mammamiradio.scheduling.producer.validate_segment_audio"),
         patch("mammamiradio.scheduling.producer._probe_segment_duration", return_value=1.0),
     ):
-        producer_task = asyncio.create_task(run_producer(app.state.queue, state, config, app.state.skip_event))
         playback_task = asyncio.create_task(run_playback_loop(app))
+        tasks = [playback_task]
         try:
+            if stale_break:
+                await asyncio.wait_for(app.state.queue.join(), timeout=1)
+                assert listener_queue.empty()
+                assert state.discard_by_reason[GenerationWasteReason.STALE_PLAYED_TRACK_REF] == 1
+                assert state.force_next is state.operator_force_pending is SegmentType.BANTER
+            tasks.append(asyncio.create_task(run_producer(app.state.queue, state, config, app.state.skip_event)))
             chunk = await asyncio.wait_for(listener_queue.get(), timeout=2.0)
             deadline = time.monotonic() + 1.0
             while not state.current_stream_audible:
@@ -9135,11 +9248,11 @@ async def test_assetless_running_station_synthesizes_through_producer_queue_play
                 await asyncio.sleep(0)
             audible_committed = True
         finally:
-            producer_task.cancel()
-            playback_task.cancel()
-            await asyncio.gather(producer_task, playback_task, return_exceptions=True)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
-    assert chunk
+    assert chunk.startswith(b"assetless synthesized recovery")
     assert synthesized.exists() is False, "ephemeral synthesized recovery should be cleaned after playback"
     assert audible_committed is True
     assert state.last_air_monotonic is not None
@@ -10015,6 +10128,79 @@ async def test_skip_controls_bridge_after_discarding_stale_companionship_only_ru
     )
     assert app.state.queue._unfinished_tasks == 0
     await asyncio.wait_for(app.state.queue.join(), timeout=1.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parked", [False, True], ids=["queue", "continuity-slot"])
+@pytest.mark.parametrize(
+    ("song_changed", "has_replacement"),
+    [(False, False), (True, False), (True, True)],
+    ids=["current", "stale", "stale-with-replacement"],
+)
+async def test_skip_and_status_check_air_next_song_before_counting_runway(
+    tmp_path, monkeypatch, parked, song_changed, has_replacement
+):
+    app = _make_test_app()
+    state = app.state.station_state
+    app.state.config.cache_dir = tmp_path
+    monkeypatch.setattr("mammamiradio.web.streamer._DEMO_ASSETS_DIR", tmp_path / "no-recovery-assets")
+    state.on_stream_segment(
+        Segment(SegmentType.MUSIC, tmp_path / "first.mp3", duration_sec=40, metadata={"title": "First"})
+    )
+    epoch = state.audible_playback_epoch
+    state.set_force_next(SegmentType.BANTER)
+    state.clear_force_next()
+    path = tmp_path / "announcement.mp3"
+    path.write_bytes(b"announcement")
+    speech = Segment(
+        type=SegmentType.BANTER,
+        path=path,
+        duration_sec=20,
+        metadata={"queue_id": "announcement", "air_next": True, AIR_NEXT_PREDECESSOR_EPOCH_KEY: epoch},
+        air_next_force_revision=state.force_next_revision,
+    )
+    if parked:
+        state.continuity_slot = speech
+    else:
+        app.state.queue.put_nowait(speech)
+        state.queued_segments = [{"id": "announcement", "type": "banter"}]
+    if song_changed:
+        state.on_stream_segment(
+            Segment(SegmentType.MUSIC, tmp_path / "next.mp3", duration_sec=40, metadata={"title": "Next"})
+        )
+    if has_replacement:
+        replacement = tmp_path / "replacement.mp3"
+        replacement.write_bytes(b"replacement")
+        app.state.queue.put_nowait(Segment(SegmentType.MUSIC, replacement, duration_sec=30))
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        public = (await client.get("/public-status")).json()
+        admin = (await client.get("/status")).json()
+        for payload in (public, admin):
+            assert payload["playback_actions"] == {
+                "skip_ready": True,
+                "skip_would_bridge": song_changed and not (parked and has_replacement),
+            }
+        expected_buffer = 30 if has_replacement else 0
+        if not parked and not song_changed:
+            expected_buffer += speech.duration_sec
+        assert admin["buffered_audio_sec"] == expected_buffer
+        assert not speech.released
+        assert state.force_next is None
+        result = (await client.post("/api/skip")).json()
+
+    assert result == {"ok": True, "bridged": song_changed and not has_replacement}
+    if song_changed:
+        assert state.discard_by_reason[GenerationWasteReason.STALE_PLAYED_TRACK_REF] == 1
+        assert state.force_next is (SegmentType.BANTER if has_replacement else SegmentType.MUSIC)
+        assert state.operator_force_pending is SegmentType.BANTER
+        assert speech.released
+        assert app.state.queue.qsize() == int(has_replacement)
+        assert state.continuity_slot is None
+    else:
+        assert not speech.released
+        assert state.force_next is None
+        assert not state.discard_by_reason
 
 
 @pytest.mark.asyncio

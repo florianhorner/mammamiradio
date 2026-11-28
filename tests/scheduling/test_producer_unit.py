@@ -4116,6 +4116,106 @@ async def test_air_next_banter_uses_the_listener_audible_song(tmp_path, scenario
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("boundary", "change"),
+    [
+        ("render", "none"),
+        ("queue", "none"),
+        ("queue", "replacement"),
+        ("queue", "replacement_consumed"),
+        ("queue", "revocation"),
+        ("queue", "entity_mute"),
+        ("queue", "superseding_force"),
+    ],
+)
+async def test_air_next_retries_only_the_still_authorized_home_directive(tmp_path, boundary, change):
+    from mammamiradio.hosts.scriptwriter import write_banter
+    from mammamiradio.scheduling.queue_mutations import drop_segment_moment_receipts
+    from mammamiradio.web.streamer import _clear_home_context_usage
+
+    state = _make_state()
+    config = _make_config()
+    config.tmp_dir = config.cache_dir = tmp_path
+    config.homeassistant.enabled = config.homeassistant.context_enabled = True
+    config.ha_token = ""
+    queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=8)
+    store = state.moment_store = _moment_store()
+    receipt = store.record(lane="next_break", family="test_event", public_label="Event")
+    directive = "Cover the opening bell."
+    source = "ha:binary_sensor.synthetic_event"
+    state.ha_pending_directive = directive
+    state.ha_pending_directive_source = source
+    state.ha_pending_directive_moment_id = receipt
+
+    def play(track):
+        state.on_stream_segment(
+            Segment(SegmentType.MUSIC, _fake_path(), metadata={"title": track.title, "artist": track.artist})
+        )
+
+    play(state.playlist[0])
+    state.set_force_next(SegmentType.BANTER)
+    state.operator_force_pending = SegmentType.BANTER
+    prompts = []
+
+    def generate(*, prompt, **kwargs):
+        prompts.append(prompt)
+        return {"lines": [{"host": config.hosts[0].name, "text": "Did you hear that bell?"}]}
+
+    def synthesize(*args, **kwargs):
+        if boundary == "render" and len(prompts) == 1:
+            play(state.playlist[1])
+        return _fake_path()
+
+    with (
+        patch(f"{SCRIPTWRITER_MODULE}._generate_json_response_with_language_guard", side_effect=generate),
+        patch(f"{SCRIPTWRITER_MODULE}.write_transition", return_value=(config.hosts[0], "Next up.", None)),
+        patch(f"{PRODUCER_MODULE}.synthesize", new_callable=AsyncMock, return_value=_fake_path()),
+        patch(f"{PRODUCER_MODULE}.synthesize_dialogue", new_callable=AsyncMock, side_effect=synthesize),
+        patch(f"{PRODUCER_MODULE}._try_crossfade", new_callable=AsyncMock, return_value=_fake_path()),
+        patch(f"{PRODUCER_MODULE}.concat_files", return_value=_fake_path()),
+        patch(f"{PRODUCER_MODULE}._apply_talk_bed", new_callable=AsyncMock, return_value=_fake_path()),
+    ):
+        await _run_until_queued(queue, state, config)
+        segment = queue.get_nowait()
+        if boundary == "queue":
+            assert segment.metadata["ritual_moment_id"] == receipt
+            assert not state.ha_pending_directive
+            play(state.playlist[1])
+            if change in ("replacement", "replacement_consumed"):
+                state.ha_pending_directive = "Cover a newer event."
+                state.ha_pending_directive_source = "operator"
+                if change == "replacement_consumed":
+                    await write_banter(state, config)
+                    assert "Cover a newer event." in prompts[-1]
+            elif change == "revocation":
+                state.home_context_policy_generation += 1
+            elif change == "entity_mute":
+                _clear_home_context_usage(state, config, "binary_sensor.synthetic_event")
+            elif change == "superseding_force":
+                state.operator_force_pending = SegmentType.NEWS_FLASH
+                state.set_force_next(SegmentType.NEWS_FLASH)
+            reason = GenerationWasteReason.STALE_PLAYED_TRACK_REF
+            state.record_discard(segment, reason, already_counted_in_produced=True)
+            drop_segment_moment_receipts(state, segment, reason)
+            if change != "none":
+                assert state.ha_pending_directive == ("Cover a newer event." if change == "replacement" else "")
+                assert store.rows[0].status == "dropped"
+                expected_force = SegmentType.NEWS_FLASH if change == "superseding_force" else SegmentType.BANTER
+                assert state.force_next is expected_force
+                return
+            assert (state.ha_pending_directive, state.ha_pending_directive_source) == (directive, source)
+            assert state.ha_pending_directive_moment_id == receipt
+            await _run_until_queued(queue, state, config)
+            segment = queue.get_nowait()
+
+    assert len(prompts) == 2
+    assert all(directive in prompt for prompt in prompts)
+    assert segment.metadata["ritual_moment_id"] == receipt
+    assert not state.ha_pending_directive
+    assert store.rows[0].status == "elected"
+
+
+@pytest.mark.asyncio
 async def test_transition_failure_recovers_listener_pin_from_successful_banter_sibling():
     state = _make_state()
     config = _make_config()

@@ -897,6 +897,7 @@ class Segment:
     # Revision after the producer consumed an operator request that names a predecessor.
     # Queue-only ownership follows the segment through egress without entering status metadata.
     air_next_force_revision: int | None = field(default=None, repr=False, compare=False)
+    restore_air_next_directive: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
     _playback_started: bool = field(default=False, init=False, repr=False, compare=False)
     _audible_committed: bool = field(default=False, init=False, repr=False, compare=False)
     _released: bool = field(default=False, init=False, repr=False, compare=False)
@@ -1458,6 +1459,8 @@ class StationState:
     ha_weather_arc: str = ""
     # Phase 4: pending reactive directive (consumed after one use)
     ha_pending_directive: str = ""
+    # Consuming a newer one-shot or a hard entity mute retires any older retry.
+    banter_directive_revision: int = 0
     # Moment Receipt id travelling WITH the pending directive (ritual lanes
     # only; empty for radio-event/reactive/skip directives, which have no
     # receipt in v1). Set and cleared strictly alongside ha_pending_directive.
@@ -2174,18 +2177,8 @@ class StationState:
         # rejection cannot leave a claimed companionship cue retryable.
         metadata = segment.metadata if isinstance(segment.metadata, dict) else {}
         self.release_listener_request_admitted_reservation(segment)
-        if (
-            reason == GenerationWasteReason.STALE_PLAYED_TRACK_REF
-            and already_counted_in_produced
-            and segment.air_next_force_revision == self.force_next_revision
-            and not self.session_stopped
-            and self.force_next is None
-            and self.operator_force_pending is None
-        ):
-            # The admitted copy missed its audible boundary. Keep the operator's request
-            # alive only while its consumed revision still owns the next-segment directive.
-            self.set_force_next(segment.type)
-            self.operator_force_pending = segment.type
+        if reason == GenerationWasteReason.STALE_PLAYED_TRACK_REF and already_counted_in_produced:
+            self.retry_stale_air_next(segment, admitted=True)
         if metadata.get("listener_session_cue") == "companionship":
             cue_epoch = metadata.get("listener_session_epoch")
             if isinstance(cue_epoch, int) and not isinstance(cue_epoch, bool):
@@ -2610,6 +2603,23 @@ class StationState:
         self.music_admission_changed.set()
         self.jamendo_base_music_since_last = 0
         return True
+
+    def retry_stale_air_next(self, segment: Segment, *, admitted: bool) -> None:
+        """Retry a discarded credit while this segment still owns the operator request."""
+        if (
+            segment.air_next_force_revision is None
+            or segment.air_next_force_revision != self.force_next_revision
+            or self.session_stopped
+            or self.force_next is not None
+            or self.operator_force_pending is not (None if admitted else segment.type)
+        ):
+            return
+        self.set_force_next(segment.type)
+        self.operator_force_pending = segment.type
+        if segment.restore_air_next_directive is not None and segment.restore_air_next_directive():
+            # The pending directive owns its receipt again. Discard bookkeeping
+            # must only demote the receipts that stayed on the rejected copy.
+            segment.metadata.pop("ritual_moment_id", None)
 
     def set_force_next(self, value: SegmentType | None) -> int:
         """Replace the next-segment directive and return its ownership revision.

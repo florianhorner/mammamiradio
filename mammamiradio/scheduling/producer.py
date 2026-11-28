@@ -8380,6 +8380,9 @@ async def _run_producer_inner(
                             playback_tracks=playback_tracks,
                             submission_guard=_home_submission_guard,
                         )
+                        # The stock bulletin never refers to the preceding song.
+                        if text == _sw._news_flash_fallback(config):
+                            predecessor_epoch = None
                         _gen_ok = True
                     finally:
                         state.end_gen(ok=_gen_ok)
@@ -9678,6 +9681,8 @@ async def _run_producer_inner(
                 if predecessor_epoch is not None:
                     segment.metadata[AIR_NEXT_PREDECESSOR_EPOCH_KEY] = predecessor_epoch
                     segment.air_next_force_revision = consumed_force_clear_revision
+                    if isinstance(banter_commit, _sw.BanterCommit):
+                        segment.restore_air_next_directive = banter_commit.restore_air_next_directive
 
                 def _front_insert_stale_check(_segment: Segment = segment) -> str | None:
                     if reason := _enqueue_stale_reason():
@@ -9705,18 +9710,14 @@ async def _run_producer_inner(
                 ):
                     if _home_fact_id and _home_fact_director is not None:
                         _home_fact_director.release(_home_fact_queue_id, fact_id=_home_fact_id or None)
-                    _drop_segment_moment_receipts(state, segment, "generation_failed", "front-insert-failed")
                     _abandon_banter_commit(state, banter_commit)
                     reason = _enqueue_rejection_reason(state, segment, _front_insert_stale_check)
                     if is_operator_forced and state.operator_force_pending is seg_type:
-                        if (
-                            reason == GenerationWasteReason.STALE_PLAYED_TRACK_REF
-                            and state.force_next is None
-                            and state.force_next_revision == consumed_force_clear_revision
-                        ):
-                            state.set_force_next(seg_type)
-                        elif state.force_next is not seg_type:
+                        if reason == GenerationWasteReason.STALE_PLAYED_TRACK_REF:
+                            state.retry_stale_air_next(segment, admitted=False)
+                        if state.force_next is not seg_type:
                             state.operator_force_pending = None
+                    _drop_segment_moment_receipts(state, segment, "generation_failed", "front-insert-failed")
                     state.finish_render_timing("discarded", reason=reason or GenerationWasteReason.AIR_NEXT_OVERFLOW)
                     await _sleep_post_failure_backoff(post_failure_backoff)
                     continue

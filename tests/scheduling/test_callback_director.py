@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from mammamiradio.core.config import load_config
-from mammamiradio.core.models import Segment, SegmentType, StationState, Track
+from mammamiradio.core.models import AIR_NEXT_PREDECESSOR_EPOCH_KEY, Segment, SegmentType, StationState, Track
 from mammamiradio.hosts.ad_creative import AdBrand, AdPart, AdScript, AdVoice
 from mammamiradio.hosts.verbal_gag_ledger import VerbalGagLedger
 from mammamiradio.scheduling.producer import run_producer
@@ -62,6 +62,65 @@ async def _run_until_queued(queue, state, config, timeout: float = 5.0):
             await task
         except asyncio.CancelledError:
             pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("writer", ["no_model", "model_error", "generated"])
+async def test_air_next_news_retries_only_song_dependent_copy(tmp_path, writer):
+    state = _make_state()
+    config = _make_config(tmp_path)
+    queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=1)
+    first, second = state.playlist
+
+    def play(track):
+        state.on_stream_segment(
+            Segment(
+                type=SegmentType.MUSIC,
+                path=tmp_path / f"{track.spotify_id}.mp3",
+                duration_sec=track.duration_ms / 1000,
+                metadata={"title": track.title, "artist": track.artist},
+            )
+        )
+
+    play(first)
+    state.set_force_next(SegmentType.NEWS_FLASH)
+    state.operator_force_pending = SegmentType.NEWS_FLASH
+    rendered = []
+
+    async def synthesize(text, _voice, path, **_kwargs):
+        if not rendered:
+            play(second)
+        rendered.append(text)
+        path.write_bytes(b"audio")
+        return path
+
+    with (
+        patch(f"{SCRIPTWRITER_MODULE}.has_script_llm", return_value=writer != "no_model"),
+        patch(
+            f"{SCRIPTWRITER_MODULE}._generate_json_response_with_language_guard",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("writer unavailable") if writer == "model_error" else None,
+            return_value={"text": "The evening bulletin is on the air."},
+        ) as model,
+        patch(f"{MODULE}.synthesize", side_effect=synthesize),
+        patch(f"{MODULE}._try_crossfade", side_effect=lambda path, *_args, **_kwargs: path),
+        patch(f"{MODULE}._apply_talk_bed", side_effect=lambda path, *_args, **_kwargs: path),
+        patch(f"{MODULE}.fetch_home_context", new_callable=AsyncMock),
+    ):
+        await _run_until_queued(queue, state, config)
+
+    flash = queue.get_nowait()
+    assert flash.type is SegmentType.NEWS_FLASH
+    if writer == "generated":
+        assert len(rendered) == 2
+        assert first.display in model.await_args_list[0].kwargs["prompt"]
+        assert second.display in model.await_args_list[1].kwargs["prompt"]
+        assert flash.metadata[AIR_NEXT_PREDECESSOR_EPOCH_KEY] == state.audible_playback_epoch
+    else:
+        assert len(rendered) == 1
+        assert model.await_count == (1 if writer == "model_error" else 0)
+        assert AIR_NEXT_PREDECESSOR_EPOCH_KEY not in flash.metadata
+        assert flash.air_next_force_revision is None
 
 
 @pytest.mark.asyncio
