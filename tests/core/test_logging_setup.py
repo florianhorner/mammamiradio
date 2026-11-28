@@ -121,6 +121,15 @@ def test_custom_format_on_a_uvicorn_formatter_class_is_kept(restore_logging, log
         assert "token" not in stream.getvalue()
 
 
+def test_formatter_with_a_non_string_format_is_kept(restore_logging):
+    # JSON formatters keep a dict or list as their format; looking one up must not raise.
+    custom = logging.Formatter("%(message)s")
+    custom._fmt = {"message": "%(message)s"}  # type: ignore[assignment]
+    uv, _ = _uvicorn_style_handler("uvicorn", custom)
+    configure_logging()
+    assert uv.handlers[-1].formatter is custom
+
+
 def test_stock_formats_match_what_uvicorn_installs(restore_logging):
     # Guards the stock-format lookup against a uvicorn release that changes its defaults.
     import uvicorn

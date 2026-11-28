@@ -51,5 +51,8 @@ def stamp_uvicorn_handlers() -> None:
     for name in UVICORN_LOGGERS:
         for handler in logging.getLogger(name).handlers:
             formatter = handler.formatter
-            if (type(formatter), getattr(formatter, "_fmt", None)) in _UVICORN_STOCK_FORMATTERS:
+            # No public accessor exists for a formatter's format string. A JSON
+            # formatter may hold a dict there, which is custom by definition.
+            fmt = getattr(formatter, "_fmt", None)
+            if isinstance(fmt, str) and (type(formatter), fmt) in _UVICORN_STOCK_FORMATTERS:
                 handler.setFormatter(logging.Formatter(LOG_FORMAT, DATE_FORMAT))
