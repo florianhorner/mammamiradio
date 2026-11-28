@@ -1272,9 +1272,12 @@ The interactive explainer (`docs/explainer/`) publishes to GitHub Pages at
 The one-time setup (**Settings → Pages → Source: "GitHub Actions"**) is
 already done; it is listed here because a deploy job fails with a
 Pages-not-enabled error if it is ever switched back. The deploy job also
-carries `if: github.ref == 'refs/heads/main'`, so a `workflow_dispatch` from
-any other ref builds and tests but does not publish. The page is static, reads
-no Home Assistant data, and streams nothing — it is not the live station.
+carries
+`if: github.ref == 'refs/heads/main' && github.repository == 'florianhorner/mammamiradio'`,
+so a `workflow_dispatch` from any other ref builds and tests but does not
+publish, and a fork or other copy of the repository never deploys. The page is
+static, reads no Home Assistant data, and streams nothing — it is not the live
+station.
 
 **The trigger is a path filter, so a change outside it publishes nothing.**
 The filter is `docs/explainer/**` plus the workflow's own path, matching
