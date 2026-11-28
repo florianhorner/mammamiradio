@@ -3081,6 +3081,15 @@ class StationState:
         self.last_state_change_at = now
         return True
 
+    def air_next_predecessor_is_current(self, segment: Segment) -> bool:
+        """A generated credit is valid until another segment reaches the listener."""
+        metadata = segment.metadata
+        if not isinstance(metadata, dict) or AIR_NEXT_PREDECESSOR_EPOCH_KEY not in metadata:
+            return True
+        epoch = metadata[AIR_NEXT_PREDECESSOR_EPOCH_KEY]
+        # A skip clears the snapshot for taste accounting but preserves its audible epoch.
+        return type(epoch) is int and epoch > 0 and epoch == self.audible_playback_epoch
+
     def audible_music_for_air_next(self) -> Track | None:
         """Identify the immediate listener-audible predecessor for a front insertion."""
         stream = self._last_audible_stream

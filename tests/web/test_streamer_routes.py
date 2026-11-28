@@ -10179,7 +10179,7 @@ async def test_skip_and_status_check_air_next_song_before_counting_runway(
         for payload in (public, admin):
             assert payload["playback_actions"] == {
                 "skip_ready": True,
-                "skip_would_bridge": song_changed and not (parked and has_replacement),
+                "skip_would_bridge": song_changed and not has_replacement,
             }
         expected_buffer = 30 if has_replacement else 0
         if not parked and not song_changed:

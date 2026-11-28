@@ -94,7 +94,6 @@ from mammamiradio.core.first_listen_show import (
 )
 from mammamiradio.core.listener_session import ListenerSessionCueState
 from mammamiradio.core.models import (
-    AIR_NEXT_PREDECESSOR_EPOCH_KEY,
     LISTENER_REQUEST_DEDICATION_QUEUE_ID_KEY,
     LISTENER_REQUEST_FORCE_REVISION_KEY,
     LISTENER_REQUEST_HANDOFF_TOKEN_KEY,
@@ -1310,15 +1309,7 @@ def _segment_is_listener_reserved(state: StationState, segment: Segment) -> bool
 
 def _speech_predecessor_is_current(state: StationState, segment: Segment) -> bool:
     """Recheck the audible predecessor claimed by generated or packaged speech."""
-
-    metadata = segment.metadata if isinstance(segment.metadata, dict) else {}
-    if AIR_NEXT_PREDECESSOR_EPOCH_KEY in metadata:
-        epoch = metadata[AIR_NEXT_PREDECESSOR_EPOCH_KEY]
-        # A skip clears the snapshot used for taste accounting. Its audible
-        # epoch remains the predecessor until another segment reaches a listener.
-        if type(epoch) is not int or epoch <= 0 or epoch != state.audible_playback_epoch:
-            return False
-    return _packaged_banter_predecessor_is_current(state, segment)
+    return state.air_next_predecessor_is_current(segment) and _packaged_banter_predecessor_is_current(state, segment)
 
 
 def _packaged_banter_predecessor_is_current(state: StationState, segment: Segment) -> bool:
@@ -1684,7 +1675,12 @@ def _claim_continuity_slot(state: StationState) -> Segment | None:
 
 
 def _playable_runway_available(
-    q, state: StationState, *, self_heal: bool = True, exclude_segment: Segment | None = None
+    q,
+    state: StationState,
+    *,
+    self_heal: bool = True,
+    exclude_segment: Segment | None = None,
+    skip_unplayable_prefix: bool = False,
 ) -> bool:
     """Return whether cutting the current segment has ready audio behind it.
 
@@ -1692,13 +1688,15 @@ def _playable_runway_available(
     callers (status snapshots) pass ``False`` so evaluating runway can never
     mutate ``state.continuity_slot``.
     """
-    # Mirror ``run_playback_loop``: the capacity-exempt slot is only consumed
-    # once the real queue is empty. A non-empty queue means the next audio the
-    # loop pulls is ``queued[0]`` — never the slot — so gate strictly on the
-    # head there instead of letting a ready slot mask an unplayable head.
-    queued = [segment for segment in getattr(q, "_queue", ()) if segment is not exclude_segment]
-    if queued:
-        return _segment_is_immediately_playable(state, queued[0])
+    # Playback takes the physical head first. Skip discards an unplayable
+    # prefix before deciding whether it needs a bridge. Preview that decision
+    # in status without removing anything or spending its retry.
+    for segment in getattr(q, "_queue", ()):
+        if segment is exclude_segment:
+            continue
+        playable = _segment_is_immediately_playable(state, segment)
+        if playable or not skip_unplayable_prefix:
+            return playable
     slot = state.continuity_slot
     return bool(
         slot is not None
@@ -12301,7 +12299,9 @@ def _public_status_payload(request: Request, *, include_etag_revision: bool = Fa
             "skip_ready": _now_streaming_is_real_media(state),
             "skip_would_bridge": bool(
                 _now_streaming_is_real_media(state)
-                and not _playable_runway_available(request.app.state.queue, state, self_heal=False)
+                and not _playable_runway_available(
+                    request.app.state.queue, state, self_heal=False, skip_unplayable_prefix=True
+                )
             ),
         },
         "ha_moments": ha_moments,

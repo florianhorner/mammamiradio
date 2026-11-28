@@ -1000,31 +1000,62 @@ async def test_recover_local_rotation_never_clobbers_a_concurrent_source_switch(
 def test_producer_buffered_seconds_uses_real_queue_and_fails_safe():
     from mammamiradio.scheduling import producer
 
+    state = StationState()
     queue: asyncio.Queue[Segment] = asyncio.Queue()
-    assert producer._producer_buffered_seconds(queue) == 0.0
+    assert producer._producer_buffered_seconds(queue, state) == 0.0
     queue.put_nowait(Segment(type=SegmentType.MUSIC, path=Path("/tmp/a.mp3"), duration_sec=0.0))
     queue.put_nowait(Segment(type=SegmentType.MUSIC, path=Path("/tmp/b.mp3"), duration_sec=12.24))
-    assert producer._producer_buffered_seconds(queue) == 12.2
+    assert producer._producer_buffered_seconds(queue, state) == 12.2
 
     class QueueWithoutInternal:
         pass
 
-    assert producer._producer_buffered_seconds(QueueWithoutInternal()) == 0.0  # type: ignore[arg-type]
+    assert producer._producer_buffered_seconds(QueueWithoutInternal(), state) == 0.0  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("changed", [False, True], ids=["current-song", "changed-song"])
+def test_time_check_and_runway_count_only_current_air_next_audio(changed):
+    from mammamiradio.scheduling import producer
+
+    state = StationState(audible_playback_epoch=2 if changed else 1)
+    queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=8)
+    queue.put_nowait(Segment(SegmentType.BANTER, Path("credit.mp3"), 30.0, {AIR_NEXT_PREDECESSOR_EPOCH_KEY: 1}))
+    queue.put_nowait(Segment(SegmentType.MUSIC, Path("song.mp3"), 215.0))
+
+    expected_seconds = 215.0 if changed else 245.0
+    assert producer._time_check_lead_seconds(queue, state, air_next=False, now_ts=100.0) == expected_seconds
+    assert producer._time_check_lead_seconds(queue, state, air_next=True, now_ts=100.0) == 0.0
+    with patch.object(producer, "RUNWAY_FLOOR_SECONDS", 240):
+        assert producer._should_defer_for_runway(queue, state, lookahead_segments=4) == (changed, expected_seconds)
+        assert producer._runway_fill_needed(queue, state) is changed
+
+
+def test_time_check_counts_packaged_credit_after_its_queued_starter():
+    from mammamiradio.core.spoken_assets import PACKAGED_BANTER_PREDECESSOR_STARTER_ID_KEY
+    from mammamiradio.scheduling import producer
+
+    queue: asyncio.Queue[Segment] = asyncio.Queue()
+    starter = {"source_kind": "starter", "provider_track_id": "recording"}
+    credit = {PACKAGED_BANTER_PREDECESSOR_STARTER_ID_KEY: "recording"}
+    queue.put_nowait(Segment(SegmentType.MUSIC, Path("song.mp3"), 215.0, starter))
+    queue.put_nowait(Segment(SegmentType.BANTER, Path("credit.mp3"), 30.0, credit))
+    assert producer._time_check_lead_seconds(queue, StationState(), air_next=False, now_ts=100.0) == 245.0
 
 
 def test_runway_governor_defers_until_observable_queue_is_full():
     from mammamiradio.scheduling import producer
 
+    state = StationState()
     queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=4)
     queue.put_nowait(Segment(type=SegmentType.MUSIC, path=Path("/tmp/a.mp3"), duration_sec=79.0))
     with patch.object(producer, "RUNWAY_FLOOR_SECONDS", 240):
-        should_defer, buffered = producer._should_defer_for_runway(queue, lookahead_segments=4)
+        should_defer, buffered = producer._should_defer_for_runway(queue, state, lookahead_segments=4)
         assert should_defer is True
         assert buffered == 79.0
 
         queue.put_nowait(Segment(type=SegmentType.MUSIC, path=Path("/tmp/b.mp3"), duration_sec=79.0))
         queue.put_nowait(Segment(type=SegmentType.MUSIC, path=Path("/tmp/c.mp3"), duration_sec=79.0))
-        should_defer, buffered = producer._should_defer_for_runway(queue, lookahead_segments=4)
+        should_defer, buffered = producer._should_defer_for_runway(queue, state, lookahead_segments=4)
         assert should_defer is False
         assert buffered == 237.0
 
@@ -1032,23 +1063,25 @@ def test_runway_governor_defers_until_observable_queue_is_full():
 def test_runway_fill_needed_uses_extra_queue_capacity():
     from mammamiradio.scheduling import producer
 
+    state = StationState()
     queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=4)
     queue.put_nowait(Segment(type=SegmentType.MUSIC, path=Path("/tmp/a.mp3"), duration_sec=79.0))
     queue.put_nowait(Segment(type=SegmentType.MUSIC, path=Path("/tmp/b.mp3"), duration_sec=79.0))
 
     with patch.object(producer, "RUNWAY_FLOOR_SECONDS", 240):
-        assert producer._runway_fill_needed(queue) is True
+        assert producer._runway_fill_needed(queue, state) is True
         queue.put_nowait(Segment(type=SegmentType.MUSIC, path=Path("/tmp/c.mp3"), duration_sec=79.0))
         queue.put_nowait(Segment(type=SegmentType.MUSIC, path=Path("/tmp/d.mp3"), duration_sec=1.0))
-        assert producer._runway_fill_needed(queue) is False
+        assert producer._runway_fill_needed(queue, state) is False
 
 
 def test_runway_governor_allows_when_floor_is_unobservable():
     from mammamiradio.scheduling import producer
 
+    state = StationState()
     queue: asyncio.Queue[Segment] = asyncio.Queue()
     with patch.object(producer, "RUNWAY_FLOOR_SECONDS", 240):
-        should_defer, buffered = producer._should_defer_for_runway(queue, lookahead_segments=1)
+        should_defer, buffered = producer._should_defer_for_runway(queue, state, lookahead_segments=1)
     assert should_defer is False
     assert buffered == 0.0
 

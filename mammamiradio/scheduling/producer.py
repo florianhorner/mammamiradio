@@ -4031,12 +4031,17 @@ def _clip_is_serviceable(path: Path) -> bool:
         return False
 
 
-def _producer_buffered_seconds(queue: asyncio.Queue[Segment]) -> float:
-    """Return ready-audio seconds from the real producer queue."""
-    internal = getattr(queue, "_queue", None)
-    if internal is None:
-        return 0.0
-    return buffered_audio_seconds(seg.duration_sec for seg in list(internal))
+def _producer_buffered_seconds(
+    queue: asyncio.Queue[Segment], state: StationState, *, before_air_next: bool = False
+) -> float:
+    """Sum queued seconds up to the insertion point, excluding stale Air Next credits."""
+    durations = []
+    for segment in getattr(queue, "_queue", None) or ():
+        if before_air_next and not segment.metadata.get(URGENT_INTERRUPT_PRIORITY_KEY):
+            break
+        if state.air_next_predecessor_is_current(segment):
+            durations.append(segment.duration_sec)
+    return buffered_audio_seconds(durations)
 
 
 def _on_air_remaining_seconds(state: StationState, now_ts: float) -> float:
@@ -4072,14 +4077,7 @@ def _time_check_lead_seconds(
     of the segment on air.
     """
     on_air = _on_air_remaining_seconds(state, now_ts)
-    if not air_next:
-        return on_air + _producer_buffered_seconds(queue)
-    ahead: list[float | None] = []
-    for queued in list(getattr(queue, "_queue", None) or ()):
-        if not queued.metadata.get(URGENT_INTERRUPT_PRIORITY_KEY):
-            break
-        ahead.append(queued.duration_sec)
-    return on_air + buffered_audio_seconds(ahead)
+    return on_air + _producer_buffered_seconds(queue, state, before_air_next=air_next)
 
 
 def _projected_air_time(now: datetime.datetime, lead_seconds: float) -> datetime.datetime:
@@ -4108,17 +4106,19 @@ def _max_observable_runway_slots(queue: asyncio.Queue[Segment], lookahead_segmen
     return max(0, int(lookahead_segments) - 1)
 
 
-def _runway_fill_needed(queue: asyncio.Queue[Segment]) -> bool:
+def _runway_fill_needed(queue: asyncio.Queue[Segment], state: StationState) -> bool:
     """Whether the producer should keep filling past lookahead to build seconds runway."""
-    if RUNWAY_FLOOR_SECONDS <= 0 or _producer_buffered_seconds(queue) >= RUNWAY_FLOOR_SECONDS:
+    if RUNWAY_FLOOR_SECONDS <= 0 or _producer_buffered_seconds(queue, state) >= RUNWAY_FLOOR_SECONDS:
         return False
     maxsize = int(getattr(queue, "maxsize", 0) or 0)
     return maxsize > 0 and queue.qsize() < maxsize
 
 
-def _should_defer_for_runway(queue: asyncio.Queue[Segment], lookahead_segments: int) -> tuple[bool, float]:
+def _should_defer_for_runway(
+    queue: asyncio.Queue[Segment], state: StationState, lookahead_segments: int
+) -> tuple[bool, float]:
     """Return whether optional speech should yield to music, plus observed seconds."""
-    buffered = _producer_buffered_seconds(queue)
+    buffered = _producer_buffered_seconds(queue, state)
     if RUNWAY_FLOOR_SECONDS <= 0 or buffered >= RUNWAY_FLOOR_SECONDS:
         return False, buffered
 
@@ -6622,7 +6622,7 @@ async def _run_producer_inner(
 
         if (
             queue.qsize() >= config.pacing.lookahead_segments
-            and not _runway_fill_needed(queue)
+            and not _runway_fill_needed(queue, state)
             and state.force_next is None
             and state.chaos_pending is None
             and state.urgent_interrupt_force_next_revision is None
@@ -6758,7 +6758,7 @@ async def _run_producer_inner(
             seg_type = next_segment_type_for(state, config)
             natural_banter_candidate = seg_type == SegmentType.BANTER
             if seg_type in _RUNWAY_GOVERNED_TYPES:
-                should_defer, buffered = _should_defer_for_runway(queue, config.pacing.lookahead_segments)
+                should_defer, buffered = _should_defer_for_runway(queue, state, config.pacing.lookahead_segments)
                 if should_defer:
                     logger.info(
                         "Runway governor: %.0fs buffered < %ds floor; airing music instead of %s",
@@ -9689,9 +9689,9 @@ async def _run_producer_inner(
                         return reason
                     if not _home_fact_policy_is_current(_segment):
                         return GenerationWasteReason.OPERATOR_PURGE
-                    epoch = _segment.metadata.get(AIR_NEXT_PREDECESSOR_EPOCH_KEY)
-                    if epoch is not None and (
-                        epoch != state.audible_playback_epoch or _air_next_has_preceding_speech(queue, state)
+                    if not state.air_next_predecessor_is_current(_segment) or (
+                        AIR_NEXT_PREDECESSOR_EPOCH_KEY in _segment.metadata
+                        and _air_next_has_preceding_speech(queue, state)
                     ):
                         return GenerationWasteReason.STALE_PLAYED_TRACK_REF
                     return None
