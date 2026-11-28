@@ -4175,7 +4175,8 @@ async def test_air_next_retries_only_the_still_authorized_home_directive(tmp_pat
     store = state.moment_store = _moment_store()
     receipt = store.record(lane="next_break", family="test_event", public_label="Event")
     directive = "Cover the opening bell."
-    source = "ha:binary_sensor.synthetic_event"
+    entity_id = "binary_sensor.example_opening_bell"
+    source = f"ha:{entity_id}"
     state.ha_pending_directive = directive
     state.ha_pending_directive_source = source
     state.ha_pending_directive_moment_id = receipt
@@ -4223,7 +4224,7 @@ async def test_air_next_retries_only_the_still_authorized_home_directive(tmp_pat
             elif change == "revocation":
                 state.home_context_policy_generation += 1
             elif change == "entity_mute":
-                _clear_home_context_usage(state, config, "binary_sensor.synthetic_event")
+                _clear_home_context_usage(state, config, entity_id)
             elif change == "superseding_force":
                 state.operator_force_pending = SegmentType.NEWS_FLASH
                 state.set_force_next(SegmentType.NEWS_FLASH)
