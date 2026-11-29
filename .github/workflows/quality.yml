@@ -428,7 +428,9 @@ jobs:
   coverage-ratchet:
     runs-on: ubuntu-latest
     needs: quality
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    # In a fork or other copy this job would commit floors to that copy's main
+    # and file its issues, so it runs in this repository only.
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && github.repository == 'florianhorner/mammamiradio'
     permissions:
       # Only this main-only job may push computed floors and manage their issues.
       contents: write

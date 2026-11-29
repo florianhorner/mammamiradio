@@ -200,7 +200,8 @@ Coverage must stay above the committed minimums. Two layers enforce this:
 CI enforcement: `.github/workflows/quality.yml` runs `scripts/coverage-ratchet.py`:
 
 - On PRs: `check` mode — fails if any module dropped below its floor.
-- On `main`: `update` mode recomputes the floors and pushes them. If the push is
+- On `main`, in `florianhorner/mammamiradio` only: `update` mode recomputes the
+  floors and pushes them. If the push is
   rejected (protected branch), it opens a `coverage-ratchet-stale` issue with the
   diff: run `make coverage-ratchet` locally, verify the increases, and open a PR
   with `Fixes #<issue number>`. The issue stays open until then, because a later
