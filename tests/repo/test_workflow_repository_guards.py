@@ -27,8 +27,10 @@ cannot read, so a third check requires every job to declare them.
 The guard names the repository literally. After a rename or transfer every
 guarded job is skipped without failing, so ``GUARD`` and the workflows have to
 change together with the repository name. The same goes for the default URL in
-``scripts/fetch-provenance-tags.sh``, the lint job's checkout depth and the
-negated condition of the "Fetch pinned provenance tags" steps in ``quality.yml``.
+``scripts/fetch-provenance-tags.sh``, the lint job's checkout depth, the
+negated condition of the "Fetch pinned provenance tags" steps and the condition
+of the "Audio-pack provenance tags on the base repository" step in
+``quality.yml``.
 """
 
 from __future__ import annotations
