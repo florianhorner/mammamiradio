@@ -200,15 +200,24 @@ Coverage must stay above the committed minimums. Two layers enforce this:
 CI enforcement: `.github/workflows/quality.yml` runs `scripts/coverage-ratchet.py`:
 
 - On PRs: `check` mode — fails if any module dropped below its floor.
-- On `main`: `update` mode recomputes the floors and pushes them. If the push is
+- On `main`, in `florianhorner/mammamiradio` only: `update` mode recomputes the
+  floors and pushes them. If the push is
   rejected (protected branch), it opens a `coverage-ratchet-stale` issue with the
   diff: run `make coverage-ratchet` locally, verify the increases, and open a PR
   with `Fixes #<issue number>`. The issue stays open until then, because a later
   run cannot prove the earlier increase landed. A failed computation opens a
   separate `coverage-ratchet-broken` issue that closes when computation recovers.
-- The `tests` job checks out full git history (`fetch-depth: 0`). The imaging
-  pack provenance test reads generator inputs at the revision pinned in the
-  manifest, which can be older than `HEAD~1`; a shallow clone cannot prove those hashes.
+- The `tests` job checks out full git history and every tag (`fetch-depth: 0`).
+  The imaging pack provenance test reads generator inputs at the revision pinned
+  in the manifest, which a shallow clone cannot prove and which may be reachable
+  only through a `provenance/audio-pack-*` tag. If the validator reports
+  `generator revision … is not in this clone`, run the `git fetch origin tag …`
+  command it prints and rerun the test.
+  In a private copy or a fork, which has none of these tags, the job fetches
+  them from the public repository first (`scripts/fetch-provenance-tags.sh`).
+  The `lint` job checks out full history only in a copy: there the admin-panel
+  standards script's own anonymous fetch of the base branch fails, and the
+  checkout's history provides `origin/<base>` instead.
 
 Local check: `make coverage-check` to verify locally. `make coverage-ratchet` to preview what CI would commit.
 
