@@ -129,10 +129,27 @@ there is a real discipline on top of it:
   `.github/workflows/model-registry-watch.yml` runs `--report` every Monday and
   opens, updates, or closes a `model-registry-watch` issue to surface stale
   stamps and provider drift between cuts.
-  - `scripts/check_model_registry.py` answers two questions about `model_registry.toml` without provider keys. `--age` reads `[models].last_reviewed`, the day a maintainer last *decided* the pins (bump or hold; the comment beside it says which), and fails when the stamp is missing, malformed, in the future, or older than 45 days. The limit is a constant with no override on purpose: the honest escape is the stamp, refreshed only after reading the provider report. `--providers` reads the public Anthropic models overview and per-ID lifecycle table plus OpenAI's models and deprecations pages and classifies every catalog entry as `current`, `legacy`, `unlisted`, `deprecated(<date>)` or `retired`; `--gate drift` (default) fails on anything not current, `--gate liveness` only on deprecated or retired. Exit 2 means the docs could not be read or lost the anchors the parser relies on, so a broken scraper is never green. `--report` runs both checks unconditionally with one combined exit code.
+  - `scripts/check_model_registry.py` answers two questions about `model_registry.toml` without provider keys. `--age` reads `[models].last_reviewed`, the day a maintainer last *decided* the pins (bump or hold; the comment beside it says which), and fails when the stamp is missing, malformed, in the future, or older than 45 days. The limit is a constant with no override on purpose: the honest escape is the stamp, refreshed only after reading the provider report. `--providers` reads the public Anthropic models overview and per-ID lifecycle table plus OpenAI's models and deprecations pages and classifies every catalog entry as `current`, `legacy`, `unlisted`, `deprecated(<date>)` or `retired`; `--gate drift` (default) fails on anything not current, `--gate liveness` only on deprecated or retired. Exit 2 means the docs could not be read or lost the anchors the parser relies on, so a broken scraper is never green. `--gate watch` excludes only valid, explicitly held legacy/unlisted statuses. `--report` runs age and watch unconditionally with one combined exit code. Raw `--providers` drift and release liveness are unchanged.
   - The pre-release section (body in `scripts/model-registry-gate.sh`) reports review age as PASS or FAIL, where a checker failure is a FAIL that blocks the cut, and liveness as PASS, FAIL, or WAIVED with the reason when the provider docs are unreachable or the liveness checker fails. Because `scripts/pre-release-check.sh` also runs in CI on any PR touching `pyproject.toml` (Dependabot included), in CI the section runs only when the diff against `origin/main` changes a version line and notes itself and skips otherwise; under `make pre-release` it always runs, and `MMR_MODEL_REGISTRY_GATE=always` forces it. It is deliberately **not** an every-PR calendar assertion: the normal pytest suite runs the gate's shell contract with committed fixtures, while only a release cut asks whether the real review stamp is still fresh.
-  - The Monday watcher: exit 0 closes any open `model-registry-watch` issue, exit 1 (a stale stamp, or a pin that is no longer current at its provider: legacy, unlisted, deprecated or retired) opens one or comments the week's report on it, and a run that could not read the docs, or crashed before rendering a report, does the same under a title and body naming the watcher rather than a pin, because a broken scraper that stays silent is the one outcome the check exists to prevent.
+  - The Monday watcher: exit 0 means no pending decisions and closes any open `model-registry-watch` issue. Exit 1 (unaccepted drift, invalid/expired holds, lifecycle warnings or an overdue global review) opens one or updates its body and title with a comment when the report changes. The report fingerprint ignores only the running age count, retaining the OK/FAIL transition, review dates, statuses and shutdown dates. Identical findings do not create weekly comments. A broken check uses a watcher-specific title/body and never closes an issue; changed failures still notify.
+  - Deliberate holds live under `[model_watch.holds."provider.key"]` (or `"tts.provider"` for a pinned speech model), with exactly `model_id`, `status`, `reviewed_on`, `review_by` and `reason`. Dates are quoted `YYYY-MM-DD` strings. The label and model ID must match an existing pin; only `legacy` or `unlisted` can be accepted. `review_by` is inclusive and at most 45 days after `reviewed_on`; the same one-day future tolerance as the global stamp applies. A changed non-current status, changed pin, expired date, malformed decision, deprecation or retirement requires attention. A provider restoring a pin to `current` needs no drift decision: the report shows `HOLD INACTIVE` with its unchanged review deadline; normal expiry checks still apply. A hold never skips provider fetching or weakens release liveness. A later `last_reviewed` stamp does not renew a hold. Update or remove holds as part of an actual decision, never merely to silence the watch. The 2026-10-22 decisions are transcribed with their existing 45-day deadline, 2026-12-06, without refreshing the stamp.
   - Self-tests: `bash tests/workflows/test_model_registry_watch.sh`, and the cut-gate shell self-test `tests/workflows/test_model_registry_gate.sh`, which passes alternate registry and fixture paths explicitly to the sourced gate function; the production pre-release call ignores ambient overrides. Fixtures are trimmed real captures under `tests/scripts/fixtures/model_registry/`. Agents never refresh the stamp to make a gate green. Liveness at runtime is separate: a 404 on a retired model trips the provider backoff and the station keeps airing (PR #315).
+- **The cut asks whether the one-key speech cast is still in date.** The shipped
+  cast needs one optional paid speech key, ElevenLabs. That is an interim decision
+  from 2026-10-22, due for review by 2027-04-14. `scripts/pre-release-check.sh`
+  section 12 runs `scripts/check_speech_cast.py --release`. It fails after the
+  review date, or when the review date sits more than 183 days after the decision.
+  Like section 11, it runs in CI only when a PR changes a version line, and always
+  under `make pre-release`. The way past the date is a new listening pass:
+  re-audition the cast, commit a new receipt, then set a new decision and review
+  date in the script. Agents never move the date to make the gate green.
+  - The binding half runs in the test suite on every change.
+    `tests/scripts/test_check_speech_cast.py` requires an accepted row in the
+    committed selection receipt for every airtime-approved ad voice and the
+    station ident. Rows match by the audition tool's candidate ID: provider, voice
+    and render settings. A changed voice or setting therefore needs a new
+    listening row before it can air. Hosts carry their own receipts. The Edge
+    doubles a keyless install airs are not gated by this receipt.
 
 ### Advertised-version guard
 
@@ -143,6 +160,45 @@ there is a real discipline on top of it:
 - `.github/workflows/dependabot-automerge.yml` reads the verdict on Dependabot PR events, config.yaml pushes to main, hourly, and on demand. `fail` disarms and labels affected PRs `cut-window-hold`; `pass` allows verified patch/minor PR events to arm; `unknown` leaves auto-merge unchanged. The sweep only disarms. Test: `bash tests/workflows/test_dependabot_automerge_gate.sh`.
 - Kept out of `pre-release-check.sh` and `make pre-release` on purpose. `quality.yml` runs those on every version-file PR, so a `chore(release): cut X.Y.Z` PR names a version whose image is not built yet and could never go green.
 - Self-test: `bash tests/workflows/test_advertised_version.sh`, hermetic via `MAMMAMIRADIO_TAG_PROBE` plus a `curl` PATH shim. Two cases guard the deadlock from coming back across the whole cut-PR gate closure.
+
+## Provenance tags
+
+Project-authored imaging masters pin their generator inputs to an exact Git
+revision (`generator.revision` in `mammamiradio/assets/imaging/manifest.json`).
+A squash merge can leave that commit reachable from no branch, so a tag named
+`provenance/audio-pack-<first 8 hex of the revision>` keeps it fetchable; today
+that is `provenance/audio-pack-7a903df2`.
+
+- Never delete, move, or force-push a `provenance/audio-pack-*` tag. Nothing
+  enforces this yet: no GitHub tag ruleset covers the pattern, so the tag is
+  protected only by this rule until one is created to block deletion and
+  updates.
+- Re-pinning the pack to a new revision means pushing the matching tag before
+  the PR can merge. The blob check alone would pass on the re-pin PR, because
+  the new commit is still reachable from the PR branch, so the Quality
+  workflow's `tests` job also runs `scripts/check_provenance_tags.py`. For
+  every distinct `generator.revision` it asks this repository (never the
+  clone or a fork) with `git ls-remote` for
+  `refs/tags/provenance/audio-pack-<first 8 hex>` and requires the tag to peel
+  to exactly that commit. A missing tag fails with the `git tag -a` and
+  `git push` commands that fix it; a tag on a different commit fails without
+  suggesting a move, because provenance tags are never moved. The step runs
+  only in this repository, fork pull requests included; a private copy or a
+  fork running its own checks skips it, since it cannot create tags here.
+  Run it locally with `python scripts/check_provenance_tags.py` (default
+  remote `origin`). Whether a red run blocks the merge depends on the
+  branch's required checks, which this page does not record.
+- Once the tag is missing and its commit unreachable, CI fails (in a copy, the
+  fetch step below fails first):
+  `actions/checkout` with `fetch-depth: 0` fetches all tags, and
+  `scripts/validate_audio_asset_pack.py` reports one error that names the
+  tag and the `git fetch origin tag …` fix. It never skips the blob check.
+- A private copy or a fork has none of this repository's tags. There the
+  `tests` and `media-report` jobs first run `scripts/fetch-provenance-tags.sh`,
+  which fetches each missing `provenance/audio-pack-*` tag anonymously from the
+  public repository (the job skips it upstream, where checkout already has the
+  tags). It fails if the tag cannot be fetched or does not lead to the pinned
+  commit, and the validator still checks every blob at that commit.
 
 ## Coordinating parallel workspaces
 

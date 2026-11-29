@@ -894,7 +894,7 @@ input[type="range"]:focus-visible {
 .a-programme .col-host { width: 120px; }
 .a-programme .col-duration { width: 58px; }
 .a-programme .col-action { width: 60px; }
-/* 3-tier responsive (eng review T3): desktop (full) → tablet (progressive
+/* 3-tier responsive: desktop (full) → tablet (progressive
    column hide) → phone cards (<768px, handled in the phone @media below).
    768-1023px: hide Source. ≤880px (still tablet): also hide Durata. */
 @media (min-width: 769px) and (max-width: 1023px) {
@@ -2842,20 +2842,20 @@ body[data-first-listen-entry="complete"] #first-listen-panel{display:none!import
                           <label class="key-field connection-provider"><span>Service to connect</span><select class="input" id="firstListenWritingProvider" onchange="renderFirstListenConnection()"><option value="anthropic">Anthropic</option><option value="openai">OpenAI</option></select></label>
                           <a class="key-help" id="firstListenKeyLink" href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer">Get an Anthropic key ↗</a>
                           <div class="setup-keys">
-                            <label class="key-field" data-writing-provider="anthropic"><span>Anthropic API key</span><input class="input" id="setupAnthropicKey" type="password" placeholder="Leave blank to keep saved key" autocomplete="off" aria-label="Anthropic API key" oninput="updateFirstListenKeySaveState()"></label>
-                            <label class="key-field" data-writing-provider="openai" hidden><span>OpenAI API key</span><input class="input" id="setupOpenaiKey" type="password" placeholder="Leave blank to keep saved key" autocomplete="off" aria-label="OpenAI API key" oninput="updateFirstListenKeySaveState()"></label>
+                            <label class="key-field" data-writing-provider="anthropic"><span>Anthropic API key</span><input class="input" id="setupAnthropicKey" type="password" placeholder="Leave blank to keep saved key" autocomplete="off" aria-label="Anthropic API key" oninput="firstListenKeyEdited()"></label>
+                            <label class="key-field" data-writing-provider="openai" hidden><span>OpenAI API key</span><input class="input" id="setupOpenaiKey" type="password" placeholder="Leave blank to keep saved key" autocomplete="off" aria-label="OpenAI API key" oninput="firstListenKeyEdited()"></label>
                           </div>
                         </section>
                         <section class="setup-sound-lane" data-connection-stage="voices" aria-labelledby="setupVoiceQualityHeading" hidden>
                           <h4 id="setupVoiceQualityHeading">ElevenLabs · studio voices</h4>
                           <p>In the default setup, add an ElevenLabs key to use the studio voices for new conversations. Without it, new conversations use the free voices heard above.</p>
-                          <label class="key-field"><span>ElevenLabs API key</span><input class="input" id="setupElevenlabsKey" type="password" placeholder="Leave blank to keep saved key" autocomplete="off" aria-label="ElevenLabs API key" oninput="updateFirstListenKeySaveState()"></label>
+                          <label class="key-field"><span>ElevenLabs API key</span><input class="input" id="setupElevenlabsKey" type="password" placeholder="Leave blank to keep saved key" autocomplete="off" aria-label="ElevenLabs API key" oninput="firstListenKeyEdited()"></label>
                           <details class="setup-advanced" id="setupPremiumVoices">
                             <summary>Other voice setups</summary>
                             <div class="setup-note">For stations already set up to use OpenAI or Azure voices. Adding these keys alone does not switch Marco and Giulia away from the default voice setup. Azure needs both its key and region.</div>
                             <div class="setup-keys">
-                              <label class="key-field"><span>Azure Speech key</span><input class="input" id="setupAzureSpeechKey" type="password" placeholder="Leave blank to keep saved key" autocomplete="off" aria-label="Azure Speech key" oninput="updateFirstListenKeySaveState()"></label>
-                              <label class="key-field"><span>Azure Speech region</span><input class="input" id="setupAzureSpeechRegion" type="text" placeholder="Leave blank to keep saved region" autocomplete="off" aria-label="Azure Speech region" oninput="updateFirstListenKeySaveState()"></label>
+                              <label class="key-field"><span>Azure Speech key</span><input class="input" id="setupAzureSpeechKey" type="password" placeholder="Leave blank to keep saved key" autocomplete="off" aria-label="Azure Speech key" oninput="firstListenKeyEdited()"></label>
+                              <label class="key-field"><span>Azure Speech region</span><input class="input" id="setupAzureSpeechRegion" type="text" placeholder="Leave blank to keep saved region" autocomplete="off" aria-label="Azure Speech region" oninput="firstListenKeyEdited()"></label>
                             </div>
                           </details>
                         </section>
@@ -2993,7 +2993,7 @@ let _st={}, _caps=null, _capsState='checking', _hostsOk=false, _paceOk=false, _s
 let _nowStart=0, _nowDur=0, _tick=null, _prevNowKey='';
 let _faderDownActive=false, _faderDownSnapshot=null, _resumeFromFaderLabel='';
 let _programmeFilter='all', _lastProgrammeHash='', _lastRunwayHash='';
-// Delayed-commit undo state (eng review T2/E3): destructive queue actions remove
+// Delayed-commit undo state: destructive queue actions remove
 // the row optimistically and defer the backend call by 5s. Undo cancels the
 // pending call; the suppression set keeps status polls from resurrecting the row
 // before commit. There is no inverse endpoint, so deferring the commit is the
@@ -3092,6 +3092,7 @@ const _firstListenUi={
   connectionChecking:false,
   connectionCheckFailed:false,
   keySaveUnconfirmed:false,
+  keySaveRefused:'',
   acknowledgedKeys:[],
   guideKey:'',
   guideButton:null,
@@ -5154,7 +5155,7 @@ const JAMENDO_ERROR_COPY={
 // The blocked row adds a third lever of its own, because a state that never
 // recovers unaided cannot be described by any sentence in this table.
 // There is deliberately no "try different music tags" line: jamendo_tags is a
-// radio.toml key with no env override, no add-on option and no admin field, so
+// radio.toml key with no env override, no add-on setting and no admin field, so
 // on the add-on that advice would name a step the reader cannot take.
 function jamendoFailureHint(code){
   return {
@@ -5798,6 +5799,7 @@ function showFirstListenConnection(stage){
   const projection=firstListenProjection();
   if(!projection.privacyUnlocked||_firstListenUi.keySaving||_firstListenUi.privacySaving)return;
   stopFirstListenGuide();
+  _firstListenUi.keySaveRefused='';
   _firstListenUi.connectionStage=stage;
   _firstListenUi.optionalStep=['writing','voices'].includes(stage)?'ai':'';
   _firstListenUi.reviewStep=projection.privacyReviewed&&!_firstListenUi.optionalStep?'privacy':'';
@@ -5834,6 +5836,7 @@ function firstListenConnectionEvidence(){
   const keys=firstListenConfiguredKeys();
   const caps=_caps?.capabilities||{};
   if(_firstListenUi.keySaving)return{state:'working',label:'Saving connection',detail:'Saving this service. You can continue once the save settles.'};
+  if(_firstListenUi.keySaveRefused)return{state:'blocked',label:'Not saved',detail:_firstListenUi.keySaveRefused};
   if(_firstListenUi.keySaveUnconfirmed)return{state:'degraded',label:'Save not confirmed',detail:'The save may still be reaching the station. Check your connection, then retry the save or reload to see current settings.'};
   const statuses=[['ANTHROPIC_API_KEY','anthropic_key_status'],['OPENAI_API_KEY','openai_key_status']]
     .filter(([key])=>keys.has(key)).map(([,field])=>caps[field]||'unverified');
@@ -5848,9 +5851,10 @@ function firstListenConnectionEvidence(){
   return{state:'degraded',label:'Key saved · not confirmed yet',detail:'Check the connection again, or skip AI for now and choose your Home details.'};
 }
 function firstListenVoiceEvidence(){
-  if(_firstListenUi.keySaving||_firstListenUi.keySaveUnconfirmed)return firstListenConnectionEvidence();
+  if(_firstListenUi.keySaving||_firstListenUi.keySaveRefused||_firstListenUi.keySaveUnconfirmed)return firstListenConnectionEvidence();
   const keys=firstListenConfiguredKeys();
-  const providers=[['ELEVENLABS_API_KEY','elevenlabs'],['OPENAI_API_KEY','openai_speech'],['AZURE_SPEECH_KEY','azure_speech']].filter(([key])=>keys.has(key));
+  // An OpenAI key alone is a writing key: its voices also need a pinned speech model.
+  const providers=[['ELEVENLABS_API_KEY','elevenlabs'],['OPENAI_API_KEY','openai_speech'],['AZURE_SPEECH_KEY','azure_speech']].filter(([key,name])=>keys.has(key)&&(name!=='openai_speech'||_caps?.provider_health?.openai_speech?.configured===true));
   if(keys.has('AZURE_SPEECH_KEY')!==keys.has('AZURE_SPEECH_REGION'))return{state:'degraded',label:'Azure setup is incomplete',detail:'Add both the Azure key and region, or continue with your current voices.'};
   if(!providers.length)return{state:'idle',label:'Free voices available',detail:'New conversations use the free voices with the default setup. The studio recordings use different voices.'};
   const failed=providers.some(([,name])=>{const h=_caps?.provider_health?.[name]||{};return h.key_status==='rejected'||h.disabled||h.cooldown||h.quota_exhausted||Number(h.failed_voices)>0;});
@@ -7398,7 +7402,7 @@ function setupProviderLabels(configuredKeys){
   const keys=new Set(configuredKeys||[]);
   const labels=[];
   if(keys.has('ANTHROPIC_API_KEY'))labels.push('Anthropic AI hosts');
-  if(keys.has('OPENAI_API_KEY'))labels.push('OpenAI AI hosts + voices');
+  if(keys.has('OPENAI_API_KEY'))labels.push('OpenAI AI hosts');
   const hasAzureKey=keys.has('AZURE_SPEECH_KEY');
   const hasAzureRegion=keys.has('AZURE_SPEECH_REGION');
   if(hasAzureKey&&hasAzureRegion)labels.push('Azure Speech voices');
@@ -7534,6 +7538,7 @@ async function checkFirstListenConnection(){
   if(_firstListenUi.keySaving||_firstListenUi.connectionChecking||firstListenKeyValues().some(Boolean))return;
   _firstListenUi.connectionChecking=true;
   _firstListenUi.connectionCheckFailed=false;
+  _firstListenUi.keySaveRefused='';
   renderFirstListenProgress();
   try{
     const {response,payload}=await apiResponse('POST','/api/setup/provider-check',{},FIRST_LISTEN_TIMEOUTS.play);
@@ -7562,6 +7567,11 @@ function updateFirstListenKeySaveState(){
   next?.classList.toggle('btn-trigger',!hasInput);
   next?.classList.toggle('btn-util',hasInput);
 }
+function firstListenKeyEdited(){
+  // Typing a new key answers an earlier refusal; drop it so fresh evidence can show.
+  if(_firstListenUi.keySaveRefused){_firstListenUi.keySaveRefused='';renderFirstListenProgress();}
+  updateFirstListenKeySaveState();
+}
 function openFirstListenKeyEditor(el){
   _keysEditMode=true;
   const form=document.getElementById('setupKeysForm');
@@ -7585,9 +7595,16 @@ async function setupSaveKeys(el){
   try{
     const {response,payload:result}=await apiResponse('POST','/api/setup/save-keys',payload,FIRST_LISTEN_TIMEOUTS.privacy);
     const saved=result?.saved;
+    // A refusal is a definite answer, not a lost save: show the station's reason.
+    if(response.status===422&&result?.ok===false&&typeof result?.error==='string'&&result.error){
+      _firstListenUi.keySaveUnconfirmed=false;
+      _firstListenUi.keySaveRefused=result.error;
+      return;
+    }
     if(!response.ok||result?.ok!==true||!Array.isArray(saved)||saved.length!==submitted.length||new Set(saved).size!==saved.length||!submitted.every(item=>saved.includes(item.key)))throw new Error('save_unconfirmed');
     for(const item of submitted){const input=document.getElementById(item.id);if(input.value.trim()===item.value)input.value='';}
     _firstListenUi.keySaveUnconfirmed=false;
+    _firstListenUi.keySaveRefused='';
     _firstListenUi.acknowledgedKeys=[...new Set([..._firstListenUi.acknowledgedKeys,...saved])];
     // A replacement must not inherit the previous key's successful check if
     // the subsequent refresh fails. Only new server evidence can confirm it.
@@ -7595,6 +7612,7 @@ async function setupSaveKeys(el){
       if(saved.includes(key)&&_caps?.capabilities)_caps.capabilities[field]='unverified';
     }
   }catch(error){
+    _firstListenUi.keySaveRefused='';
     _firstListenUi.keySaveUnconfirmed=true;
     console.warn('first_listen_key_save',error?.name==='AbortError'?'timeout':'unconfirmed');
   }finally{
@@ -8897,7 +8915,7 @@ async function lrDismiss(id){
 }
 
 // ── Log / Archivio ──
-// Filter state persists across drawer toggles via sessionStorage (eng review T6).
+// Filter state persists across drawer toggles via sessionStorage.
 // Defaults at parse time; sessionStorage restore happens on DOMContentLoaded
 // because admin.js (window.archivioFilterRestore) is deferred and is not yet
 // defined while this inline script runs.

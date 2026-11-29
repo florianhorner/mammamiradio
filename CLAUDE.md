@@ -13,7 +13,7 @@ The listener must always believe they are hearing a real radio station. Dead air
 A connecting listener hears sound within 1–2 seconds, every time: no exceptions for cold starts, session resumes, idle wakeups, or addon restarts. Every connect path needs an immediate audio source (pre-normalized track, canned clip, anything). Build the bridge first, fix root causes second.
 
 **3. NO LIVE SURGERY ON PRODUCTION SYSTEMS**
-The only legitimate addon code-change path is `branch → PR → merge → CI builds image → addon updates`. No `docker cp`, no `pkill`, no live config edits, no addon restarts without explicit confirmation in the current message. Sleeping humans depend on the system. Full rule: **Production Systems Discipline — HARD STOP** below.
+The only legitimate addon code-change path is `branch → PR → merge → CI builds image → addon updates`. No `docker cp`, no `pkill`, no live config edits, no addon restarts without explicit confirmation in the current message. Live listeners depend on the system, at any hour. Full rule: **Production Systems Discipline — HARD STOP** below.
 
 **4. THE README IS THE PITCH**
 A new reader must get it in 30 seconds or less (a KPI, not an aspiration); needing scrolling, paragraphs of context, or a glossary before the product clicks is failure. The first viewport carries the entire pitch: what it is, what makes it different, what the reader does next. The repo meets the same standard: the folder hierarchy IS the mental model, and a feature whose home cannot be found in 30 seconds means the structure failed.
@@ -23,9 +23,9 @@ Every word a listener or operator reads is product copy, not a log line. No tech
 
 ## Production Systems Discipline — HARD STOP
 
-**No live surgery on the HA Green.** The only legitimate code-change path for the mammamiradio addon is `branch → PR → merge → CI builds image → addon updates to new image`. The restart happens once, planned, when the addon updates: not during the day, not as an experiment, not to "test the fix live".
+**No live surgery on the production add-on host.** The only legitimate code-change path for the mammamiradio addon is `branch → PR → merge → CI builds image → addon updates to new image`. The restart happens once, planned, when the addon updates: not during the day, not as an experiment, not to "test the fix live".
 
-**Default HA development target:** First Listen and other Home Assistant-facing branch work runs against `scripts/first-listen-lab.sh`, the disposable local HA Container + VLC speaker lab (`docs/runbooks/first-listen-local-ha.md`). Never connect branch code to the live home, reuse its token or backup, or attach household/cloud/MQTT devices unless the maintainer explicitly authorizes that live action in the current message. Lab runtime and credentials live only under gitignored `tmp/first-listen-ha-lab/`, never in `.context/` or tracked files.
+**Default HA development target:** First Listen and other Home Assistant-facing branch work runs against `scripts/first-listen-lab.sh`, the disposable local HA Container + VLC speaker lab (`docs/runbooks/first-listen-local-ha.md`). Never connect branch code to a live Home Assistant install, reuse its token or backup, or attach household/cloud/MQTT devices unless the maintainer explicitly authorizes that live action in the current message. Lab runtime and credentials live only under gitignored `tmp/first-listen-ha-lab/`, never in `.context/` or tracked files.
 
 **NEVER do any of these against the running mammamiradio addon without the maintainer's explicit confirmation in the current message:**
 
@@ -130,6 +130,7 @@ Always read `docs/design/system.md` before making any visual or UI decision; all
   A single combined rushed QA run is still insufficient. Do not claim QA passed unless that exact QA scope ran or was explicitly reused under this rule.
 - **QA Impact**: every PR carries the `## QA Impact` block from the PR template so the gate above is auditable. Stacked PRs and release-manager queues: rebase/fix/green each PR, run only the PR-specific QA surface when that PR is risky, stage the queue into a release candidate, then run full Player QA + Admin QA once on the final candidate and ship only if both pass. Engineering reviews still apply; this rule scopes only manual `/qa`.
 - **Model registry watch**: `scripts/check_model_registry.py` guards the review stamp and pin liveness (contract in docs/release-process.md). Agents never refresh the `last_reviewed` stamp to make a gate green.
+- **Speech cast gate**: `scripts/check_speech_cast.py` ties every airtime ad voice and the ident to an accepted listening row, and holds the one-key interim's review date (contract in docs/release-process.md). Agents never move that date to make a gate green.
 - Coverage floors and ratchet, Pi aarch64 smoke canary, UI copy lint: `CONTRIBUTING.md`; advertised-version guard: `docs/release-process.md`; release invariants, version sync, release cooldown: `docs/runbooks/ha-addon.md`; shadow land queue: `docs/runbooks/parallel-workspaces.md`; explainer guards: `docs/explainer/README.md`.
 
 ## Protected UI elements
@@ -198,6 +199,7 @@ For every bug fix or behavior change, do not stop at the first broken instance.
 - Check sibling code paths for the same failure mode before concluding the fix is done.
 - Add or update at least one automated guard (test, validation, or build check) that would fail if the invariant breaks again.
 - Coverage shows that code ran, not that the assembled output is right. Also test the point where the parts become one output, for example the list an ad break is concatenated from, not only the parts.
+- Before reporting a fix as tested, revert it locally and show the new test fails, and run one test on the real data shape (for example several manifest entries, not one fixture).
 - For work that runs concurrently, assert which items were produced, which position each one takes, and the order the code guarantees. Never assert the order in which concurrent calls happened to run.
 - If duplicated state exists, explain what keeps it synchronized. If you cannot name the synchronization boundary, treat that as a design risk and either remove the duplication or add a guard around it.
 

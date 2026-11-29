@@ -289,6 +289,7 @@ always remains best-effort and never blocks or delays audio.
   The frozen v1 integration preview retains its existing prediction semantics.
 - banter triggers when `songs_since_banter` crosses the configured threshold, with a small random jitter outside preview mode
 - after a natural pacing decision, `producer.py` applies a runway governor to optional speech (`BANTER`, `AD`, `NEWS_FLASH`, `STATION_ID`, `TIME_CHECK`): if the real queued audio is below 240 seconds and the bounded queue can still build more runway, that pick becomes `MUSIC`; if the queue is effectively saturated below the floor, the due speech is allowed; operator forces, chaos first-strike, release-campaign forced banter, bridges, and error recovery stay outside that gate
+- because a governed `TIME_CHECK` is rendered minutes before it airs, its spoken minute is the projected air moment, not the render moment: the wall clock plus the rest of the segment on air (`now_streaming` `started` + `duration_sec`, zero when unknown, e.g. right after a restart) plus the queued audio ahead of it. A natural time check is appended, so all queued audio counts; an operator air-next time check is front-inserted, so only urgent warnings that keep the head count. Hour and day rollover follow the clock (23:58 plus five minutes is announced as 0 e 3)
 
 `producer.py` turns that pacing decision into actual audio files:
 
@@ -475,7 +476,11 @@ DSP, and license metadata, plus the selected design and checksum inventory.
 The separate listening board stores the pack-scoped approval receipt. The
 installed manifest omits that receipt and the board previews. CI and add-on
 validation check the installed files against the inventory. `ATTRIBUTION.md`
-is generated from the runtime ledger. The exact inventory is in
+is generated from the runtime ledger. Each project-authored source pins its
+generator inputs to a Git revision that may be reachable from no branch; the
+tag `provenance/audio-pack-<first 8 hex of the revision>` keeps that commit
+fetchable and must never be deleted or moved (see
+[Release process](release-process.md#provenance-tags)). The exact inventory is in
 [`manifest.json`](../mammamiradio/assets/imaging/manifest.json); the local
 audition procedure is in
 [Operations](operations.md#audition-the-modern-night-drive-imaging-pack).
@@ -902,6 +907,8 @@ When a standalone operator has deliberately enabled `external-media` and selecte
 charts as the base, the producer may check every 90 minutes and merge new chart
 entries without resetting `played_tracks` history. This path is absent from both
 add-ons and never substitutes for the offline starter release floor.
+A failed refresh (network drop, truncated or malformed feed) merges nothing,
+keeps the current playlist, and is retried at the next interval.
 
 ## Playback and fanout
 
@@ -1048,6 +1055,25 @@ Once playback is running, protected recovery uses only admitted non-transient
 media, packaged recovery audio, the emergency tone, or forced banter. Jamendo is
 never eligible for rescue, and silent audio is never queued intentionally.
 
+Ordinary music preparation also reuses a normalized copy before reacquiring its
+original, which cache eviction may already have removed. This shortcut requires
+a recorded source matching the selected track and the same effective origin
+gate as recovery: local media or enabled standalone external media. Unknown,
+retired, and session-rejected origins still require ordinary source admission.
+An ineligible derivative is replaced from the admitted original, never reused
+merely because its old path still exists.
+Cached bytes pass format and applicable current duration admission before
+loudness reconciliation; the producer and prewarm retain their audio-quality
+gates. A damaged normalized copy is removed and rebuilt from its original when
+available, without denying the whole recording merely for a broken derivative.
+Prepared copies do not inherit the original download’s fixed byte-size floor,
+so lower-bitrate output remains reusable. If eviction removes the copy during
+validation or reconciliation, preparation retries the original source once.
+A timed-out or unavailable probe refuses admission but preserves the prepared
+copy for a later retry; inability to inspect it does not prove corruption.
+That recovery attempt excludes the unverified path from cache and last-known-good
+music, trying another eligible song or the bounded sweeper/tone fallback instead.
+
 ### Operator song blocklist
 
 Base sources are reconstructed on startup, so an in-memory "remove" could
@@ -1095,14 +1121,18 @@ Each host declares a TTS engine in `radio.toml`: `engine = "edge"` (default), `e
 **Edge TTS** (Microsoft): free, no API key. Each host maps to an Azure Neural voice (e.g., `it-IT-GiuseppeNeural`). SSML prosody tags (rate, pitch) are derived from the host's personality axes for voice differentiation.
 
 **OpenAI TTS**: requires `OPENAI_API_KEY` and uses the separately configured
-`[tts.openai]` registry entry. Each host maps to an OpenAI voice (e.g., `onyx`).
+`[tts.openai]` registry entry. The entry is optional, and none ships: a registry
+without it is valid, and every OpenAI voice then renders on its Edge double, key
+or no key. The shipped cast uses no OpenAI or Azure voice; its one paid speech
+key is ElevenLabs (see the speech cast note above `[[ads.voices]]` in `radio.toml`).
+A custom host can map to an OpenAI voice (e.g., `onyx`).
 Personality-aware delivery instructions are generated from the host's energy,
 warmth, and chaos axes — the model interprets these as acting direction, not
 just static parameters.
 
 **Azure Speech TTS**: requires `AZURE_SPEECH_KEY` and `AZURE_SPEECH_REGION`. Useful for official Italian voices and HD voices while keeping the existing Edge voice family as fallback.
 
-**ElevenLabs TTS**: requires `ELEVENLABS_API_KEY` and operator-provided voice IDs. V2 (`eleven_multilingual_v2`) is the default for ads, sweepers, guest bits, and every host. The expressive `eleven_v3` delivery path (with a code-owned `delivery_profile`) is present in the code but disabled by default: Marco and Giulia currently ship on V2 after their V3 host-performance audition was rejected. When a host opts into `eleven_v3`, V3 accepts only `stability`, never V2-only similarity, style, or Speaker Boost controls.
+**ElevenLabs TTS**: requires `ELEVENLABS_API_KEY` and operator-provided voice IDs. V2 (`eleven_multilingual_v2`) is the default for the ElevenLabs ad characters, guest bits, and every host; the shipped station ident and two ad voices are free Edge voices. The expressive `eleven_v3` delivery path (with a code-owned `delivery_profile`) is present in the code but disabled by default: Marco and Giulia currently ship on V2 after their V3 host-performance audition was rejected. When a host opts into `eleven_v3`, V3 accepts only `stability`, never V2-only similarity, style, or Speaker Boost controls.
 
 For selected normal host banter on a V3 host, the script carries one semantic
 cue beside — never inside — the clean spoken text. Marco may be `energetic`, `curious`, or
@@ -1274,7 +1304,7 @@ The broader behavior below applies only while verified Home access is enabled:
 - hand-tuned entity labels (curated tier) remain authoritative; unknown entities resolve through a generated catalog backed by Anthropic (`home/catalog.py`, cached locally), then a sanitized HA display name plus area metadata, and are dropped entirely rather than letting a raw entity ID reach a host prompt
 - event diffing, mood classification, and weather narrative arcs continue to feed the existing scriptwriter fields
 - home mood uses the heuristic ladder by default; an experimental LLM scene-namer can be enabled with `MAMMAMIRADIO_HA_MOOD_LLM=true`, caches names for `MAMMAMIRADIO_HA_MOOD_TTL_SECONDS`, and falls back to the ladder whenever disabled, unavailable, slow, or invalid
-- 7 reactive triggers fire on specific state changes (coffee machine, door unlock, vacuums, verified named-resident transitions, terrace lights); door unlock copy remains identity-neutral and cannot infer who entered
+- 7 reactive triggers fire on specific state changes (coffee machine, door unlock, vacuums, verified named-resident transitions, outdoor lights); door unlock copy remains identity-neutral and cannot infer who entered
 - banter references are tiered: 1 item by default, up to 2 when a mood scene is active (mood counts toward cap)
 - `home/context_director.py` turns the casual ambient slice into one selected, opaque `PromptFact`: an explicit allowlist covers weather, climate, vacuum, sun, and curated coffee; room-presence needs a per-entity opt-in. It groups weather/climate temperatures into one topic, reserves a fact only after queue admission, starts its 30-minute cooldown at stream start, and releases only an unstarted discarded reservation. Reactive directives, rituals, and weather flashes remain separate programming lanes.
 - the director's `home_fact_*` metadata is internal. `/status` receives only count-based `home_context_director` diagnostics; `/public-status`, queue projections, now-playing metadata, and stream logs remove it recursively.
@@ -1605,18 +1635,11 @@ responses are accepted only for the query generation that started them.
 
 ### Auth rules
 
-Admin access is granted by one of:
-
-- localhost access, unless `ADMIN_PASSWORD` is configured
-- HTTP Basic auth via `ADMIN_USERNAME` and `ADMIN_PASSWORD`
-- token auth via `X-Radio-Admin-Token` header for non-local requests when only `ADMIN_TOKEN` is configured
-- private-network trust (LAN, Tailscale, HA Supervisor) when no credential is configured — reads allowed, writes CSRF-checked; public IPs are always rejected
-
-In standalone mode, a non-loopback bind without a credential is rejected during config validation. The HA add-on is exempt: it boots on `0.0.0.0` with no credential and trusts its own LAN. The full matrix is the single source of truth in [operations.md](operations.md) ("Admin access model").
+`_validate` in `mammamiradio/core/config.py` decides whether the process may boot on its bind address, and `require_admin_access` in `mammamiradio/web/auth.py` authorizes each admin request. Both follow the tables in [operations.md, "Admin access model"](operations.md#admin-access-model), the single source of truth.
 
 ### CSRF protection
 
-Mutating admin requests (POST/PUT/PATCH/DELETE) over non-loopback networks must pass a CSRF check. The dashboard injects a per-session token via `__MAMMAMIRADIO_CSRF_TOKEN__` placeholder replacement. Requests are allowed if any of: the CSRF token header matches, the Origin or Referer is same-origin, the request uses token auth (`X-Radio-Admin-Token`), or the request comes through HA ingress. Loopback clients are exempt.
+Mutating admin requests (POST/PUT/PATCH/DELETE) over non-loopback networks must pass a CSRF check. The dashboard injects a per-session token via `__MAMMAMIRADIO_CSRF_TOKEN__` placeholder replacement. Requests are allowed if any of: the CSRF token header matches, the Origin or Referer is same-origin, the request uses token auth (`X-Radio-Admin-Token`), or the request comes through HA ingress. Loopback clients skip credentials and keep working without any of these when they send no `Origin` and no `Sec-Fetch-Site` header (curl, scripts, HA `rest_command`), but a loopback write that a browser marks as cross-site (`Sec-Fetch-Site: cross-site`, a non-same-origin `Origin`, or an `Origin` with a `Host` that is not `localhost` or a literal loopback/private IP) is refused with `403` unless it carries the CSRF token or the admin token.
 
 First Listen, setup credential actions, speaker playback, and Home entity
 privacy controls use an additional DNS-rebinding boundary. Their setup-status
@@ -1739,6 +1762,7 @@ This repo is biased toward "keep the station on air."
   immediately continue with local/starter music
 - natural optional speech yields to music when real queued audio is below the producer runway floor while queue capacity remains; packaged recovery clips under `mammamiradio/assets/demo/` are durable package resources, never ephemeral scratch
 - missing Home Assistant context is ignored
+- idle housekeeping never ends the producer: the hourly cache eviction and the optional chart refresh run while the queue is full, outside the per-segment rescue ladder, so each is wrapped to log a warning and retry at its next interval; `evict_cache_lru` skips a file that is renamed or removed between listing and `stat`, and the chart fetch returns an empty list for a truncated response, a non-UTF-8 or malformed body, or an unexpected feed shape
 - missing ad brands disables live ads; an approved active-mode packaged bank can still fill the break
 - a missing, stale, or corrupt restart handoff manifest (`cache/restart_handoff/`) is a silent no-op — startup falls through to the normal cold-start rescue ladder instead of failing
 
@@ -1770,7 +1794,7 @@ The rich path is richer, but the failure path still produces a stream.
 | `mammamiradio/scheduling/clip.py` | WTF clip extraction from ring buffer, save, cleanup; keepsake eligibility gates, exact-segment extraction, durable keepsake save |
 | `mammamiradio/release_campaign.py` | Packaged release-beat manifest loading and bounded on-air campaign state (`cache/release_campaign_ledger.json`) |
 | `mammamiradio/restart_handoff.py` | Post-restart music continuity spool: producer writes safe recent segments, startup admits them into the queue (`cache/restart_handoff/`) |
-| `mammamiradio/hosts/scriptwriter.py` | Anthropic/OpenAI prompts for banter and ad copy (TODO: split — see cathedral plan PR 6) |
+| `mammamiradio/hosts/scriptwriter.py` | Anthropic/OpenAI prompts for banter and ad copy |
 | `mammamiradio/hosts/prompt_world.py` | Prompt-fiction data: expression banks, host fingerprints, exchange-shape/lore banks, style directives, Chaos/Festival mode blocks |
 | `mammamiradio/hosts/relationship.py` | Roster-aware exchange-shape/lore selection and in-memory recency rotation |
 | `mammamiradio/hosts/transitions.py` | Transition rewrite openers + anti-repeat stem/massage helpers |
@@ -1791,7 +1815,7 @@ The rich path is richer, but the failure path still produces a stream.
 | `mammamiradio/home/context_value.py` | Privacy-safe classification of a detached preview as useful, ambient-only, or empty |
 | `mammamiradio/home/catalog.py` | Generated device-label catalog: curated overrides, Anthropic-backed generation, four-tier resolver |
 | `mammamiradio/home/ha_enrichment.py` | Pure HA event derivation: state diffing, event pruning, numeric passthrough |
-| `mammamiradio/web/streamer.py` | HTTP routes, playback loop, clip endpoints, listener fanout (TODO: split — see cathedral plan PR 5) |
+| `mammamiradio/web/streamer.py` | HTTP routes, playback loop, clip endpoints, listener fanout |
 | `mammamiradio/web/status_payload.py` | Shared admin/listener status payload serializers re-exported by `streamer.py` |
 | `mammamiradio/web/auth.py` | Request-layer admin auth: `require_admin_access`, CSRF enforcement, trusted-network classification |
 | `mammamiradio/web/listener_requests.py` | Listener-request endpoints (submit, public feed, admin queue, dismiss) and the song-wish download background task |
