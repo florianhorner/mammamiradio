@@ -177,19 +177,28 @@ that is `provenance/audio-pack-7a903df2`.
   the PR can merge. The blob check alone would pass on the re-pin PR, because
   the new commit is still reachable from the PR branch, so the Quality
   workflow's `tests` job also runs `scripts/check_provenance_tags.py`. For
-  every distinct `generator.revision` it asks the base repository (never the
+  every distinct `generator.revision` it asks this repository (never the
   clone or a fork) with `git ls-remote` for
   `refs/tags/provenance/audio-pack-<first 8 hex>` and requires the tag to peel
   to exactly that commit. A missing tag fails with the `git tag -a` and
   `git push` commands that fix it; a tag on a different commit fails without
-  suggesting a move, because provenance tags are never moved. Run it locally
-  with `python scripts/check_provenance_tags.py` (default remote `origin`).
-  Whether a red run blocks the merge depends on the branch's required checks,
-  which this page does not record.
-- Once the tag is missing and its commit unreachable, CI fails:
+  suggesting a move, because provenance tags are never moved. The step runs
+  only in this repository, fork pull requests included; a private copy or a
+  fork running its own checks skips it, since it cannot create tags here.
+  Run it locally with `python scripts/check_provenance_tags.py` (default
+  remote `origin`). Whether a red run blocks the merge depends on the
+  branch's required checks, which this page does not record.
+- Once the tag is missing and its commit unreachable, CI fails (in a copy, the
+  fetch step below fails first):
   `actions/checkout` with `fetch-depth: 0` fetches all tags, and
   `scripts/validate_audio_asset_pack.py` reports one error that names the
   tag and the `git fetch origin tag …` fix. It never skips the blob check.
+- A private copy or a fork has none of this repository's tags. There the
+  `tests` and `media-report` jobs first run `scripts/fetch-provenance-tags.sh`,
+  which fetches each missing `provenance/audio-pack-*` tag anonymously from the
+  public repository (the job skips it upstream, where checkout already has the
+  tags). It fails if the tag cannot be fetched or does not lead to the pinned
+  commit, and the validator still checks every blob at that commit.
 
 ## Coordinating parallel workspaces
 

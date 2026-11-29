@@ -185,4 +185,5 @@ def test_quality_workflow_checks_tags_on_the_base_repository() -> None:
     assert "head" not in step["env"]["BASE_REMOTE"]
     # Runs after the coverage gate, and even when it fails, so it never hides test results.
     assert names.index(step["name"]) > names.index("Coverage gate (runs pytest + per-module floors)")
-    assert step["if"] == "${{ !cancelled() }}"
+    # Runs only upstream (fork PRs into it included); a copy cannot create tags here.
+    assert step["if"] == "${{ !cancelled() && github.repository == 'florianhorner/mammamiradio' }}"
