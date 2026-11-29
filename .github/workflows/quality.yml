@@ -47,6 +47,13 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
+          # scripts/check-admin-standards.sh diffs against origin/<base>. Its own
+          # `git fetch` is anonymous (credentials are not kept): it succeeds in
+          # the public repository, which therefore keeps the shallow checkout. In
+          # a private copy it fails and a shallow checkout then has no HEAD~1
+          # either, so there full history brings origin/<base> in with the
+          # checkout's own credentials. `1` is truthy, so `&& 1 || 0` is safe.
+          fetch-depth: ${{ github.repository == 'florianhorner/mammamiradio' && 1 || 0 }}
 
       - uses: ./.github/actions/setup-python-ci
 
@@ -91,6 +98,15 @@ jobs:
       - uses: ./.github/actions/setup-python-ci
         with:
           install-ffmpeg: "true"
+
+      # A private copy or a fork has none of this repository's tags. Fetch the
+      # provenance tag anonymously from the public repository; the validator
+      # still verifies every generated-source blob at the pinned commit. This
+      # is the first negated repository condition in the workflows, and the
+      # script names the public repository: both change with a rename.
+      - name: Fetch pinned provenance tags
+        if: github.repository != 'florianhorner/mammamiradio'
+        run: bash scripts/fetch-provenance-tags.sh
 
       # `addopts = -m 'not requires_ffmpeg'` deselects these by default, so the
       # coverage gate below never runs them. They are the only proof that a
@@ -360,6 +376,15 @@ jobs:
       - uses: ./.github/actions/setup-python-ci
         with:
           install-ffmpeg: "true"
+
+      # A private copy or a fork has none of this repository's tags. Fetch the
+      # provenance tag anonymously from the public repository; the validator
+      # still verifies every generated-source blob at the pinned commit. This
+      # is the first negated repository condition in the workflows, and the
+      # script names the public repository: both change with a rename.
+      - name: Fetch pinned provenance tags
+        if: github.repository != 'florianhorner/mammamiradio'
+        run: bash scripts/fetch-provenance-tags.sh
 
       # Report-only while the twelve starter tracks are absent by design: the
       # proof still runs and uploads its report, but this lane does not fail on

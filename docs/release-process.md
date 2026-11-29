@@ -177,10 +177,17 @@ that is `provenance/audio-pack-7a903df2`.
   same change. CI does not catch a forgotten tag on the re-pin PR itself,
   because the new commit is still reachable from the PR branch; `main` fails
   only after the squash merge.
-- Once the tag is missing and its commit unreachable, CI fails:
+- Once the tag is missing and its commit unreachable, CI fails (in a copy, the
+  fetch step below fails first):
   `actions/checkout` with `fetch-depth: 0` fetches all tags, and
   `scripts/validate_audio_asset_pack.py` reports one error that names the
   tag and the `git fetch origin tag …` fix. It never skips the blob check.
+- A private copy or a fork has none of this repository's tags. There the
+  `tests` and `media-report` jobs first run `scripts/fetch-provenance-tags.sh`,
+  which fetches each missing `provenance/audio-pack-*` tag anonymously from the
+  public repository (the job skips it upstream, where checkout already has the
+  tags). It fails if the tag cannot be fetched or does not lead to the pinned
+  commit, and the validator still checks every blob at that commit.
 
 ## Coordinating parallel workspaces
 
