@@ -84,6 +84,43 @@ def test_quality_workflow_fetches_history_for_pinned_audio_provenance() -> None:
     assert "pinned in the provenance manifest" in tests_block
 
 
+def _steps(job_name: str) -> list[dict]:
+    return _workflow()["jobs"][job_name]["steps"]
+
+
+def test_quality_lint_has_full_history_for_the_admin_standards_diff() -> None:
+    # A private copy cannot fetch its own base branch without credentials, which
+    # the checkout does not keep; the checkout itself must bring origin/<base>.
+    checkout = next(step for step in _steps("lint") if str(step.get("uses", "")).startswith("actions/checkout@"))
+    # Public repository: 1 (shallow, its own anonymous fetch works); any copy: 0.
+    assert checkout["with"]["fetch-depth"] == "${{ github.repository == 'florianhorner/mammamiradio' && 1 || 0 }}"
+    assert checkout["with"]["persist-credentials"] is False
+    admin = next(step for step in _steps("lint") if step.get("name") == "Admin panel standards check")
+    assert admin["run"] == "bash scripts/check-admin-standards.sh"
+
+
+def test_quality_workflow_fetches_provenance_tags_in_copies_before_the_pack_is_read() -> None:
+    for job_name in ("tests", "media-report"):
+        steps = _steps(job_name)
+        names = [step.get("name") for step in steps]
+        fetch_index = names.index("Fetch pinned provenance tags")
+        fetch = steps[fetch_index]
+        # Skipped upstream, where the checkout already carries every tag; runs in
+        # any other repository, including a copy whose name is not this one.
+        assert fetch["if"] == "github.repository != 'florianhorner/mammamiradio'"
+        assert fetch["run"] == "bash scripts/fetch-provenance-tags.sh"
+        assert "continue-on-error" not in fetch
+        checkout_index = next(
+            index for index, step in enumerate(steps) if str(step.get("uses", "")).startswith("actions/checkout@")
+        )
+        first_python_step = next(
+            index
+            for index, step in enumerate(steps)
+            if "pytest" in str(step.get("run", "")) or "media-proof" in str(step.get("run", ""))
+        )
+        assert checkout_index < fetch_index < first_python_step
+
+
 def test_quality_workflow_scopes_write_to_main_ratchet_job() -> None:
     text = _workflow_text()
     quality_block = _job_block(text, "quality")

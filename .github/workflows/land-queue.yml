@@ -45,7 +45,9 @@ jobs:
     # Cheap half of the kill switch: no checkout, no runner time. The other half
     # (.github/land-queue.enabled) is enforced inside land-queue-plan.sh, so
     # "off" means off from every invocation path, not just this workflow.
-    if: vars.LAND_QUEUE != '0'
+    # The planner is built for this repository's landing pipeline, so the
+    # repository check keeps a fork or other copy from running it.
+    if: vars.LAND_QUEUE != '0' && github.repository == 'florianhorner/mammamiradio'
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:

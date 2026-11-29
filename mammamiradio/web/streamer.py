@@ -271,6 +271,7 @@ from mammamiradio.web.auth import (  # noqa: F401  facade re-export — routes/t
     _is_hassio_or_loopback,
     _is_loopback_client,
     _is_private_network,
+    _is_trusted_literal_host,
     _same_origin,
     has_valid_admin_basic_credentials,
     require_admin_access,
@@ -284,6 +285,7 @@ from mammamiradio.web.persistence import (
     _CREDENTIAL_ENV_TO_FIELD,
     _CREDENTIAL_FIELDS,
     _SECRET_WRITE_DURABLE,
+    UnsafeEnvValueError,
     _AddonPersistenceError,
     _apply_live_credentials,
     _sanitize_credential_value,
@@ -699,15 +701,7 @@ def _require_active_setup_access(request: Request, credentials=Depends(security)
         peer_address = None
     ingress = request.headers.get("X-Ingress-Path", "")
     trusted_ingress = bool(config.is_addon and ingress and peer_address is not None and peer_address in _HASSIO_NETWORK)
-    try:
-        request_host = request.url.hostname or ""
-        host_address = ipaddress.ip_address(request_host)
-    except ValueError:
-        host_address = None
-    trusted_literal_host = request_host == "localhost" or bool(
-        host_address is not None
-        and (host_address.is_loopback or any(host_address in network for network in _TRUSTED_NETWORKS))
-    )
+    trusted_literal_host = _is_trusted_literal_host(request)
     if not (trusted_ingress or trusted_literal_host):
         if config.is_addon:
             title = "Open Mamma Mi Radio from Home Assistant"
@@ -7679,7 +7673,7 @@ _OG_CARD_FALLBACK = b""  # populated lazily on first miss
 async def og_card(request: Request):
     """Serve the OG social card PNG. Cached by brand+track key.
 
-    Per design D-Design-2: poster-style 1200x630, brand-dominant typography,
+    Poster-style 1200x630, brand-dominant typography,
     Italian flag tricolor at top, track info as lower-third band. Falls back
     to the static logo PNG if generation fails — social previews never 404.
     """
@@ -8424,11 +8418,28 @@ async def save_keys(request: Request, _: None = Depends(_require_active_setup_ac
 
     try:
         await _persist_and_apply_credentials(request, updates, use_addon_options=True)
+    except UnsafeEnvValueError:
+        return _unsafe_credential_response()
     except _AddonPersistenceError:
         logger.error("Failed to persist add-on credentials", exc_info=True)
         return JSONResponse(status_code=500, content={"ok": False, "error": "failed to save credentials"})
 
     return {"ok": True, "saved": list(updates.keys())}
+
+
+def _unsafe_credential_response() -> JSONResponse:
+    """Nothing was saved: tell the operator why, and what to do next."""
+    logger.warning("Refused a credential save: a value held a character that is unsafe in .env")
+    return JSONResponse(
+        status_code=422,
+        content={
+            "ok": False,
+            "error": (
+                "One of those keys has a character we can't store safely, so nothing was saved. "
+                "Copy the key again straight from your provider's page, without spaces or quotes, and paste it in."
+            ),
+        },
+    )
 
 
 def _credential_updates_from_env_payload(body: dict, *, require_nonempty: bool) -> dict[str, str]:
@@ -10333,6 +10344,8 @@ async def save_credentials(request: Request, _: None = Depends(require_admin_acc
 
     try:
         await _persist_and_apply_credentials(request, updates, use_addon_options=True)
+    except UnsafeEnvValueError:
+        return _unsafe_credential_response()
     except _AddonPersistenceError:
         logger.error("Failed to persist add-on credentials", exc_info=True)
         return JSONResponse(status_code=500, content={"ok": False, "error": "failed to save credentials"})
@@ -10474,7 +10487,7 @@ async def ban_tracks(request: Request, _: None = Depends(require_admin_access)):
     if not tracks:
         return {"ok": False, "error": "Pick at least one song to ban."}
 
-    # D5: a bulk ban must not starve the rotation pool onto the emergency rescue path.
+    # A bulk ban must not starve the rotation pool onto the emergency rescue path.
     # Floor is MIN_ROTATION_AFTER_BAN for a healthy pool, but even an already-small
     # pool (< MIN) must keep at least one song — otherwise a single bulk ban could
     # empty the rotation entirely and force permanent rescue playback. (Per-row
@@ -11307,7 +11320,7 @@ async def _clear_empty_heading_after_direction_downloads(
 
 
 # Listener-request endpoints + _download_listener_song background task moved to
-# mammamiradio/web/listener_requests.py (Track B v2.11.0 extraction). The new
+# mammamiradio/web/listener_requests.py. The new
 # router is mounted in main.py alongside this one.
 
 
@@ -12269,10 +12282,10 @@ def _public_status_payload(request: Request, *, include_etag_revision: bool = Fa
         **({"_etag_revision": (event_revision, recent_revision)} if include_etag_revision else {}),
         # Process-local receipt counts reused by the admin status payload.
         "ad_experiment": _ad_experiment_status(state),
-        # Brand-fiction layer (PR-A schema). Listener renders against this.
+        # Brand-fiction layer. Listener renders against this.
         "brand": _serialize_brand(config.brand),
         # Capability flags (listener-safe subset). Listener JS reads these every
-        # poll and toggles [data-cap=KEY] elements (per design D2: client-side
+        # poll and toggles [data-cap=KEY] elements (client-side
         # capability-conditional rendering reacts to runtime cap drift).
         "capabilities": {
             "llm": bool(config.anthropic_api_key or config.openai_api_key),

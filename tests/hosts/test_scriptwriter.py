@@ -7965,14 +7965,14 @@ async def test_write_news_flash_degrades_to_stock_copy_when_registry_unavailable
     assert "breaking news" in text.lower()
 
 
-# --- WS3-A concurrent auth-flood prevention ---
+# --- Concurrent auth-flood prevention ---
 
 
 @pytest.mark.asyncio
 async def test_concurrent_401s_trigger_exactly_one_anthropic_attempt(config, state):
     """N tasks racing _generate_json_response against a bad key must serialize.
 
-    Reproduces the 2026-04-13 flood: concurrent banter/ad/transition tasks all
+    Reproduces a production auth flood: concurrent banter/ad/transition tasks all
     raced past the block check before any could set _anthropic_auth_blocked_until.
     After the fix, the attempt lock serializes the critical section so only the
     first concurrent task hits Anthropic; the rest see the block and fall back.
@@ -8853,9 +8853,29 @@ async def test_transition_final_language_failure_is_counted_once(config, state, 
 async def test_listener_truth_repair_counts_final_language_failure(config, state):
     config.super_italian_mode = False
     response = {"lines": [{"host": host.name, "text": "Questa canzone è bella."} for host in _regular_hosts(config)]}
-    with patch("mammamiradio.hosts.scriptwriter._generate_json_response", new=AsyncMock(return_value=response)):
+    with patch(
+        "mammamiradio.hosts.scriptwriter._generate_json_response", new=AsyncMock(return_value=response)
+    ) as generate:
         assert await scriptwriter_module.repair_banter_without_listener_context(state, config) is None
-    assert (state.language_guard_rejections, state.language_guard_failures) == (0, 1)
+    assert generate.await_count == 2
+    assert (state.language_guard_rejections, state.language_guard_failures) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_listener_truth_repair_gets_its_one_language_retry(config, state):
+    config.super_italian_mode = False
+    responses = [
+        {"lines": [{"host": host.name, "text": text} for host in _regular_hosts(config)]}
+        for text in ("Questa canzone è bella.", "This song is ready for you.")
+    ]
+    with patch(
+        "mammamiradio.hosts.scriptwriter._generate_json_response", new=AsyncMock(side_effect=responses)
+    ) as generate:
+        lines = await scriptwriter_module.repair_banter_without_listener_context(state, config)
+    assert lines and len(lines) == len(_regular_hosts(config))
+    assert all(line.text == "This song is ready for you." for line in lines)
+    assert generate.await_count == 2
+    assert (state.language_guard_rejections, state.language_guard_failures) == (1, 0)
 
 
 @pytest.mark.asyncio
