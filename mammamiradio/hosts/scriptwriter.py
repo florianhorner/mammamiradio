@@ -41,10 +41,11 @@ from mammamiradio.core.models import (
     SegmentType,
     StationState,
     Track,
+    known_track_artist,
     listener_request_force_revision,
     listener_request_pin_revision,
 )
-from mammamiradio.core.song_identity import normalize_song_identity_text, split_title_feature_credit
+from mammamiradio.core.song_identity import split_title_feature_credit
 from mammamiradio.home.authorization import HomeAuthorization
 from mammamiradio.hosts.ad_creative import (
     _FORMAT_ROLES,
@@ -100,6 +101,7 @@ from mammamiradio.hosts.prompt_world import (
 from mammamiradio.hosts.relationship import select_exchange_shape
 from mammamiradio.hosts.station_name_guard import sanitize_spoken_station_name
 from mammamiradio.hosts.transitions import (
+    _contains_track_credit,
     _massage_transition_text,
     _transition_stem,
     _transition_stock_copy,
@@ -3976,40 +3978,6 @@ def _named_back_announcement(title: str, artist: str, config: StationConfig) -> 
     return f"That was “{title}”" + (f" by {artist}." if artist else ".")
 
 
-def _contains_track_credit(text: str, title: str, artist: str) -> bool:
-    """Recognize a complete credit in the opening clause, in either spoken mode."""
-    # A title and an artist appearing somewhere in a reaction do not establish
-    # attribution. Compare the complete credit, leaving a DJ free to pivot after it.
-    clause = re.split(r"[,;:.!?–—](?=\s|$)", text, maxsplit=1)[0]
-    credit = normalize_song_identity_text(clause)
-    title = normalize_song_identity_text(title)
-    artist = normalize_song_identity_text(artist)
-    if not title:
-        return False
-    for opener in (
-        "that was ",
-        "this was ",
-        "you just heard ",
-        "we just heard ",
-        "avete appena ascoltato ",
-        "abbiamo appena ascoltato ",
-        "questa era ",
-        "era ",
-    ):
-        if credit.startswith(opener):
-            credit = credit.removeprefix(opener)
-            break
-    if not artist:
-        return credit == title and normalize_song_identity_text(text) == normalize_song_identity_text(clause)
-    return credit in {
-        f"{title} by {artist}",
-        f"{title} from {artist}",
-        f"{title} di {artist}",
-        f"{artist} with {title}",
-        f"{artist} con {title}",
-    }
-
-
 async def write_transition(
     state: StationState,
     config: StationConfig,
@@ -4049,7 +4017,7 @@ async def write_transition(
             return (random.choice(_regular_hosts(config)), *fallback)
         credit = split_title_feature_credit(last_track.title)
         title = credit[0] if credit else last_track.title.strip()
-        artist = last_track.artist.strip()
+        artist = known_track_artist(last_track.artist, last_track.source)
         fallback = (_named_back_announcement(title, artist, config), last_track.cache_key)
     if not has_script_llm(config):
         return (random.choice(_regular_hosts(config)), *fallback)
@@ -4069,11 +4037,15 @@ async def write_transition(
 
     current = _sanitize_prompt_data(last_track.display) if last_track is not None else "the opening"
     played_track_ref = last_track.cache_key if last_track is not None else None
-    back_announce = (
-        "\nName the song just heard in the opening clause with its exact title and artist, then pivot. Never translate or paraphrase the title."
-        if playback_tracks is not None
-        else ""
-    )
+    back_announce = ""
+    if playback_tracks is not None:
+        if not artist:
+            current = _sanitize_prompt_data(title)
+        credit_instruction = "and artist" if artist else "only; no artist is known"
+        back_announce = (
+            f"\nName the song just heard in the opening clause with its exact title {credit_instruction}, then pivot. "
+            "Never translate the title or guess a performer."
+        )
     host = random.choice(_regular_hosts(config))
     recent_texts = list(state.recent_transition_texts)[-4:]
     recent_openers = [_transition_stem(text) for text in recent_texts if text]

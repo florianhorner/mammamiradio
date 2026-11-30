@@ -9380,3 +9380,78 @@ async def test_named_operator_fallback_without_a_writer(config, state, language,
     with patch.object(scriptwriter_module, "has_script_llm", return_value=False):
         _, spoken, ref = await write_transition(state, config, playback_tracks=(song,))
     assert spoken == expected and ref == song.cache_key
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("title", "artist", "generated", "keep"),
+    [
+        ("Piano", "", "That was “Piano”, amici.", True),
+        ("Piano", "", "That was Piano, the news is next.", True),
+        ("Piano", "", "That was Piano. Stay with us for the headlines.", True),
+        ("Piano", "", "That was Piano, amici. Stay with us for the headlines.", True),
+        ("Hello, Goodbye", "The Beatles", "That was Hello, Goodbye by The Beatles, amici.", True),
+        ("Mr. Brightside", "The Killers", "That was Mr. Brightside by The Killers, amici.", True),
+        ("Sunrise", "Tyler, the Creator", "That was Sunrise by Tyler, the Creator, amici.", True),
+        ("First Light", "River Band", "And that was First Light by River Band!", True),
+        ("First Light", "River Band", "And that was First Light by River Band. Giulia, is the studio ready?", True),
+        ("Piano", "", "That was Piano Concerto, amici.", False),
+        ("Piano", "", "That was Piano, by Mozart.", False),
+        ("Piano", "", "That was Piano. The artist was Mozart.", False),
+        ("Piano", "", "That was Piano, amici. The artist was Mozart.", False),
+        ("Piano", "", "That was Piano, amici. Mozart wrote that one.", False),
+        ("Sunrise", "Tyler", "That was Sunrise by Tyler, the Creator.", False),
+    ],
+)
+async def test_credit_keeps_only_the_matching_title_artist_and_handoff(config, state, title, artist, generated, keep):
+    config.station.language = "en"
+    config.super_italian_mode = False
+    track = Track(title=title, artist=artist, duration_ms=1000)
+    with patch.object(
+        scriptwriter_module,
+        "_generate_json_response_with_language_guard",
+        new_callable=AsyncMock,
+        return_value={"text": generated},
+    ) as writer:
+        _, spoken, ref = await write_transition(state, config, playback_tracks=(track,), song_cues=[])
+    stock = f"That was “{title}”" + (f" by {artist}." if artist else ".")
+    assert (spoken, ref) == (generated if keep else stock, track.cache_key)
+    writer.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_punctuated_credit_preserves_italian_handoff(config, state):
+    config.station.language = "it"
+    config.super_italian_mode = True
+    track = Track(title="Ciao, amore", artist="Lina", duration_ms=1000)
+    generated = "Avete appena ascoltato Ciao, amore di Lina, amici."
+    with patch.object(
+        scriptwriter_module,
+        "_generate_json_response_with_language_guard",
+        new_callable=AsyncMock,
+        return_value={"text": generated},
+    ):
+        _, spoken, ref = await write_transition(state, config, playback_tracks=(track,), song_cues=[])
+    assert (spoken, ref) == (generated, track.cache_key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "label", "expected"),
+    [("local", "Piano", "That was “Piano”."), ("youtube", "Unknown – Piano", "That was Piano by Unknown, amici.")],
+)
+async def test_unknown_artist_is_a_placeholder_only_for_local_recordings(config, state, source, label, expected):
+    config.station.language = "en"
+    config.super_italian_mode = False
+    track = Track(title="Piano", artist="Unknown", duration_ms=1000, source=source)
+    with patch.object(
+        scriptwriter_module,
+        "_generate_json_response_with_language_guard",
+        new_callable=AsyncMock,
+        return_value={"text": "That was Piano by Unknown, amici."},
+    ) as writer:
+        _, spoken, ref = await write_transition(state, config, playback_tracks=(track,), song_cues=[])
+    assert (spoken, ref) == (expected, track.cache_key)
+    prompt = writer.await_args.kwargs["prompt"]
+    assert f"Just finished playing: {label}\n" in prompt
+    assert ("no artist is known" in prompt) == (source == "local")

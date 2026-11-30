@@ -872,6 +872,27 @@ def test_air_next_title_only_does_not_invent_an_artist():
     )
 
 
+@pytest.mark.parametrize(
+    ("metadata", "artist", "title"),
+    [
+        ({"source_kind": "local", "title_only": "Piano", "artist": " UNKNOWN "}, "", "Piano"),
+        ({SEGMENT_PLAYLIST_SOURCE_KIND_KEY: "local", "title": "Unknown – Piano – Live"}, "", "Piano – Live"),
+        ({"source_kind": "local", "title": "unknown - Piano"}, "", "Piano"),
+        ({"source_kind": "local", "title": "Artist – Piano", "artist": "Unknown"}, "Artist", "Piano"),
+        ({"source_kind": "local", "title_only": "Unknown – Piano", "artist": "Unknown"}, "", "Unknown – Piano"),
+        ({"source_kind": "youtube", "title": "Unknown – Piano", "artist": "Unknown"}, "Unknown", "Piano"),
+    ],
+)
+def test_air_next_music_omits_only_the_local_unknown_artist_placeholder(metadata, artist, title):
+    state = StationState()
+    state.on_stream_segment(
+        Segment(type=SegmentType.MUSIC, path=Path("/tmp/song.mp3"), duration_sec=60, metadata=metadata)
+    )
+    track = state.audible_music_for_air_next()
+    assert track is not None
+    assert (track.artist, track.title) == (artist, title)
+
+
 def test_air_next_recognizes_audible_song_before_duration_is_known():
     state = StationState()
     state.on_stream_segment(

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import re
 
+from mammamiradio.core.song_identity import normalize_song_identity_text
+
 _TRANSITION_REWRITE_MAP: dict[str, list[str]] = {
     "banter": [
         "Mamma mia... adesso si litiga davvero.",
@@ -70,6 +72,65 @@ _TRANSITION_STOCK_COPY: dict[bool, dict[str, str]] = {
 }
 _TERMINAL_CUTOFF_MARKERS = ("—", "–", "--", "-", "...", "…")
 _TRAILING_DIALOGUE_CLOSERS = "\"'”’)]}»"
+
+_CREDIT_OPENER = re.compile(
+    r"^(?:(?:and )?(?:that was|this was|you just heard|we just heard)|"
+    r"avete appena ascoltato|abbiamo appena ascoltato|questa era|era) "
+)
+_CREDIT_BREAK = re.compile(r"[,;:.!?…–—]+(?=\s|$)")
+# A comma can belong to the name itself. Accept independently recognizable
+# handoffs; use the stock credit if the remainder could be another attribution.
+# Without a known artist, admit complete handoffs with no room for a guessed
+# name ("amici. Mozart wrote that one" is not just a vocative).
+_ANONYMOUS_HANDOFF = re.compile(
+    r"(?:(?:amici|friends)(?: |$))?(?:(?:the )?(?:news|headlines|weather|ads|sponsors) (?:is|are) (?:up )?next|"
+    r"(?:stay tuned|(?:stay|stick) with (?:us|me))(?: for (?:the )?(?:news|headlines|weather|break))?|"
+    r"(?:now |and now )?(?:back|over) to (?:you|the studio|marco|giulia)|"
+    r"restate con noi|ora (?:le notizie|la pubblicita)|a tra poco)?"
+)
+_CREDIT_HANDOFF = re.compile(
+    r"(?:(?:and )?now|up next|coming up|back to you|over to you|stay tuned|stay with|stick with|"
+    r"hold on|here comes|lets|weve|were going|i think|i need|resta con|restate con|e adesso)\b"
+)
+_SECOND_ATTRIBUTION = re.compile(r"\b(?:by|performed|sung|recorded|artist|performer|cantante|artista|cantat[oa]|di)\b")
+_VOCATIVE = re.compile(r"^(?:amici|marco|giulia)\b(?=\s*[,!?.:–—]|\s*$)", re.I)
+
+
+def _contains_track_credit(text: str, title: str, artist: str) -> bool:
+    """Match the complete credit before considering punctuation as a handoff."""
+    title = normalize_song_identity_text(title)
+    artist = normalize_song_identity_text(artist)
+    if not title:
+        return False
+    credits = {title}
+    if artist:
+        credits = {f"{title} {link} {artist}" for link in ("by", "from", "di")}
+        credits.update(f"{artist} {link} {title}" for link in ("with", "con"))
+
+    def matches_credit(prefix: str) -> bool:
+        words = normalize_song_identity_text(prefix)
+        return words in credits or _CREDIT_OPENER.sub("", words, count=1) in credits
+
+    if matches_credit(text):
+        return True
+    for boundary in _CREDIT_BREAK.finditer(text):
+        prefix = text[: boundary.start()]
+        if not matches_credit(prefix):
+            continue
+        # Punctuation inside a quoted title cannot introduce a spoken aside.
+        if prefix.count('"') % 2 or prefix.count("“") > prefix.count("”") or prefix.count("«") > prefix.count("»"):
+            continue
+        tail = text[boundary.end() :].strip()
+        handoff = normalize_song_identity_text(tail)
+        if handoff and _ANONYMOUS_HANDOFF.fullmatch(handoff):
+            return True
+        if (
+            artist
+            and (_VOCATIVE.match(tail) or _CREDIT_HANDOFF.match(handoff))
+            and not _SECOND_ATTRIBUTION.search(handoff)
+        ):
+            return True
+    return False
 
 
 def _transition_text_usable(text: object) -> bool:

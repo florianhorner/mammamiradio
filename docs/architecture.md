@@ -786,7 +786,9 @@ Playback has two truth boundaries:
 When the transition writer receives an explicit playback history, it uses
 the last song in that history for its credit. If the script model is unavailable,
 fails, or returns unusable copy, the writer supplies the title and the artist
-when known. An empty playback history produces a neutral transition.
+when known. Titles and artist names can contain punctuation. A title-only
+credit can still lead into the next segment. An empty playback history
+produces a neutral transition.
 
 Provider status follows the same truth split. The main provider row describes
 the last listener-audible route, while a newer unheard route is exposed
