@@ -54,6 +54,7 @@ SEGMENT_PLAYLIST_SOURCE_KIND_KEY = "_playlist_source_kind"
 
 
 PartyMode = Literal["festival"]
+TrackSource = Literal["youtube", "jamendo", "local", "demo", "classic", "starter"]
 
 # Record Hunt ("Find records") selection lift. The multiplier applied to heading-matched
 # tracks in select_next_track() is adaptive: sized from the live pool so the hunt set
@@ -315,7 +316,7 @@ class Track:
     explicit: bool = False
     popularity: int = 0
     year: int = 0
-    source: Literal["youtube", "jamendo", "local", "demo", "classic", "starter"] = "youtube"
+    source: TrackSource = "youtube"
     heading_id: str = ""
     provider_track_id: str = ""
     attribution: MediaAttribution | None = None
@@ -3071,7 +3072,7 @@ class StationState:
             return None
         title_only = str(metadata.get("title_only") or "").strip()
         title = title_only or str(metadata.get("title") or "")
-        source = metadata.get("source_kind") or metadata.get(SEGMENT_PLAYLIST_SOURCE_KIND_KEY) or "youtube"
+        source: TrackSource = metadata.get("source_kind") or metadata.get(SEGMENT_PLAYLIST_SOURCE_KIND_KEY) or "youtube"
         artist = known_track_artist(str(metadata.get("artist") or ""), source)
         if not title_only:
             # Older local library labels used a placeholder before the title.
