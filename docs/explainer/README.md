@@ -101,7 +101,8 @@ Two scripts, both operator commands rather than CI steps:
 touching `docs/explainer/**` or that workflow runs `npm test`, `npm run build`,
 and deploys `dist/` to GitHub Pages at
 <https://florianhorner.github.io/mammamiradio/>. The deploy job is gated on
-`refs/heads/main`, so the dispatch button tests a branch without publishing it.
+`refs/heads/main`, so the dispatch button tests a branch without publishing it,
+and on this repository, so a fork or other copy builds without deploying.
 Operator detail lives in `docs/operations.md` under "Explainer page deployment".
 
 The same Pages artifact carries the Studio B hub and three watch routes:
