@@ -74,11 +74,16 @@
   <div class="mmr-stage-header">
     <span class="mmr-live{% if session_stopped %} is-stopped{% endif %}"><span class="dot"></span> {% if session_stopped %}{{ copy.get('np_paused', 'Fermo') }}{% else %}<span lang="it">In Onda</span>{% endif %}</span>
     <div class="mmr-np-meta">
-      <div class="eyebrow" id="np-eyebrow">{{ copy.get('np_on_air', 'On Air') }}{% if brand.frequency %} · {{ brand.frequency }}{% endif %}</div>
-      <div class="title" id="np-track">{{ copy.get('tuning_in', 'Tuning in…') }}</div>
-      <div class="artist" id="np-artist"></div>
-      <a class="mmr-credits-trigger mmr-credits-trigger-inline" id="music-credits-inline"
-         href="#music-credits-dialog" hidden>{{ copy.get('music_credits', 'Music credits') }}</a>
+      <span class="mmr-np-sleeve" aria-hidden="true">
+        <img id="np-cover" src="{{ ingress_prefix }}/static/icon-192.svg" alt="" width="48" height="48" referrerpolicy="no-referrer">
+      </span>
+      <div class="mmr-np-text">
+        <div class="eyebrow" id="np-eyebrow">{{ copy.get('np_on_air', 'On Air') }}{% if brand.frequency %} · {{ brand.frequency }}{% endif %}</div>
+        <div class="title" id="np-track">{{ copy.get('tuning_in', 'Tuning in…') }}</div>
+        <div class="artist" id="np-artist"></div>
+        <a class="mmr-credits-trigger mmr-credits-trigger-inline" id="music-credits-inline"
+           href="#music-credits-dialog" hidden>{{ copy.get('music_credits', 'Music credits') }}</a>
+      </div>
     </div>
     <div class="mmr-np-progress" aria-hidden="true">
       <div class="mmr-np-progress-inner">
