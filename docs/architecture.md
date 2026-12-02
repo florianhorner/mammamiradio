@@ -1407,10 +1407,11 @@ to the projection phase without retaining any household data.
 
 ## Album cover artwork
 
-`Track.album_art` drives the now-playing artwork on every surface. The primary,
-already-wired surface is the listener PWA MediaSession (`web/static/listener.js`),
-which shows the cover on the phone lock screen, CarPlay, and Control Center; Home
-Assistant's `entity_picture` (above) is a secondary surface.
+`Track.album_art` supplies the cover beside the current song in the listener
+player and through Media Session on the phone lock screen, CarPlay, and Control
+Center. The player and Media Session show the station icon during host breaks
+and when the cover is missing or fails to load. Home Assistant's
+`entity_picture` (above) is another consumer of the same track metadata.
 
 - **Starter/local tracks** use any admitted track artwork already present, then
   fall back to the station identity; artwork never substitutes for source/license

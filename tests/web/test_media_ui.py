@@ -25,8 +25,7 @@ def test_listener_credits_use_one_dialog_from_two_entry_points() -> None:
 
     assert html.count('id="music-credits-dialog"') == 1
     assert '<dialog class="mmr-credits-dialog"' in html
-    assert 'id="music-credits-inline"' in html
-    assert 'id="music-credits-inline"\n         href="#music-credits-dialog" hidden' in html
+    assert re.search(r'id="music-credits-inline"\s+href="#music-credits-dialog" hidden', html)
     assert 'id="music-credits-footer" href="#music-credits-dialog"' in html
     assert html.index('id="np-artist"') < html.index('id="music-credits-inline"')
     assert 'aria-labelledby="music-credits-title"' in html
