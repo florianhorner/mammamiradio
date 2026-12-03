@@ -84,10 +84,10 @@ if [[ "$*" == *"--help"* ]]; then
     echo 'mock guard denied help' >&2; exit 1
   fi
   if [[ "${GH_MOCK_INTERCEPT_HELP:-0}" == "1" ]]; then
-    printf '%s\n' 'GitHub hours: held until 18:00. Continue local work.'; exit 0
+    printf '%s\n' 'wrapper: command held, try again later.'; exit 0
   fi
   if [[ "${GH_MOCK_INTERCEPT_HELP:-0}" == "named" ]]; then
-    printf '%s\n' 'working-hours guard: gh pr merge is held until 18:00.'; exit 0
+    printf '%s\n' 'wrapper: gh pr merge is held.'; exit 0
   fi
   if [[ "${GH_MOCK_OLD_HELP:-0}" == "1" ]]; then
     printf '%s\n' 'USAGE' '  gh pr merge [<number> | <url> | <branch>] [flags]'; exit 0
@@ -227,7 +227,7 @@ pass "missing head-pin support remains fail-closed"
 run_land "$(empty_reader)" GH_MOCK_INTERCEPT_HELP=1
 [ "$RUN_RC" -ne 0 ] || fail "an intercepted help probe must stop"
 never_merged || fail "an intercepted help probe must never merge"
-printf '%s' "$RUN_OUT" | grep -q 'GitHub hours: held until 18:00' || fail "show what answered instead of gh"
+printf '%s' "$RUN_OUT" | grep -q 'wrapper: command held' || fail "show what answered instead of gh"
 printf '%s' "$RUN_OUT" | grep -q 'type -a gh' || fail "point at what runs as gh"
 ! printf '%s' "$RUN_OUT" | grep -q 'Upgrade gh' || fail "a wrapper reply is not an obsolete CLI"
 pass "a wrapper answering the help probe is named, not blamed on the gh version"
@@ -235,7 +235,7 @@ pass "a wrapper answering the help probe is named, not blamed on the gh version"
 run_land "$(empty_reader)" GH_MOCK_INTERCEPT_HELP=named
 [ "$RUN_RC" -ne 0 ] || fail "a wrapper naming the command must stop"
 never_merged || fail "a wrapper naming the command must never merge"
-printf '%s' "$RUN_OUT" | grep -q 'working-hours guard' || fail "show the wrapper reply that names the command"
+printf '%s' "$RUN_OUT" | grep -q 'wrapper: gh pr merge is held' || fail "show the wrapper reply that names the command"
 ! printf '%s' "$RUN_OUT" | grep -q 'Upgrade gh' || fail "a reply naming gh pr merge is still not gh's help"
 pass "a wrapper reply that names the command is not mistaken for gh help"
 
