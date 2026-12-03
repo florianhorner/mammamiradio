@@ -45,9 +45,13 @@ jobs:
     # Skip the redundant rebuild when the push is a manual edge-release commit
     # (`chore(edge): cut edge release <sha>`): the image for that SHA already
     # exists; the commit only advanced the edge add-on's version: field.
+    # The repository check comes first. scripts/edge-select.sh reads a
+    # successful run as "both images were pushed", so a fork or other copy
+    # skips the whole workflow instead of finishing green without a push.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      !startsWith(github.event.head_commit.message, 'chore(edge): cut edge release')
+      github.repository == 'florianhorner/mammamiradio' &&
+      (github.event_name == 'workflow_dispatch' ||
+      !startsWith(github.event.head_commit.message, 'chore(edge): cut edge release'))
     outputs:
       addon_version: ${{ steps.addon-version.outputs.version }}
       short_sha: ${{ steps.sha.outputs.short_sha }}
@@ -252,6 +256,12 @@ jobs:
   push:
     runs-on: ubuntu-latest
     needs: [validate, media-proof]
+    # The image names follow the repository owner, not the repository, so a
+    # second copy under this owner would push to the names the add-on pulls, and
+    # a fork would publish images nobody reviewed. validate carries the same
+    # check and skips the whole workflow in a copy. It is repeated here so the
+    # job that holds packages: write does not rely on the job graph for it.
+    if: github.repository == 'florianhorner/mammamiradio'
     permissions:
       packages: write
     strategy:

@@ -476,7 +476,11 @@ DSP, and license metadata, plus the selected design and checksum inventory.
 The separate listening board stores the pack-scoped approval receipt. The
 installed manifest omits that receipt and the board previews. CI and add-on
 validation check the installed files against the inventory. `ATTRIBUTION.md`
-is generated from the runtime ledger. The exact inventory is in
+is generated from the runtime ledger. Each project-authored source pins its
+generator inputs to a Git revision that may be reachable from no branch; the
+tag `provenance/audio-pack-<first 8 hex of the revision>` keeps that commit
+fetchable and must never be deleted or moved (see
+[Release process](release-process.md#provenance-tags)). The exact inventory is in
 [`manifest.json`](../mammamiradio/assets/imaging/manifest.json); the local
 audition procedure is in
 [Operations](operations.md#audition-the-modern-night-drive-imaging-pack).
@@ -1403,10 +1407,11 @@ to the projection phase without retaining any household data.
 
 ## Album cover artwork
 
-`Track.album_art` drives the now-playing artwork on every surface. The primary,
-already-wired surface is the listener PWA MediaSession (`web/static/listener.js`),
-which shows the cover on the phone lock screen, CarPlay, and Control Center; Home
-Assistant's `entity_picture` (above) is a secondary surface.
+`Track.album_art` supplies the cover beside the current song in the listener
+player and through Media Session on the phone lock screen, CarPlay, and Control
+Center. The player and Media Session show the station icon during host breaks
+and when the cover is missing or fails to load. Home Assistant's
+`entity_picture` (above) is another consumer of the same track metadata.
 
 - **Starter/local tracks** use any admitted track artwork already present, then
   fall back to the station identity; artwork never substitutes for source/license
