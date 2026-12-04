@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import re
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 from unittest.mock import patch
@@ -2909,6 +2911,31 @@ def test_record_discard_defaults_timestamp_to_now(tmp_path):
     assert state.discard_events[-1]["timestamp"] == 999.0
 
 
+def _assert_waste_reason_labels(html: str, reasons: set[str]) -> None:
+    label_map = re.search(r"\bconst\s+REASON_LABELS\s*=\s*\{(.*?)\}\s*;", html, re.DOTALL)
+    assert label_map is not None, "REASON_LABELS object not found in admin.html"
+    entry = r"""(?:^|,)\s*(\w+)\s*:\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")(?=\s*(?:,|$))"""
+    labels = {key: ast.literal_eval(value) for key, value in re.findall(entry, label_map[1])}
+    missing = sorted(reasons - labels.keys())
+    assert not missing, f"Missing REASON_LABELS entries in admin.html: {', '.join(missing)}"
+    empty = sorted(key for key in reasons if not labels[key].strip())
+    assert not empty, f"Empty REASON_LABELS entries in admin.html: {', '.join(empty)}"
+
+
+@pytest.mark.parametrize("label", ["''", "'   '", r'"\t"'], ids=["empty", "spaces", "tab"])
+def test_generation_waste_reason_rejects_blank_label(label):
+    html = f"""
+        const REASON_LABELS={{
+            stale_source:{label},
+        }};
+        const OTHER_LABELS={{
+            stale_source:'source switch',
+        }};
+    """
+    with pytest.raises(AssertionError, match=r"(?m)^Empty REASON_LABELS entries in admin\.html: stale_source$"):
+        _assert_waste_reason_labels(html, {"stale_source"})
+
+
 def test_generation_waste_reason_string_values_are_stable():
     # These strings are persisted in discard_events, surfaced on /api/status, and
     # mapped to operator-friendly labels in admin.html — they must not drift (#397).
@@ -2918,6 +2945,12 @@ def test_generation_waste_reason_string_values_are_stable():
     assert GenerationWasteReason.STALE_PLAYLIST == "stale_playlist"
     assert GenerationWasteReason.STALE_SOURCE == "stale_source"
     assert GenerationWasteReason.LISTENER_REQUEST_RESERVED == "listener_request_reserved"
+
+    template = Path(__file__).resolve().parents[2] / "mammamiradio/web/templates/admin.html"
+    reasons = {
+        value for name, value in vars(GenerationWasteReason).items() if name.isupper() and isinstance(value, str)
+    }
+    _assert_waste_reason_labels(template.read_text(encoding="utf-8"), reasons)
 
 
 # ---------------------------------------------------------------------------
