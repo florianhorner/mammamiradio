@@ -13047,3 +13047,184 @@ def test_a_forced_ad_on_a_refused_key_is_dropped():
 
     assert _drop_unmakeable_forced_ad(state, config) is True
     assert state.operator_force_pending is None
+
+
+# ---------------------------------------------------------------------------
+# Parked Jamendo lease at the producer boundary
+# ---------------------------------------------------------------------------
+
+
+def _parked_jamendo_client():
+    import httpx
+
+    item = {
+        "id": "12345",
+        "name": "Una Canzone",
+        "artist_name": "Artista Aperto",
+        "duration": 180,
+        "shareurl": "https://www.jamendo.com/track/12345/example",
+        "audio": "https://storage.jamendo.com/download/track.mp3?token=private",
+        "license_ccurl": "https://creativecommons.org/licenses/by/4.0/",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = {"headers": {"status": "success", "code": 0}, "results": [item]}
+        return httpx.Response(200, json=payload, request=request)
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+def _parked_jamendo_worker(candidate, operation_dir: Path, on_normalizing):
+    from mammamiradio.playlist import jamendo_transient as jt
+
+    on_normalizing()
+    final = operation_dir / "normalized.mp3"
+    final.write_bytes(b"normalized-jamendo-audio")
+    return jt._PreparedArtifact(final, hashlib.sha256(final.read_bytes()).hexdigest(), 180.0, 4096)
+
+
+async def _wait_for_jamendo_state(provider, expected: str) -> None:
+    for _ in range(400):
+        if provider.status()["state"] == expected:
+            return
+        await asyncio.sleep(0.005)
+    raise AssertionError(f"provider did not reach {expected}: {provider.status()}")
+
+
+async def _start_parked_jamendo(work_dir: Path, client):
+    """Start a real provider, let its prepared track go unused, and park it."""
+    from mammamiradio.playlist import jamendo_transient as jt
+
+    provider = jt.JamendoStreamProvider(work_dir, lambda: 0, http_client=client, stream_worker=_parked_jamendo_worker)
+    await provider.start(enabled=True, client_id="client_id_12345678", noncommercial_acknowledged=True)
+    await _wait_for_jamendo_state(provider, "ready")
+    lease = provider._lease
+    assert lease is not None
+    provider._expire_ready_lease(lease.lease_id)
+    assert provider.status()["standby"] is True
+    return provider
+
+
+@pytest.mark.asyncio
+async def test_parked_jamendo_miss_queues_base_music_and_wakes_provider(tmp_path):
+    """Normal: a parked miss must air base rotation at once and start one preparation."""
+    from mammamiradio.scheduling.producer import RenderedMusicTrack
+
+    rendered_path = tmp_path / "rendered.mp3"
+    rendered_path.write_bytes(b"audio")
+
+    async def _render(track, *_args, **_kwargs):
+        return RenderedMusicTrack(track=track, path=rendered_path, cache_path=rendered_path, cache_hit=True)
+
+    client = _parked_jamendo_client()
+    provider = await _start_parked_jamendo(tmp_path / "jamendo", client)
+    try:
+        state = StationState(
+            playlist=[Track(title="Canzone Uno", artist="Artista", duration_ms=200_000, spotify_id="demo1")],
+            listeners_active=1,
+            jamendo_base_music_since_last=2,
+        )
+        assert state.jamendo_insert_eligible()
+        config = _make_config()
+        config.tmp_dir = tmp_path
+        config.cache_dir = tmp_path
+        queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=8)
+
+        with (
+            patch(f"{PRODUCER_MODULE}.next_segment_type", return_value=SegmentType.MUSIC),
+            patch(f"{PRODUCER_MODULE}._render_music_track", side_effect=_render),
+            patch(f"{PRODUCER_MODULE}._probe_segment_duration", return_value=200.0),
+            patch(f"{PRODUCER_MODULE}.fetch_home_context", new_callable=AsyncMock),
+        ):
+            await _run_until_queued(queue, state, config, jamendo_provider=provider)
+
+        seg = queue.get_nowait()
+        assert seg.type == SegmentType.MUSIC
+        assert seg.metadata.get("audio_source") != "jamendo_transient"
+        assert seg.metadata.get("title_only") == "Canzone Uno"
+        # The miss is the demand signal: the provider leaves standby and prepares.
+        assert provider.status()["standby"] is False
+        await _wait_for_jamendo_state(provider, "ready")
+    finally:
+        await provider.stop()
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_parked_jamendo_miss_with_empty_crate_still_queues_audio(tmp_path):
+    """Empty fallback: no crate and a parked provider must not stall the producer."""
+    client = _parked_jamendo_client()
+    provider = await _start_parked_jamendo(tmp_path / "jamendo", client)
+    try:
+        state = StationState(playlist=[], listeners_active=1)
+        config = _make_config()
+        config.tmp_dir = tmp_path
+        config.cache_dir = tmp_path
+        config.music_dir = tmp_path / "empty-music"
+        queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=8)
+        host = config.hosts[0]
+
+        with (
+            patch(f"{PRODUCER_MODULE}.RUNWAY_FLOOR_SECONDS", 240),
+            patch(f"{PRODUCER_MODULE}.next_segment_type", return_value=SegmentType.MUSIC),
+            patch(f"{SCRIPTWRITER_MODULE}.has_script_llm", return_value=True),
+            patch(
+                f"{SCRIPTWRITER_MODULE}.write_banter",
+                new_callable=AsyncMock,
+                return_value=([(host, "Restiamo in onda.")], None),
+            ),
+            patch(
+                f"{SCRIPTWRITER_MODULE}.write_transition",
+                new_callable=AsyncMock,
+                return_value=(host, "Allora...", None),
+            ),
+            patch(f"{PRODUCER_MODULE}.synthesize", new_callable=AsyncMock, return_value=_fake_path()),
+            patch(f"{PRODUCER_MODULE}.synthesize_dialogue", new_callable=AsyncMock, return_value=_fake_path()),
+            patch(f"{PRODUCER_MODULE}._try_crossfade", new_callable=AsyncMock, return_value=_fake_path()),
+            patch(f"{PRODUCER_MODULE}.concat_files", return_value=_fake_path()),
+            patch(f"{PRODUCER_MODULE}.fetch_home_context", new_callable=AsyncMock),
+        ):
+            await _run_until_queued(queue, state, config, jamendo_provider=provider)
+
+        seg = queue.get_nowait()
+        assert seg.metadata.get("audio_source") != "jamendo_transient"
+        assert provider.status()["standby"] is False
+    finally:
+        await provider.stop()
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_restarted_jamendo_provider_is_not_parked_and_airs(tmp_path):
+    """Post-restart: standby is not carried across a restart; a fresh start prepares and airs."""
+    from mammamiradio.playlist import jamendo_transient as jt
+
+    client = _parked_jamendo_client()
+    parked = await _start_parked_jamendo(tmp_path / "jamendo", client)
+    await parked.stop()
+    restarted = jt.JamendoStreamProvider(
+        tmp_path / "jamendo", lambda: 0, http_client=client, stream_worker=_parked_jamendo_worker
+    )
+    try:
+        await restarted.start(enabled=True, client_id="client_id_12345678", noncommercial_acknowledged=True)
+        await _wait_for_jamendo_state(restarted, "ready")
+        assert restarted.status()["standby"] is False
+        state = StationState(playlist=[], listeners_active=1)
+        config = _make_config()
+        config.tmp_dir = tmp_path
+        config.cache_dir = tmp_path
+        config.music_dir = tmp_path / "empty-music"
+        queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=8)
+
+        with (
+            patch(f"{PRODUCER_MODULE}.next_segment_type", return_value=SegmentType.MUSIC),
+            patch(f"{PRODUCER_MODULE}.fetch_home_context", new_callable=AsyncMock),
+        ):
+            await _run_until_queued(queue, state, config, jamendo_provider=restarted)
+
+        seg = queue.get_nowait()
+        assert seg.type == SegmentType.MUSIC
+        assert seg.metadata.get("audio_source") == "jamendo_transient"
+    finally:
+        await restarted.stop()
+        await client.aclose()

@@ -155,10 +155,14 @@ Open **Motore -> Setup -> Music sources** and use the persistent Jamendo row:
   missing. No client ID is needed; the station brings its own Jamendo access. A
   migrated operator ID remains disabled until reviewed.
 - **Preparing one Jamendo track** is normal. Starter/local music continues and
-  a Jamendo miss never delays the next music slot. When the attempt in progress
+  a Jamendo miss never delays the next music slot. A prepared track nobody
+  plays within 30 minutes is discarded. When the attempt in progress
   is rejecting candidates, the row states the reason for that attempt in plain
   language instead of a running total, so a provider that keeps failing no
   longer reads as healthy.
+- **Jamendo on standby** follows an unused track that expired. Nothing is
+  downloading; the station prepares a new track at the next music slot, and
+  starter/local music continues. No action is needed.
 - **Jamendo temporarily unavailable** is a transient provider/network/audio
   failure, and the row names the dominant reason for the last attempt. Use
   **Check again** once; concurrent retries are coalesced.
