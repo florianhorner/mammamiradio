@@ -619,6 +619,29 @@
     }
   }
 
+  const artworkImage = $('np-cover');
+  const stationCover = artworkImage?.src;
+  function renderCover(np) {
+    if (!artworkImage) return;
+    const raw = np?.type === 'music' && !state.status?.session_stopped && np.metadata?.album_art;
+    let src = stationCover;
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        const url = new URL(raw, document.baseURI);
+        if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) src = url.href;
+      } catch (_) { /* Use the station sleeve for malformed artwork. */ }
+    }
+    if (artworkImage.src === src) return;
+    artworkImage.hidden = true;
+    artworkImage.src = src;
+  }
+
+  artworkImage?.addEventListener('load', () => {
+    if (!artworkImage.complete || !artworkImage.naturalWidth || artworkImage.currentSrc !== artworkImage.src) return;
+    artworkImage.hidden = false;
+    updateMediaSession(state.currentNowPlaying);
+  });
+
   /* ── Media Session (lock-screen / Bluetooth / Control Center) ── */
   function updateMediaSession(np) {
     if (!('mediaSession' in navigator) || !np) return;
@@ -653,12 +676,8 @@
     } else {
       artist = stationName; title = label || _t('np_on_air', 'On Air');
     }
-    const artUrl = np.metadata && np.metadata.album_art;
-    const artwork = artUrl
-      ? [
-          { src: artUrl, sizes: '512x512', type: 'image/jpeg' },
-          { src: artUrl, sizes: '256x256', type: 'image/jpeg' },
-        ]
+    const artwork = artworkImage && !artworkImage.hidden && artworkImage.currentSrc && artworkImage.currentSrc !== stationCover
+      ? [{ src: artworkImage.currentSrc }]
       : [
           { src: (_base || '') + '/static/icon-512.svg', sizes: '512x512', type: 'image/svg+xml' },
           { src: (_base || '') + '/static/icon-192.svg', sizes: '192x192', type: 'image/svg+xml' },
@@ -734,6 +753,7 @@
       }
     }
 
+    renderCover(np);
     updateMediaSession(np);
     renderCurrentCredit(np, Boolean($('music-credits-dialog')?.open));
   }
@@ -1355,6 +1375,8 @@
       if (status.now_streaming) {
         document.body.setAttribute('data-state', 'live');
         renderNowPlayingStrip(status.now_streaming);
+      } else {
+        renderNowPlayingStrip({ type: 'idle' });
       }
       renderAdExperiment(status);
       renderHeroStats(status, caps);
@@ -1840,6 +1862,8 @@
           ? _t('form_rate_limited', 'Give the DJ {s}s before sending another dedication.')
               .replace('{s}', String(d.retry_after))
           : _t('form_queue_full', 'The dedication queue is full — wait a moment and try again.');
+      } else if (r.status === 413) {
+        text = _t('form_too_long', 'That dedication is too long to read on air — trim it to a couple of lines and send it again.');
       } else {
         text = _t('form_declined', "That dedication didn't go through — wait a moment and try again.");
       }

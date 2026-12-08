@@ -5,7 +5,8 @@
 # review receipts are not PR admission requirements.
 #
 # Raw merge attempts are denied OUTRIGHT — landing goes through
-#      scripts/land-pr.sh (the landing contract in CLAUDE.md "Quality gates").
+#      scripts/land-pr.sh (the landing contract in docs/runbooks/ha-addon.md
+#      "Landing a PR").
 #      This blocks `gh pr merge` and mutating `gh api` merge calls (REST
 #      /pulls/<n>/merge PUT, plus GraphQL mergePullRequest/auto-merge
 #      mutations). The wrapper checks branch freshness, bot threads and cut
@@ -19,7 +20,7 @@
 # command string, so heredoc/string CONTENT mentioning the guarded commands
 # (e.g. a prompt file being written) trips it too. That false positive is
 # accepted — reword the content or write it via the Write tool. A token-aware
-# parse belongs in permission-guard.py, not here.
+# parse belongs in a separate permission hook, not here.
 #
 # FAILS OPEN: an internal input/parsing error
 # exits 0 (allow). A bug in this guard can never block a PR. The ONLY paths that
@@ -30,7 +31,7 @@ cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // ""' 2>/dev/null)" ||
 
 deny_raw_merge() {
   cat <<'JSON'
-{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Raw GitHub merge commands are retired. Land via scripts/land-pr.sh <PR#> — it refuses behind/conflicted branches, checks blocking reviews and cut admission, and arms auto-merge with --match-head-commit. This hook denies gh pr merge and mutating gh api merge attempts. Disarming with gh pr merge --disable-auto is allowed. See CLAUDE.md 'Landing contract'."}}
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Raw GitHub merge commands are retired. Land via scripts/land-pr.sh <PR#> — it refuses behind/conflicted branches, checks blocking reviews and cut admission, and arms auto-merge with --match-head-commit. This hook denies gh pr merge and mutating gh api merge attempts. Disarming with gh pr merge --disable-auto is allowed. See docs/runbooks/ha-addon.md 'Landing a PR'."}}
 JSON
   exit 0
 }

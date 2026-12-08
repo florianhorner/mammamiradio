@@ -547,7 +547,7 @@ def test_continuity_reservation_falls_back_to_least_recent_when_all_cooling(tmp_
 
 
 # ---------------------------------------------------------------------------
-# The 2026-07-24 incident: a live control re-reserved the song still on air,
+# The bug this guards: a live control re-reserved the song still on air,
 # with the packaged sweeper in front of it, so the listener heard
 #   Don't Lose Your Way -> "Siamo sempre in onda..." -> Don't Lose Your Way.
 # All three scenarios required by the audio-delivery test coverage rule.
@@ -1768,7 +1768,7 @@ async def test_playback_gap_rescue_airs_a_recent_song_rather_than_looping_the_cl
 async def test_rescue_airplay_is_stamped_mid_segment_not_only_at_the_end(tmp_path):
     """A cached rescue enters the rotation cooldown on its FIRST heard chunk.
 
-    The 2026-07-24 incident happened because the only stamp was at segment end:
+    The repeat happened because the only stamp was at segment end:
     a live control firing two minutes into a 3.5-minute play saw the on-air song
     as never heard and re-reserved it. The stamp must land while the song is
     still playing, so anything asking "has this aired recently?" gets a true
@@ -4440,7 +4440,7 @@ async def test_run_playback_loop_rescue_strips_foreign_station_name_from_sidecar
     import json
 
     (tmp_path / "norm_rescue.mp3.json").write_text(
-        json.dumps({"title": "Be Without U", "artist": "Radio Sabrina Sensatione", "source_kind": "local"})
+        json.dumps({"title": "Be Without U", "artist": "Radio Ornella Sensatione", "source_kind": "local"})
     )
 
     async def _forced_timeout(awaitable, *_args, **_kwargs):
@@ -4469,7 +4469,7 @@ async def test_run_playback_loop_rescue_strips_foreign_station_name_from_sidecar
 
     now_meta = app.state.station_state.now_streaming.get("metadata", {})
     # The foreign station name must not appear in any listener-facing field.
-    assert "Radio Sabrina Sensatione" not in (now_meta.get("title") or "")
+    assert "Radio Ornella Sensatione" not in (now_meta.get("title") or "")
     assert now_meta.get("artist") in (None, "")  # stripped → no artist key
     # The real song title survives.
     assert now_meta.get("title") == "Be Without U", f"got {now_meta.get('title')!r}"
@@ -4496,7 +4496,7 @@ async def test_run_playback_loop_rescue_strips_foreign_station_prefix_from_title
     (tmp_path / "norm_rescue_title.mp3.json").write_text(
         json.dumps(
             {
-                "title": "Radio Sabrina Sensatione – Be Without U",
+                "title": "Radio Ornella Sensatione – Be Without U",
                 "artist": "Mario Biondi",
                 "source_kind": "local",
             }
@@ -4529,7 +4529,7 @@ async def test_run_playback_loop_rescue_strips_foreign_station_prefix_from_title
 
     now_meta = app.state.station_state.now_streaming.get("metadata", {})
     # The foreign station prefix must not appear in the now-playing title.
-    assert "Radio Sabrina Sensatione" not in (now_meta.get("title") or "")
+    assert "Radio Ornella Sensatione" not in (now_meta.get("title") or "")
     # Title keeps the clean artist + the real song, prefix trimmed.
     assert "Be Without U" in (now_meta.get("title") or "")
 
@@ -15891,3 +15891,105 @@ async def test_unresolved_home_evidence_blocks_preview_enable_and_old_proof(tmp_
     audio.assert_not_awaited()
     fetch.assert_not_awaited()
     persist.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# Loopback row of the admin-access matrix: same machine is not same site.
+# Any page open in a browser on the station machine can post to 127.0.0.1.
+# ---------------------------------------------------------------------------
+
+
+async def _loopback_stop(app, *, base_url="http://127.0.0.1:8000", headers=None):
+    state = app.state.station_state
+    state.now_streaming = {"type": "music", "label": "Live", "started": time.time()}
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url=base_url) as client:
+        return await client.post("/api/stop", headers={"Content-Type": "text/plain", **(headers or {})}, content=b"{}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("base_url", "headers"),
+    [
+        ("http://127.0.0.1:8000", {"Origin": "https://evil.example"}),
+        ("http://127.0.0.1:8000", {"Sec-Fetch-Site": "cross-site"}),
+        ("http://127.0.0.1:8000", {"Sec-Fetch-Site": "Cross-Site", "Origin": "http://127.0.0.1:8000"}),
+        # DNS rebinding: the attacker's Origin matches the Host it chose.
+        ("http://evil.example:8000", {"Origin": "http://evil.example:8000"}),
+        # A wrong token must not open the door.
+        ("http://127.0.0.1:8000", {"Origin": "https://evil.example", "X-Radio-CSRF-Token": "guess"}),
+    ],
+    ids=["foreign-origin", "sec-fetch-site-only", "sec-fetch-site-beats-origin", "dns-rebinding", "wrong-csrf"],
+)
+@pytest.mark.parametrize("admin_password", ["", "secret123"], ids=["no-creds", "password-set"])
+async def test_loopback_cross_site_write_is_refused_and_station_keeps_playing(base_url, headers, admin_password):
+    app = _make_test_app(admin_password=admin_password)
+    response = await _loopback_stop(app, base_url=base_url, headers=headers)
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Cross-site admin write blocked. Reload the dashboard and retry."}
+    assert app.state.station_state.session_stopped is False
+    assert app.state.station_state.now_streaming["label"] == "Live"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("base_url", "headers"),
+    [
+        # curl, scripts, Home Assistant rest_command: no browser headers at all.
+        ("http://127.0.0.1:8000", {}),
+        ("http://testserver", {}),
+        # The admin page itself, on a literal loopback address or localhost.
+        ("http://127.0.0.1:8000", {"Origin": "http://127.0.0.1:8000", "Sec-Fetch-Site": "same-origin"}),
+        ("http://localhost:8000", {"Origin": "http://localhost:8000"}),
+    ],
+    ids=["no-origin", "no-origin-named-host", "same-origin-loopback", "same-origin-localhost"],
+)
+async def test_loopback_trusted_write_still_stops_the_station(base_url, headers):
+    app = _make_test_app()
+    response = await _loopback_stop(app, base_url=base_url, headers=headers)
+
+    assert response.status_code == 200
+    assert app.state.station_state.session_stopped is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("base_url", "origin"),
+    [("http://127.0.0.1:8000", "https://evil.example"), ("http://radio.example:8000", "http://radio.example:8000")],
+    ids=["foreign-origin", "named-host"],
+)
+async def test_loopback_cross_site_write_with_valid_csrf_token_is_allowed(base_url, origin):
+    app = _make_test_app()
+    app.state.csrf_token = "dashboard-token"
+    response = await _loopback_stop(
+        app,
+        base_url=base_url,
+        headers={"Origin": origin, "Sec-Fetch-Site": "cross-site", "X-Radio-CSRF-Token": "dashboard-token"},
+    )
+
+    assert response.status_code == 200
+    assert app.state.station_state.session_stopped is True
+
+
+@pytest.mark.asyncio
+async def test_loopback_cross_site_write_with_valid_admin_token_is_allowed():
+    app = _make_test_app(admin_token="station-token")
+    response = await _loopback_stop(
+        app, headers={"Origin": "https://evil.example", "X-Radio-Admin-Token": "station-token"}
+    )
+
+    assert response.status_code == 200
+    assert app.state.station_state.session_stopped is True
+
+
+@pytest.mark.asyncio
+async def test_loopback_cross_site_read_is_unchanged():
+    app = _make_test_app(admin_password="secret123")
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as client:
+        response = await client.get(
+            "/admin", headers={"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}
+        )
+
+    assert response.status_code == 200
