@@ -43,8 +43,10 @@ from mammamiradio.scheduling.producer import (
     RenderedMusicTrack,
     _home_context_ready_for_first_moment,
     _maybe_arm_first_home_context_moment,
+    _packaged_ad_segment,
     run_producer,
 )
+from tests.home_fixtures import SYNTHETIC_BINDINGS
 
 TOML_PATH = str(Path(__file__).resolve().parents[2] / "radio.toml")
 MODULE = "mammamiradio.scheduling.producer"
@@ -72,7 +74,7 @@ def _make_state() -> StationState:
         listeners_active=1,  # simulate a live listener so the producer gate passes
         # Most tests in this pre-R0 suite exercise the established household
         # feature set. New narrow-mode tests override this explicitly.
-        home_authorization=HomeAuthorization.legacy(),
+        home_authorization=HomeAuthorization.legacy(SYNTHETIC_BINDINGS),
     )
 
 
@@ -89,6 +91,14 @@ def _make_config(tmp_path: Path | None = None):
 
 def _fake_path(*_args, **_kwargs) -> Path:
     return Path("/tmp/mammamiradio_test/fake.mp3")
+
+
+@pytest.fixture
+def live_ad_config(tmp_path):
+    config = _make_config(tmp_path)
+    config.anthropic_api_key = "test-key"
+    with patch(f"{SCRIPTWRITER_MODULE}.write_transition", AsyncMock(return_value=(config.hosts[0], "Ad break", None))):
+        yield config
 
 
 class _NoArea:
@@ -108,7 +118,7 @@ def _scored_home_entity(
     room: str | None = f"Room {idx}" if isinstance(area, _NoArea) else area
     label_base = room or f"Entity {idx}"
     return ScoredEntity(
-        entity_id=f"light.room_{idx}",
+        entity_id=f"light.example_room_{idx}",
         area=room,
         domain="light",
         score=1.0,
@@ -125,6 +135,7 @@ def _first_home_context(*, scored_count: int = 3, summary: str = "Home context r
         timestamp=time.time(),
         scored=[_scored_home_entity(idx) for idx in range(scored_count)],
         authorization_mode=HomeAuthorizationMode.LEGACY.value,
+        bindings=SYNTHETIC_BINDINGS,
     )
 
 
@@ -211,9 +222,9 @@ def test_pick_brand_skips_last_three():
 
 
 @pytest.mark.asyncio
-async def test_ad_break_segment_queued(tmp_path):
+async def test_ad_break_segment_queued(tmp_path, live_ad_config):
     state = _make_state()
-    config = _make_config(tmp_path)
+    config = live_ad_config
     # Need brands for ad production
     config.ads.brands = [AdBrand(name="TestBrand", tagline="Buy it")]
     config.ads.voices = [AdVoice(name="VoiceGuy", voice="it-IT-DiegoNeural", style="energetic")]
@@ -247,13 +258,13 @@ async def test_ad_break_segment_queued(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_ad_break_metadata_includes_transition_track_ref(tmp_path):
+async def test_ad_break_metadata_includes_transition_track_ref(tmp_path, live_ad_config):
     """The played_track_ref write_transition() returns for the ad-break intro's
     "just finished playing" claim must land on the produced AD segment's
     metadata, mirroring the banter path (see
     test_banter_metadata_includes_transition_track_ref in test_producer_coverage.py)."""
     state = _make_state()
-    config = _make_config(tmp_path)
+    config = live_ad_config
     config.ads.brands = [AdBrand(name="TestBrand", tagline="Buy it")]
     config.ads.voices = [AdVoice(name="VoiceGuy", voice="it-IT-DiegoNeural", style="energetic")]
     config.pacing.ad_spots_per_break = 1
@@ -288,14 +299,14 @@ async def test_ad_break_metadata_includes_transition_track_ref(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_ad_intro_crossfade_severed_when_no_adjacent_song(tmp_path):
+async def test_ad_intro_crossfade_severed_when_no_adjacent_song(tmp_path, live_ad_config):
     """The ad-break intro must not crossfade its host opener over a stale song
     when the previous segment wasn't music (prev_seg_type is None on a cold run)."""
     state = _make_state()
     stale = tmp_path / "stale_song.mp3"
     stale.write_bytes(b"music")
     state.last_music_file = stale
-    config = _make_config(tmp_path)
+    config = live_ad_config
     config.ads.brands = [AdBrand(name="TestBrand", tagline="Buy it")]
     config.ads.voices = [AdVoice(name="VoiceGuy", voice="it-IT-DiegoNeural", style="energetic")]
     config.pacing.ad_spots_per_break = 1
@@ -326,7 +337,7 @@ async def test_ad_intro_crossfade_severed_when_no_adjacent_song(tmp_path):
 
 @pytest.mark.asyncio
 async def test_ad_break_skipped_without_brands(tmp_path):
-    """When no brands configured, ad segment is skipped and producer continues."""
+    """Without live brands or a packaged bank, music continues."""
     state = _make_state()
     config = _make_config(tmp_path)
     config.ads.brands = []
@@ -343,6 +354,7 @@ async def test_ad_break_skipped_without_brands(tmp_path):
         return SegmentType.MUSIC
 
     with (
+        patch(f"{MODULE}._packaged_ad_entries", return_value=[]),
         patch(f"{MODULE}.next_segment_type", side_effect=alternating_type),
         patch(f"{MODULE}.download_track", new_callable=AsyncMock, return_value=_fake_path()),
         patch(f"{MODULE}.normalize", side_effect=_fake_path),
@@ -361,9 +373,9 @@ async def test_ad_break_skipped_without_brands(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_ad_break_host_fallback_voice(tmp_path):
+async def test_ad_break_host_fallback_voice(tmp_path, live_ad_config):
     state = _make_state()
-    config = _make_config(tmp_path)
+    config = live_ad_config
     config.ads.brands = [AdBrand(name="HostBrand", tagline="host-brand")]
     config.ads.voices = []  # No dedicated ad voices → use host voice
     config.pacing.ad_spots_per_break = 1
@@ -532,7 +544,7 @@ async def test_ha_context_refreshed_for_banter(tmp_path):
     mock_context.events_summary_en = "- Coffee machine: off -> on (1 min ago)"
     mock_context.scored = [
         ScoredEntity(
-            entity_id="switch.bar_kaffeemaschine_steckdose",
+            entity_id="switch.example_coffee_switch",
             area="Kitchen",
             domain="switch",
             score=1.4,
@@ -547,7 +559,7 @@ async def test_ha_context_refreshed_for_banter(tmp_path):
     mock_context.events = deque(
         [
             HomeEvent(
-                entity_id="switch.bar_kaffeemaschine_steckdose",
+                entity_id="switch.example_coffee_switch",
                 label="La macchina del caffe",
                 old_state="spento/a",
                 new_state="acceso/a",
@@ -621,6 +633,7 @@ async def test_home_context_disable_during_banter_render_discards_pre_cutover_au
         summary="Kitchen light is on",
         timestamp=time.time(),
         authorization_mode=HomeAuthorizationMode.LEGACY.value,
+        bindings=SYNTHETIC_BINDINGS,
     )
 
     with (
@@ -694,9 +707,10 @@ async def test_home_context_disable_while_prepare_is_paused_never_republishes_st
         weather_arc="Private weather",
         weather_arc_en="Private weather",
         scored=[_scored_home_entity(1)],
-        raw_states={"light.private_kitchen": {"state": "on", "attributes": {}}},
+        raw_states={"light.example_private_kitchen": {"state": "on", "attributes": {}}},
         timestamp=time.time(),
         authorization_mode=HomeAuthorizationMode.LEGACY.value,
+        bindings=SYNTHETIC_BINDINGS,
     )
 
     async def _paused_prepare(_coordinator):
@@ -851,9 +865,7 @@ async def test_ha_context_schedules_label_generation_fire_and_forget(tmp_path):
     host = config.hosts[0] if config.hosts else HostPersonality(name="Marco", voice="it-IT-DiegoNeural", style="warm")
     banter_lines = [(host, "Che bella giornata!")]
 
-    raw_states = {
-        "switch.bar_kaffeemaschine_steckdose": {"state": "on", "attributes": {"friendly_name": "Coffee machine"}}
-    }
+    raw_states = {"switch.example_coffee_switch": {"state": "on", "attributes": {"friendly_name": "Coffee machine"}}}
     mock_context = MagicMock()
     mock_context.authorization_mode = HomeAuthorizationMode.LEGACY.value
     mock_context.summary = "Il tempo e' bello"
@@ -866,11 +878,11 @@ async def test_ha_context_schedules_label_generation_fire_and_forget(tmp_path):
     mock_context.events_summary_en = ""
     mock_context.scored = [
         ScoredEntity(
-            entity_id="switch.bar_kaffeemaschine_steckdose",
+            entity_id="switch.example_coffee_switch",
             area="Kitchen",
             domain="switch",
             score=1.4,
-            raw_state=raw_states["switch.bar_kaffeemaschine_steckdose"],
+            raw_state=raw_states["switch.example_coffee_switch"],
             label_it="La macchina del caffe",
             label_en="Coffee machine",
             summary_line="La macchina del caffe: acceso/a",
@@ -900,7 +912,7 @@ async def test_ha_context_schedules_label_generation_fire_and_forget(tmp_path):
     assert mock_schedule.call_args.args[0] == raw_states
     assert mock_schedule.call_args.kwargs["cache_dir"] == config.cache_dir
     score_map = mock_schedule.call_args.kwargs["score_by_entity"]
-    assert score_map["switch.bar_kaffeemaschine_steckdose"] == 1.4
+    assert score_map["switch.example_coffee_switch"] == 1.4
 
 
 @pytest.mark.asyncio
@@ -916,9 +928,7 @@ async def test_ha_context_scheduling_exception_does_not_stop_production(tmp_path
     host = config.hosts[0] if config.hosts else HostPersonality(name="Marco", voice="it-IT-DiegoNeural", style="warm")
     banter_lines = [(host, "Che bella giornata!")]
 
-    raw_states = {
-        "switch.bar_kaffeemaschine_steckdose": {"state": "on", "attributes": {"friendly_name": "Coffee machine"}}
-    }
+    raw_states = {"switch.example_coffee_switch": {"state": "on", "attributes": {"friendly_name": "Coffee machine"}}}
     mock_context = MagicMock()
     mock_context.authorization_mode = HomeAuthorizationMode.LEGACY.value
     mock_context.summary = "Il tempo e' bello"
@@ -1127,7 +1137,7 @@ async def test_public_status_only_surfaces_curated_event_labels(tmp_path):
     mock_context.events = deque(
         [
             HomeEvent(
-                entity_id="binary_sensor.bedroom_motion",
+                entity_id="binary_sensor.example_bedroom_motion",
                 label="Hallway Motion",
                 old_state="spento/a",
                 new_state="acceso/a",
@@ -1449,14 +1459,19 @@ async def test_banter_after_session_resume_uses_expected_duration_context(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_ad_quality_reject_resets_pacing_and_continues(tmp_path):
+@pytest.mark.parametrize("packaged_available", [False, True])
+async def test_ad_quality_reject_preserves_owed_break_and_continues(tmp_path, live_ad_config, packaged_available):
     state = _make_state()
     state.songs_since_ad = 9
-    config = _make_config(tmp_path)
+    config = live_ad_config
     config.ads.brands = [AdBrand(name="TestBrand", tagline="Buy it")]
     config.ads.voices = [AdVoice(name="VoiceGuy", voice="it-IT-DiegoNeural", style="energetic")]
     config.pacing.ad_spots_per_break = 1
     queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=8)
+    fallback = await _packaged_ad_segment(config, state) if packaged_available else None
+    if packaged_available:
+        assert fallback and fallback.path.is_file() and fallback.playback_start_callback()
+    rejected_paths = []
 
     fake_script = AdScript(
         brand="TestBrand",
@@ -1475,10 +1490,14 @@ async def test_ad_quality_reject_resets_pacing_and_continues(tmp_path):
 
     def _quality_side_effect(path, seg_type):
         if seg_type == SegmentType.AD:
-            raise AudioQualityError("silent ad break")
+            path.write_bytes(b"rejected fixture")
+            rejected_paths.append(path)
+            raise AudioQualityError("ad has a long silent gap (2.79s > 2.50s)")
         return None
 
     with (
+        patch(f"{MODULE}._packaged_ad_segment", AsyncMock(return_value=fallback)),
+        patch(f"{MODULE}._producer_error_recovery_segment", AsyncMock(return_value=None)),
         patch(f"{MODULE}.next_segment_type", side_effect=_seg_type),
         patch(f"{SCRIPTWRITER_MODULE}.write_ad", new_callable=AsyncMock, return_value=fake_script),
         patch(f"{MODULE}.synthesize_ad", new_callable=AsyncMock, return_value=_fake_path()),
@@ -1494,8 +1513,13 @@ async def test_ad_quality_reject_resets_pacing_and_continues(tmp_path):
         await _run_until_queued(queue, state, config)
 
     seg = queue.get_nowait()
-    assert seg.type == SegmentType.MUSIC
-    assert state.songs_since_ad == 1
+    assert rejected_paths and all(not path.exists() for path in rejected_paths)
+    if packaged_available:
+        assert seg is fallback
+        assert state.songs_since_ad == 9, "the packaged replacement is still owed until playback"
+    else:
+        assert seg.type == SegmentType.MUSIC
+        assert state.songs_since_ad == 10, "the unheard ad stays owed after the next song"
 
 
 # ---------------------------------------------------------------------------
@@ -1660,11 +1684,11 @@ async def test_audio_tool_error_in_banter_does_not_drop_segment(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_audio_tool_error_in_ad_does_not_drop_segment(tmp_path):
+async def test_audio_tool_error_in_ad_does_not_drop_segment(tmp_path, live_ad_config):
     """If ffmpeg is absent during ad quality check, ad break should still be queued."""
     state = _make_state()
     state.songs_since_ad = 9
-    config = _make_config(tmp_path)
+    config = live_ad_config
     config.ads.brands = [AdBrand(name="TestBrand", tagline="Buy it")]
     config.ads.voices = [AdVoice(name="VoiceGuy", voice="it-IT-DiegoNeural", style="energetic")]
     config.pacing.ad_spots_per_break = 1
@@ -2487,12 +2511,13 @@ async def test_producer_consumes_fresh_ha_one_shots_once_then_uses_safe_cache_vi
     config.pacing.lookahead_segments = 2
     queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=8)
     host = config.hosts[0]
-    event = HomeEvent("switch.lamp", "Lamp", "off", "on", time.time())
+    event = HomeEvent("switch.example_lamp", "Lamp", "off", "on", time.time())
     fresh_context = HomeContext(
         summary="lamp is on",
         timestamp=time.time(),
         events=deque([event], maxlen=20),
         authorization_mode=HomeAuthorizationMode.LEGACY.value,
+        bindings=SYNTHETIC_BINDINGS,
     )
 
     async def _fetch_once(**_kwargs):
@@ -2544,13 +2569,15 @@ async def test_producer_stale_gap_resync_suppresses_delayed_event_consumers(tmp_
         summary="old",
         timestamp=time.time() - 121.0,
         authorization_mode=HomeAuthorizationMode.LEGACY.value,
+        bindings=SYNTHETIC_BINDINGS,
     )
-    delayed_event = HomeEvent("switch.lamp", "Lamp", "off", "on", time.time())
+    delayed_event = HomeEvent("switch.example_lamp", "Lamp", "off", "on", time.time())
     fresh_context = HomeContext(
         summary="resynchronized ambient",
         timestamp=time.time(),
         events=deque([delayed_event], maxlen=20),
         authorization_mode=HomeAuthorizationMode.LEGACY.value,
+        bindings=SYNTHETIC_BINDINGS,
     )
 
     async def _fresh_after_gap(**_kwargs):
@@ -2722,6 +2749,7 @@ async def test_timer_interrupt_poll_discards_response_when_home_context_is_disab
     context = HomeContext(
         timestamp=time.time(),
         authorization_mode=HomeAuthorizationMode.LEGACY.value,
+        bindings=SYNTHETIC_BINDINGS,
     )
 
     with (

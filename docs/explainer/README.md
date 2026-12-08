@@ -5,12 +5,14 @@ already running, and somewhere inside it the hosts mention something only your
 house could have told them. The sensor data arrives after the moment, as liner
 notes.
 
-The scenarios are invented. Marco and Giulia are not: the clips in
-`public/audio/` are the station's own hosts in their own configured voices.
-One of the four moments ("Evening, officially") uses only the sun and the
-weather, which is all a fresh install can share. The other three need the home
-grant, and the page says so. The page reads no Home Assistant data and sends
-nothing anywhere.
+The scenarios are invented. The clips in `public/audio/` use the station's own
+hosts and cast voices. "Evening, officially" illustrates the daylight-and-weather
+categories a fresh install may authorize after explicit opt-in, not a literal
+prompt preview. Runtime omits dawn and humidity and rounds temperature to
+five-degree Celsius bands. With default settings, a fresh install shares no
+Home context before that choice. The other three are staged examples of the
+wider Home Profile planned for a later update and may reflect an existing
+home-aware station. The page reads no Home Assistant data.
 
 ## How it is put together
 
@@ -47,13 +49,14 @@ npm run test:e2e  # drives the funnel in Chromium; run `npx playwright install c
 ```
 
 The build fails rather than shipping a broken page when a scenario in
-`index.html` and `scenarios.mjs` disagree, a clip is missing, a derived
-transcript is empty, no scenario is fresh-install reachable, or a produced
-clip has a `revealAtSec` that is absent or falls outside the clip.
+`index.html` and `scenarios.mjs` disagree, the explainer reachability labels
+drift from the Home-moment pack, a clip is missing, a derived transcript is
+empty, no post-opt-in `day-one` scenario exists, or a produced clip has a
+`revealAtSec` that is absent or falls outside the clip.
 
 The unit tests pin the framing (station first, sensors as the reveal, no
 pipeline ordinals, including the meta description), the failure contract, the
-transport, the day-one scenario's ambient-only entities, and the responsive
+transport, the `day-one` scenario's sun/weather-only entities, and the responsive
 and reduced-motion treatments, plus the link-preview card: that its URLs
 agree, that the og: and twitter: copy cannot drift apart, that the card ships
 in `dist/`, and that the declared size matches the real PNG. The end-to-end
@@ -61,6 +64,21 @@ test clicks through the real
 page: tune in, reveal at the cue, install button, retirement after the fourth
 moment. It runs under emulated reduced motion, which also exercises that
 contract on every run.
+
+`.github/workflows/explainer.yml` runs the
+`docs/explainer/` test suite (`npm test`), the production build
+(`npm run build`), and the four-scenario funnel end-to-end in real Chromium
+under emulated reduced motion (`npm run test:e2e`), on pushes and PRs to
+`main` that touch `docs/explainer/**`, the workflow itself, or
+`.github/workflows/explainer-pages.yml`; on a ref without
+`docs/explainer/package.json` the job skips the Node, install, test, build
+and funnel steps and passes with a notice. The suite carries the framing
+guards that keep the page station-first plus scenario/build validation;
+the funnel test drives an actual browser, so it does reach playback wiring
+the string assertions cannot. What stays out of CI is audio judgement —
+whether a cue lands on the beat is a manual listen after the clips are
+produced (see below). The workflow is in its own path filter so a
+change to the CI invocation is exercised by the job it changes.
 
 ## Producing the clips
 
@@ -83,7 +101,8 @@ Two scripts, both operator commands rather than CI steps:
 touching `docs/explainer/**` or that workflow runs `npm test`, `npm run build`,
 and deploys `dist/` to GitHub Pages at
 <https://florianhorner.github.io/mammamiradio/>. The deploy job is gated on
-`refs/heads/main`, so the dispatch button tests a branch without publishing it.
+`refs/heads/main`, so the dispatch button tests a branch without publishing it,
+and on this repository, so a fork or other copy builds without deploying.
 Operator detail lives in `docs/operations.md` under "Explainer page deployment".
 
 The same Pages artifact carries the Studio B hub and three watch routes:

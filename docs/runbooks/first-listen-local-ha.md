@@ -2,7 +2,7 @@
 
 Use this disposable macOS lab for First Listen and other Home Assistant-facing
 development. It keeps branch code, test credentials, and synthetic devices away
-from the live home.
+from the production Home Assistant installation.
 
 ```text
 disposable HA Container
@@ -54,11 +54,12 @@ For another guest OS, install its packaged `socat` rather than copying a binary
 or weakening the bridge. Then rerun `scripts/first-listen-lab.sh start`.
 
 The lab deliberately starts the radio with no Anthropic, OpenAI, Azure, or
-ElevenLabs key, no Jamendo client ID, and no yt-dlp. It copies the same packaged
-27-second First Listen mini-show used by a fresh install into its isolated
-local-music folder, replacing any older synthetic transport-test track. The
-clip has station music, Mamma Mi Radio identity, and a privacy-aware opening by
-Marco and Giulia in the stock Edge voices; its reviewed transcript and SHA-256 live in
+ElevenLabs key, no Jamendo client ID, and no yt-dlp. It seeds its isolated
+local-music folder with the packaged 27-second station clip,
+`first_listen_show.mp3`, replacing any older synthetic transport-test track.
+First Listen itself plays the separate reviewed English opening,
+`first_listen_admin_show.mp3`, for about 15 seconds before joining the lab
+stream. The seed clip’s transcript and SHA-256 are recorded in
 `mammamiradio/assets/demo/spoken_assets.json`.
 
 ## One-time setup
@@ -124,9 +125,9 @@ operation fails closed instead of stopping it.
 In the **local** HA only, change both integration hosts from
 `host.lima.internal` to `172.17.0.1`; use **Reconfigure** when offered,
 otherwise remove and re-add that local config entry using `show-setup`.
-**Do not make these changes in the live home.**
+**Do not make these changes in the production Home Assistant installation.**
 
-## Personal acceptance test
+## Manual acceptance test
 
 For a fast repeat that keeps the radio database and normalized audio cache:
 
@@ -140,21 +141,18 @@ This lab remains the way to exercise the optional Home Assistant speaker path.
 
 Then, in **First Listen** (the automatic fresh-install landing):
 
-1. Confirm that the opening card leads with the authored 27-second mini-show:
-   station music, the privacy-aware Marco/Giulia opening, then the live stream.
-   It must say that no AI key or Home context is used. Expand **What plays after
-   the welcome** only as supporting detail. Local music should be ready; live
-   charts are unavailable in this lab; Jamendo is optional and off; bundled
-   demo and recovery audio must be described honestly as included music or a
-   fallback, never as proof that primary music is ready. If the music-repair
-   action is shown, it must wait for capability detection and then open **Music
-   sources**, not hidden chart controls.
-2. Mute the machine before confirming, select **Start sound check**, then **Not
-   yet**, and check that the repair guidance names this device's volume and mute
-   and offers to try again here.
-3. Unmute, select **Try this device again**, and listen for the music bed,
+1. Select **Start my station** and confirm the recorded English opening flows into
+   live music on the same player. Neither audio source uses an AI key or Home
+   context. **Music details** shows ready local music and optional setup choices;
+   unavailable or idle sources stay in
+   **Technical details**. Recovery alone must not imply primary music is ready.
+   The repair action must open **Music sources** once capabilities are checked.
+2. For a separate repair pass, use `replay`, mute the machine before selecting
+   **Start my station**, then choose **I can’t hear you**. Check that the repair
+   guidance names this device's volume and mute and offers to try again here.
+3. Unmute, select **Play on this device again**, and listen for the music bed,
    Mamma Mi Radio identity, and the Marco/Giulia exchange.
-4. Only after hearing the opening, select **Yes, I hear it**.
+4. Only after hearing the opening, select **I can hear it**.
 5. Separately, exercise the optional speaker route outside First Listen: in
    Home Assistant, **Media → Mamma Mi Radio → Mamma Mi Radio Live** to **Mac Lab
    Speaker**, and confirm the room by ear.
@@ -224,4 +222,4 @@ HA Container proves the Core/custom-integration/media-source/speaker path. It
 does not prove Supervisor APIs, ingress rewriting, add-on installation or
 update packaging, add-on options mapping, or `ha-addon/mammamiradio/rootfs/run.sh`.
 Those remain a separate disposable HAOS VM/add-on acceptance gate; they should
-not be tested by connecting branch code to the live home.
+not be tested by connecting branch code to the production Home Assistant installation.

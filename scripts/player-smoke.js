@@ -30,6 +30,8 @@ async (page) => {
   let casaScenario = 'recent';
   let adExperimentScenario = 'empty';
   let nowStreamingScenario = 'music';
+  let artworkSegment = null;
+  let musicAttribution = null;
   let tracksPlayed = 5;
   let rotationTrackCount = 84;
   let conditionalStatusResponses = false;
@@ -199,7 +201,7 @@ async (page) => {
           }
         : nowStreamingScenario === 'ad-generic'
           ? { type: 'ad', label: 'Ad break', metadata: {}, started: serverStartedAtSec }
-          : { type: 'music', label: 'Mina — Città vuota', metadata: {}, started: serverStartedAtSec };
+          : { type: 'music', label: 'Mina — Città vuota', metadata: { music_attribution: musicAttribution }, started: serverStartedAtSec };
     const payload = {
       identity: { station_name: authoritativeName, source: 'player-smoke' },
       brand: { station_name: authoritativeName },
@@ -209,7 +211,7 @@ async (page) => {
       tracks_played: tracksPlayed,
       rotation_track_count: rotationTrackCount,
       current_source: currentSource,
-      now_streaming: nowStreaming,
+      now_streaming: artworkSegment ?? nowStreaming,
       upcoming: [],
       upcoming_mode: 'building',
       current_progress_sec: sessionStopped || idleStation ? null : 10,
@@ -350,7 +352,10 @@ async (page) => {
     }
     if (streamScenario === 'delayed') await page.waitForTimeout(300);
     try {
-      await route.fulfill({ status: 200, contentType: 'audio/mpeg', path: streamFixture });
+      const path = streamScenario === 'artwork'
+        ? 'mammamiradio/assets/starter/tracks/jamendo-1317779-stuttgart-97da800964e2.mp3'
+        : streamFixture;
+      await route.fulfill({ status: 200, contentType: 'audio/mpeg', path });
     } catch (_) {
       // A rapid second click can cancel the media request before the delayed
       // fixture is fulfilled. The cancellation is the behavior under test.
@@ -1055,6 +1060,25 @@ async (page) => {
       .catch(() => assert(false, message));
   }
 
+  musicAttribution = { provider: 'incompetech', title: 'Fixture song', artist: 'Fixture artist',
+    license_id: 'CC BY 4.0', license_url: 'https://creativecommons.org/licenses/by/4.0/',
+    source_url: 'https://incompetech.com/music/royalty-free/index.html' };
+  await waitForStatusRender(() => !document.getElementById('music-credits-inline').hidden, null,
+    'attributed music lost its inline credits');
+  await page.locator('#music-credits-inline').click();
+  await page.waitForFunction(() => document.getElementById('music-credits-dialog').open, null, { timeout: 5000 });
+  musicAttribution = null;
+  await waitForStatusRender(() => document.getElementById('music-credits-inline').hidden, null,
+    'unattributed music kept an inline credits link');
+  assert(!await page.locator('#music-credits-current').textContent().then((text) => text.includes('CC BY 4.0')),
+    'current credits retained the previous track attribution');
+  await page.locator('#music-credits-close').click();
+  await page.waitForFunction(() => document.activeElement === document.getElementById('music-credits-footer'), null, { timeout: 5000 });
+  musicAttribution = {};
+  await waitForStatusRender(() => document.getElementById('music-credits-inline').hidden, null,
+    'empty attribution displayed inline credits');
+  musicAttribution = null;
+
   const emptyAdReceipt = await page.evaluate(() => {
     const details = document.getElementById('ad-session-receipt');
     return {
@@ -1418,7 +1442,7 @@ async (page) => {
   assert(playCount() === pendingStartCount + 1, 'rapid play toggle created duplicate stream requests');
   assert(await page.locator('#nav-cta').getAttribute('aria-pressed') === 'false', 'pending play was not cancellable');
 
-  streamScenario = 'audio';
+  streamScenario = 'artwork';
   const startedAt = Date.now();
   const requestCountBeforePlay = playCount();
   await page.locator('#nav-cta').click();
@@ -1446,6 +1470,42 @@ async (page) => {
     await page.locator('#radio-audio').evaluate((el) => el.paused === false),
     'play click left the audio element paused',
   );
+
+  const firstCover = baseUrl + '/static/favicon.svg?record=1';
+  const nextCover = baseUrl + '/static/icon-512.svg?record=2';
+  const stationCover = baseUrl + '/static/icon-192.svg';
+  const missingCover = baseUrl + '/missing-artwork.jpg';
+  await page.route(missingCover, route => route.fulfill({ status: 404, body: '' }));
+  let previousTime = await page.locator('#radio-audio').evaluate(el => el.currentTime);
+  for (const [type, label, albumArt, expected] of [
+    ['music', 'First record', firstCover, firstCover],
+    ['banter', 'Host break', firstCover, stationCover],
+    ['music', 'Next record', nextCover, nextCover],
+    ['music', 'Unknown sleeve', missingCover, stationCover],
+    ['music', 'No sleeve', '', stationCover],
+  ]) {
+    artworkSegment = { type, label, metadata: { album_art: albumArt } };
+    await setDocumentVisibility(false);
+    await page.waitForFunction(({ label, expected, stationCover, previousTime }) => {
+      const artworkImage = document.getElementById('np-cover');
+      const audio = document.getElementById('radio-audio');
+      const fallback = getComputedStyle(artworkImage.parentElement).backgroundImage;
+      const visible = artworkImage.hidden ? null : artworkImage.currentSrc;
+      const usesStationBackground = artworkImage.hidden && fallback.includes(stationCover);
+      const lockScreen = navigator.mediaSession?.metadata?.artwork[0]?.src;
+      return document.getElementById('np-track').textContent.includes(label)
+        && artworkImage.complete
+        && (expected === stationCover
+          ? visible === stationCover || usesStationBackground
+          : visible === expected && fallback === 'none')
+        && lockScreen === (expected === stationCover ? new URL('icon-512.svg', stationCover).href : expected)
+        && !audio.paused && audio.currentTime > previousTime;
+    }, { label, expected, stationCover, previousTime }, { timeout: 5000 });
+    previousTime = await page.locator('#radio-audio').evaluate(el => el.currentTime);
+    assert(playCount() === requestCountBeforePlay + 1, 'artwork change reconnected the stream');
+  }
+  artworkSegment = null;
+  streamScenario = 'audio';
 
   const activeControls = await page.evaluate(() => ({
     nav: {
@@ -1530,6 +1590,12 @@ async (page) => {
 
   // Error retries collapse to one timer, and an explicit pause cancels the
   // scheduled retry so sound cannot restart behind the listener's back.
+  // Discard the finite MP3 from the previous scenario so Chrome cannot resume
+  // its buffered audio instead of making the failing request this probe needs.
+  await page.locator('#radio-audio').evaluate((el) => {
+    el.removeAttribute('src');
+    el.load();
+  });
   streamScenario = 'abort';
   const errorStartCount = playCount();
   await page.locator('#nav-cta').click();

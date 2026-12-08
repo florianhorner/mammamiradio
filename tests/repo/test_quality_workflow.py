@@ -84,6 +84,43 @@ def test_quality_workflow_fetches_history_for_pinned_audio_provenance() -> None:
     assert "pinned in the provenance manifest" in tests_block
 
 
+def _steps(job_name: str) -> list[dict]:
+    return _workflow()["jobs"][job_name]["steps"]
+
+
+def test_quality_lint_has_full_history_for_the_admin_standards_diff() -> None:
+    # A private copy cannot fetch its own base branch without credentials, which
+    # the checkout does not keep; the checkout itself must bring origin/<base>.
+    checkout = next(step for step in _steps("lint") if str(step.get("uses", "")).startswith("actions/checkout@"))
+    # Public repository: 1 (shallow, its own anonymous fetch works); any copy: 0.
+    assert checkout["with"]["fetch-depth"] == "${{ github.repository == 'florianhorner/mammamiradio' && 1 || 0 }}"
+    assert checkout["with"]["persist-credentials"] is False
+    admin = next(step for step in _steps("lint") if step.get("name") == "Admin panel standards check")
+    assert admin["run"] == "bash scripts/check-admin-standards.sh"
+
+
+def test_quality_workflow_fetches_provenance_tags_in_copies_before_the_pack_is_read() -> None:
+    for job_name in ("tests", "media-report"):
+        steps = _steps(job_name)
+        names = [step.get("name") for step in steps]
+        fetch_index = names.index("Fetch pinned provenance tags")
+        fetch = steps[fetch_index]
+        # Skipped upstream, where the checkout already carries every tag; runs in
+        # any other repository, including a copy whose name is not this one.
+        assert fetch["if"] == "github.repository != 'florianhorner/mammamiradio'"
+        assert fetch["run"] == "bash scripts/fetch-provenance-tags.sh"
+        assert "continue-on-error" not in fetch
+        checkout_index = next(
+            index for index, step in enumerate(steps) if str(step.get("uses", "")).startswith("actions/checkout@")
+        )
+        first_python_step = next(
+            index
+            for index, step in enumerate(steps)
+            if "pytest" in str(step.get("run", "")) or "media-proof" in str(step.get("run", ""))
+        )
+        assert checkout_index < fetch_index < first_python_step
+
+
 def test_quality_workflow_scopes_write_to_main_ratchet_job() -> None:
     text = _workflow_text()
     quality_block = _job_block(text, "quality")
@@ -108,9 +145,13 @@ def test_quality_workflow_passes_coverage_snapshot_by_artifact() -> None:
 
     assert "COVERAGE_RATCHET_SNAPSHOT: coverage-ratchet-current.json" in tests_block
     assert "COVERAGE_RATCHET_XDIST: auto" in tests_block
+    assert "COVERAGE_RATCHET_JUNIT: pytest-results.xml" in tests_block
     assert "python scripts/coverage-ratchet.py check" in tests_block
     assert re.search(r"actions/upload-artifact@", tests_block) is not None
     assert "name: coverage-ratchet-current" in tests_block
+    assert "name: Upload pytest results" in tests_block
+    assert "if: always()" in tests_block
+    assert "path: pytest-results.xml" in tests_block
     assert re.search(r"actions/download-artifact@", ratchet_block) is not None
     assert "name: coverage-ratchet-current" in ratchet_block
     assert "COVERAGE_RATCHET_INPUT: coverage-ratchet-current.json" in ratchet_block
@@ -133,13 +174,15 @@ def test_browser_smoke_caches_playwright_browsers() -> None:
     assert 'cache-playwright: "true"' in browser_block
 
 
-def test_quality_workflow_runs_shellcheck_on_scripts() -> None:
+def test_quality_workflow_uses_shared_deterministic_pre_lint() -> None:
     lint_block = _job_block(_workflow_text(), "lint")
+    script = (REPO_ROOT / "scripts" / "pre-lint.sh").read_text()
 
-    assert "ShellCheck scripts" in lint_block
-    assert "koalaman/shellcheck@sha256:" in lint_block
-    assert "v0.11.0" in lint_block
-    assert "scripts/*.sh" in lint_block
+    assert "Deterministic pre-lint" in lint_block
+    assert "bash scripts/pre-lint.sh" in lint_block
+    assert "koalaman/shellcheck@sha256:" in script
+    assert "0.11.0" in script
+    assert "scripts/*.sh" in script
 
 
 def test_quality_workflow_emits_strict_media_proof_on_prs_and_main() -> None:

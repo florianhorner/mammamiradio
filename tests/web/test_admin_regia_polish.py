@@ -1,6 +1,6 @@
 """Behavior tests for the Regia admin UX polish pass.
 
-Covers the new behaviors introduced by the regia-admin-ux-feedback branch:
+Covers the behaviors introduced by the Regia admin UX polish:
 undo toast (admin.js), Diretta drawer ARIA subgroups, Motore three-group split
 with Setup auto-collapse, Archivio sessionStorage filters, Scaletta 3-tier
 responsive, the combined mode chip, colorblind shape cues, and the
@@ -118,7 +118,7 @@ def test_mode_chip_element_and_wiring() -> None:
     assert "MODES: " in js
 
 
-# ── Undo safety + restore ordering (Codex review regressions) ───────
+# ── Undo safety + restore ordering (review regressions) ────────────
 
 
 def test_queue_removal_defers_by_stable_id_not_index() -> None:
@@ -154,7 +154,7 @@ def test_rotation_removal_commits_immediately() -> None:
 def test_archivio_filters_restored_after_deferred_helpers_load() -> None:
     """admin.js is deferred, so the inline restore must run on DOMContentLoaded
     (after defer), not at parse time when window.archivioFilterRestore is still
-    undefined (Codex P2)."""
+    undefined."""
     html = _html()
     # Parse-time init is plain defaults, not a restore call.
     assert "let _archivioFilters={q:'',type:'all',scope:'all'};" in html
@@ -257,18 +257,18 @@ def test_setup_strip_treats_not_configured_home_context_as_done_not_a_todo() -> 
 
 def test_setup_keys_are_deliberate_and_collapse_voice_providers() -> None:
     html = _html()
-    assert "Saved keys stay hidden." in html
-    assert "Leave a field empty to keep its current value." in html
-    assert "Change AI services" in html
+    assert 'type="password" placeholder="Leave blank to keep saved key"' in html
+    assert "Change key" in html
+    assert "firstListenConnectionEvidence().state!=='ready'" in html
     assert 'id="setupPremiumVoices"' in html
-    assert "Voice providers" in html
+    assert "Other voice setups" in html
     assert html.index('id="setupOpenaiKey"') < html.index('id="setupPremiumVoices"')
     assert html.index('id="setupAzureSpeechKey"') > html.index('id="setupPremiumVoices"')
     assert 'id="setupSaveBtn" data-stopped-exempt disabled' in html
     save_state = html[
         html.index("function updateFirstListenKeySaveState") : html.index("function openFirstListenKeyEditor")
     ]
-    assert "save.disabled=!firstListenKeyValues().some(Boolean)" in save_state
+    assert "save.disabled=_firstListenUi.keySaving||_firstListenUi.connectionChecking||!hasInput" in save_state
 
 
 def test_home_context_preview_uses_plain_privacy_actions_and_sanitized_endpoint() -> None:
@@ -653,7 +653,7 @@ def test_admin_has_h1_with_brand_accent() -> None:
     technical = html[html.index('id="setupAdvancedDetails"') : html.index('id="setupCachedContextDiagnostics"')]
     assert technical.count("<h4>") == 6 and "<h3>" not in technical
     for copy in (
-        "Hear the station, confirm the sound, then choose privacy.",
+        "Meet the voices behind your station. Then we’ll make it yours.",
         "What is prepared to air next.",
         "Live modes, pacing, and quick actions.",
         "History and saved moments.",

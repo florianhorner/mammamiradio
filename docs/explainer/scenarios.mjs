@@ -13,12 +13,13 @@
 // in Node (scripts/produce-segments.mjs, scripts/build.mjs), and in tests.
 //
 // Field notes:
-// - reachability: "day-one" means every entity shown is available to a fresh
-//   install in narrow ambient context (weather.ambient + sun.ambient only,
-//   per mammamiradio/home/authorization.py). "home-grant" means the moment
-//   needs the operator to let the hosts use household entities. The page must
-//   always contain at least one "day-one" scenario — a build guard and a test
-//   enforce it, so honesty cannot regress silently.
+// - reachability: "day-one" matches the H4 Home-moment pack. It means every
+//   entity shown is available only after the operator explicitly opts in to
+//   narrow ambient context (weather.ambient + sun.ambient only, per
+//   mammamiradio/home/authorization.py). It never means pre-consent access.
+//   "home-grant" marks staged wider household examples for existing home-aware
+//   stations and the later Home Profile. The page must always contain at least
+//   one "day-one" scenario; build and test guards keep both surfaces aligned.
 // - beats: the segment script for scripts/produce-segments.mjs. Ordered.
 //   "tail" is a starter-catalog music tail (CC-BY, attribution required on
 //   the page), "imaging" ids reference assets/imaging/manifest.json (CC0),
@@ -44,11 +45,11 @@ const scenarios = {
     color: "#f4d048",
     rgb: "244, 208, 72",
     sensors: [
-      ["⌂", "person.flo", "home · 4 min"],
-      ["↗", "binary_sensor.front_door", "closed"],
-      ["☼", "sensor.living_room_lux", "36 lx"],
-      ["°", "sensor.outdoor_temperature", "14 °C"],
-      ["♪", "media_player.kitchen", "idle"],
+      ["⌂", "person.example_guest", "home · 4 min"],
+      ["↗", "binary_sensor.example_front_door", "closed"],
+      ["☼", "sensor.example_living_room_lux", "36 lx"],
+      ["°", "sensor.example_outdoor_temperature", "14 °C"],
+      ["♪", "media_player.example_kitchen", "idle"],
     ],
     beats: [
       { kind: "tail", note: "starter-catalog song winding down, ~3s" },
@@ -84,11 +85,11 @@ const scenarios = {
     color: "#e8a030",
     rgb: "232, 160, 48",
     sensors: [
-      ["◉", "sensor.coffee_machine_power", "842 W"],
-      ["⌂", "person.flo", "home · early"],
-      ["°", "sensor.kitchen_temperature", "14 °C"],
-      ["◌", "binary_sensor.kitchen_presence", "detected"],
-      ["☼", "sensor.kitchen_lux", "118 lx"],
+      ["◉", "sensor.example_coffee_machine_power", "842 W"],
+      ["⌂", "person.example_guest", "home · early"],
+      ["°", "sensor.example_kitchen_temperature", "14 °C"],
+      ["◌", "binary_sensor.example_kitchen_presence", "detected"],
+      ["☼", "sensor.example_kitchen_lux", "118 lx"],
     ],
     beats: [
       { kind: "tail", note: "starter-catalog song winding down, ~3s" },
@@ -122,15 +123,15 @@ const scenarios = {
     quote: "Breaking news from the laundry room: it’s done. It’s been done for two hours. Nobody cares but us.",
     reachability: "home-grant",
     // Terracotta, not sage: green is banned twice in the design system
-    // (colorblind owner), and this accent drives the entire on-air chrome.
+    // (colorblind safety), and this accent drives the entire on-air chrome.
     color: "#b47850",
     rgb: "180, 120, 80",
     sensors: [
-      ["↻", "sensor.washing_machine", "finished · 2h 07m"],
-      ["◌", "binary_sensor.laundry_motion", "clear · 2h 12m"],
+      ["↻", "sensor.example_washing_machine", "finished · 2h 07m"],
+      ["◌", "binary_sensor.example_laundry_motion", "clear · 2h 12m"],
       ["⌂", "zone.home", "2 people"],
-      ["↗", "binary_sensor.laundry_door", "closed"],
-      ["⚡", "sensor.washer_power", "0.4 W"],
+      ["↗", "binary_sensor.example_laundry_door", "closed"],
+      ["⚡", "sensor.example_washer_power", "0.4 W"],
     ],
     beats: [
       { kind: "tail", note: "starter-catalog song winding down, ~3s" },
@@ -155,15 +156,12 @@ const scenarios = {
     revealAtSec: 16.78,
   },
   quiet: {
-    // The one moment a brand-new install can actually produce. Narrow ambient
-    // context projects exactly two entities — the sun and the weather — and
-    // this scenario uses nothing else. It exists so the page demonstrates at
-    // least one thing a stranger can reach on day one, before any home grant.
+    // Staged daylight/weather example after opt-in, not a runtime projection.
     id: "quiet",
     time: "21:48 · Sunday",
-    tag: "Day one, no permissions",
+    tag: "Sun and weather",
     heading: "Evening, officially.",
-    summary: "The sun set twenty minutes ago. Clear night, eleven degrees and falling. This is everything a brand-new station knows about your home, and it is already a segment.",
+    summary: "The sun set twenty minutes ago. Clear night, eleven degrees and falling. This staged recording illustrates the daylight-and-weather categories a fresh install can authorize after explicit opt-in; its details are not a literal prompt preview.",
     host: "Giulia checks the sky",
     quote: "Sunset was twenty minutes ago, eleven degrees and clear. È ufficialmente sera. Act accordingly.",
     reachability: "day-one",
@@ -171,9 +169,9 @@ const scenarios = {
     rgb: "96, 165, 250",
     sensors: [
       ["☾", "sun.sun", "below_horizon · 20 min"],
-      ["☼", "weather.home", "clear-night"],
-      ["°", "weather.home · temperature", "11 °C"],
-      ["◌", "weather.home · humidity", "72 %"],
+      ["☼", "weather.example_home", "clear-night"],
+      ["°", "weather.example_home · temperature", "11 °C"],
+      ["◌", "weather.example_home · humidity", "72 %"],
       ["↗", "sun.sun · next_dawn", "06:12"],
     ],
     beats: [

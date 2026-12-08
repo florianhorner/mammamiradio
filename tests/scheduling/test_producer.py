@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from mammamiradio.audio.normalizer import save_track_metadata
 from mammamiradio.core.config import load_config
 from mammamiradio.core.models import HostPersonality, Segment, SegmentType, StationState, Track
 from mammamiradio.scheduling.producer import RenderedMusicTrack, run_producer
@@ -220,14 +221,18 @@ async def test_post_restart_resume_keeps_music_attribution(tmp_path):
     async def fake_render(track: Track, *_args, **_kwargs) -> RenderedMusicTrack:
         return RenderedMusicTrack(track=track, path=music_path, cache_path=music_path, cache_hit=True)
 
-    def fake_tone(path: Path, *_args, **_kwargs):
-        path.write_bytes(b"tone")
-        return path
+    parked = asyncio.Event()
+
+    class ObservedResume(asyncio.Event):
+        async def wait(self):
+            parked.set()
+            return await super().wait()
+
+    state.resume_event = ObservedResume()
 
     with (
         patch(f"{PRODUCER_MODULE}.next_segment_type", return_value=SegmentType.MUSIC),
         patch(f"{PRODUCER_MODULE}._pick_canned_clip", return_value=None),
-        patch(f"{PRODUCER_MODULE}.generate_tone", side_effect=fake_tone),
         patch(f"{PRODUCER_MODULE}._render_music_track", new_callable=AsyncMock, side_effect=fake_render),
         patch(f"{PRODUCER_MODULE}._prefetch_next", new_callable=AsyncMock),
         patch(f"{PRODUCER_MODULE}.generate_track_rationale", return_value="Because it fits."),
@@ -235,23 +240,14 @@ async def test_post_restart_resume_keeps_music_attribution(tmp_path):
     ):
         task = asyncio.create_task(run_producer(queue, state, config))
         try:
-            await asyncio.sleep(0.05)
+            await asyncio.wait_for(parked.wait(), timeout=2)
             assert state.queued_segments == []
             state.session_stopped = False
             state.resume_event.set()
-            deadline = asyncio.get_event_loop().time() + 5.0
-            while queue.empty():
-                if asyncio.get_event_loop().time() > deadline:
-                    raise TimeoutError("Producer did not queue resume bridge")
-                await asyncio.sleep(0.05)
-            bridge = queue.get_nowait()
-            assert bridge.metadata.get("resume_bridge") is True
-            assert bridge.metadata.get("audio_source") == "emergency_tone"
-            assert state.queued_segments[0]["id"] == bridge.metadata["queue_id"]
-            while not any(row.get("playlist_index") == 0 for row in state.queued_segments):
-                if asyncio.get_event_loop().time() > deadline:
-                    raise TimeoutError("Producer did not queue after resume")
-                await asyncio.sleep(0.05)
+            music = await asyncio.wait_for(queue.get(), timeout=5)
+            assert music.type is SegmentType.MUSIC
+            assert not music.metadata.get("resume_bridge")
+            assert state.queued_segments[0]["id"] == music.metadata["queue_id"]
         finally:
             task.cancel()
             try:
@@ -392,10 +388,11 @@ async def test_render_music_cache_hit_reconciles_loudness(tmp_path, background):
     old, quieter level ("some songs are just quieter"). Guards producer.py wiring."""
     from mammamiradio.scheduling.producer import _normalized_cache_path, _render_music_track
 
-    track = Track(title="Bye Bye Bye", artist="NSYNC", duration_ms=200_000, spotify_id="bb1", source="classic")
+    track = Track(title="Bye Bye Bye", artist="NSYNC", duration_ms=200_000, spotify_id="bb1", source="local")
     config = _make_config(tmp_path)
     norm_cached = _normalized_cache_path(track, config)
     norm_cached.write_bytes(b"pre-reconcile norm audio")  # the cache hit
+    save_track_metadata(norm_cached, track.title, track.artist, source_kind=track.source)
 
     with (
         patch(f"{PRODUCER_MODULE}.download_track", new_callable=AsyncMock, return_value=tmp_path / "dl.mp3"),
@@ -410,12 +407,15 @@ async def test_render_music_cache_hit_reconciles_loudness(tmp_path, background):
 
 
 @pytest.mark.asyncio
-async def test_render_music_cache_hit_refreshes_actual_youtube_duration_without_clearing_reconcile(tmp_path):
+async def test_render_music_cache_hit_refreshes_actual_youtube_duration_without_clearing_reconcile(
+    tmp_path, external_media_installed
+):
     from mammamiradio.scheduling.producer import _normalized_cache_path, _render_music_track
 
     track = Track(title="Metadata Says Long", artist="Artist", duration_ms=7_200_000, youtube_id="dQw4w9WgXcQ")
     sibling = Track(title="Normal", artist="Artist", duration_ms=200_000, youtube_id="normal00001")
     config = _make_config(tmp_path)
+    config.allow_ytdlp = True
     raw_path = tmp_path / f"{track.cache_key}.mp3"
     raw_path.write_bytes(b"downloaded audio")
     norm_cached = _normalized_cache_path(track, config)
@@ -427,6 +427,7 @@ async def test_render_music_cache_hit_refreshes_actual_youtube_duration_without_
                 "artist": "Old artist",
                 "duration_ms": 7_200_000,
                 "reconciled_lufs": -16.0,
+                "source_kind": track.source,
             }
         )
     )
@@ -487,13 +488,15 @@ async def test_render_music_track_holds_lied_longform_before_normalize(tmp_path)
     from mammamiradio.scheduling.producer import _render_music_track
 
     track = Track(title="Looks Short", artist="Artist", duration_ms=180_000, youtube_id="dQw4w9WgXcQ")
-    sibling = Track(title="Normal", artist="Artist", duration_ms=200_000, youtube_id="normal00001")
+    sibling = Track(title="Normal", artist="Artist", duration_ms=400_000, youtube_id="normal00001")
     config = _make_config(tmp_path)
+    config.pacing.songs_between_banter = 5
     raw_path = tmp_path / f"{track.cache_key}.mp3"
     raw_path.write_bytes(b"downloaded audio")
+    download = AsyncMock(return_value=raw_path)
 
     with (
-        patch(f"{PRODUCER_MODULE}.download_track", new_callable=AsyncMock, return_value=raw_path),
+        patch(f"{PRODUCER_MODULE}.download_track", download),
         patch(f"{PRODUCER_MODULE}.validate_download", return_value=(True, "")),
         patch(f"{PRODUCER_MODULE}._probe_segment_duration", return_value=7_200.0),
         patch(f"{PRODUCER_MODULE}.normalize") as mock_normalize,
@@ -509,6 +512,121 @@ async def test_render_music_track_holds_lied_longform_before_normalize(tmp_path)
     assert result is None
     assert raw_path.exists() is False
     mock_normalize.assert_not_called()
+    # The window comes from the rest of the rotation and the pacing: 5 songs x
+    # the 400 s sibling. Counting the candidate itself would give 5 x 210 s.
+    assert download.await_args.kwargs["longform_threshold_sec"] == 2000.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("actual_duration_sec", "accepted"),
+    [(480.0, False), (360.0, True)],
+    ids=["above-current-window", "within-current-window"],
+)
+async def test_render_music_track_rechecks_window_after_rotation_enrichment(tmp_path, actual_duration_sec, accepted):
+    """Enrichment during download can tighten the window used to admit the finished audio."""
+    from mammamiradio.scheduling.producer import _render_music_track
+
+    track = Track(title="Song", artist="Artist", duration_ms=210_000, youtube_id="dQw4w9WgXcQ")
+    sibling = Track(title="Long Single", artist="Artist", duration_ms=360_000, youtube_id="normal00001")
+    playlist = [track, sibling]
+    config = _make_config(tmp_path)
+    config.pacing.songs_between_banter = 2
+    raw_path = tmp_path / f"{track.cache_key}.mp3"
+    raw_path.write_bytes(b"downloaded audio")
+
+    async def _download_with_enrichment(*_args, **_kwargs):
+        playlist.extend(
+            Track(title=f"Short Single {i}", artist="Artist", duration_ms=210_000, youtube_id=f"short00000{i}")
+            for i in range(3)
+        )
+        return raw_path
+
+    download = AsyncMock(side_effect=_download_with_enrichment)
+    with (
+        patch(f"{PRODUCER_MODULE}.download_track", download),
+        patch(f"{PRODUCER_MODULE}.validate_download", return_value=(True, "")),
+        patch(f"{PRODUCER_MODULE}._probe_segment_duration", return_value=actual_duration_sec),
+        patch(
+            f"{PRODUCER_MODULE}.normalize", side_effect=lambda _src, dst, *_args, **_kwargs: dst.write_bytes(b"norm")
+        ) as normalize,
+    ):
+        result = await _render_music_track(
+            track,
+            config,
+            temp_prefix="music",
+            context="music",
+            playlist=playlist,
+        )
+
+    assert download.await_args.kwargs["longform_threshold_sec"] == 720.0
+    assert (result is not None) is accepted
+    assert raw_path.exists() is accepted
+    if accepted:
+        assert result is not None
+        normalize.assert_called_once()
+        assert track.duration_ms == round(actual_duration_sec * 1000)
+        assert result.path.exists()
+    else:
+        normalize.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_render_music_track_skips_the_window_for_tracks_yt_dlp_never_fetches(tmp_path):
+    """Local renders never build the admission window, so no rotation entry can break them."""
+    from mammamiradio.scheduling.producer import _render_music_track
+
+    track = Track(title="Song", artist="Artist", duration_ms=200_000, source="local", local_path=tmp_path / "song.mp3")
+    poisoned = Track(title="Poisoned", artist="Artist", duration_ms=float("inf"), youtube_id="poison00001")
+    config = _make_config(tmp_path)
+    download = AsyncMock(return_value=tmp_path / "song.mp3")
+
+    with (
+        patch(f"{PRODUCER_MODULE}.download_track", download),
+        patch(f"{PRODUCER_MODULE}.validate_download", return_value=(False, "stop here")),
+        patch(f"{PRODUCER_MODULE}.reject_cached_download"),
+        patch(f"{PRODUCER_MODULE}.build_music_admission_envelope") as envelope,
+    ):
+        result = await _render_music_track(
+            track,
+            config,
+            temp_prefix="music",
+            context="music",
+            playlist=[poisoned, track],
+        )
+
+    assert result is None
+    assert download.await_args.kwargs["longform_threshold_sec"] is None
+    envelope.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_render_music_track_window_survives_a_malformed_rotation_entry(tmp_path):
+    """One entry /api/playlist/add stored with an unusable length must not stop other renders."""
+    from mammamiradio.scheduling.producer import _render_music_track
+
+    track = Track(title="Ok", artist="Artist", duration_ms=180_000, youtube_id="dQw4w9WgXcQ")
+    poisoned = Track(title="Poisoned", artist="Artist", duration_ms=float("inf"), youtube_id="poison00001")
+    config = _make_config(tmp_path)
+    config.pacing.songs_between_banter = 2
+    download = AsyncMock(return_value=tmp_path / "missing.mp3")
+
+    with (
+        patch(f"{PRODUCER_MODULE}.download_track", download),
+        patch(f"{PRODUCER_MODULE}.validate_download", return_value=(False, "stop here")),
+        patch(f"{PRODUCER_MODULE}.reject_cached_download"),
+    ):
+        result = await _render_music_track(
+            track,
+            config,
+            temp_prefix="music",
+            context="music",
+            playlist=[poisoned, track],
+        )
+
+    assert result is None
+    download.assert_awaited_once()
+    assert download.await_args.kwargs["longform_threshold_sec"] == 420.0
 
 
 @pytest.mark.asyncio
@@ -650,14 +768,14 @@ def test_norm_cache_bridge_scrubs_foreign_artist():
     now_streaming.metadata -> the listener now-playing line and Music Assistant."""
     from mammamiradio.scheduling.producer import _norm_cache_bridge_payload
 
-    poisoned = {"title": "Be Without U", "artist": "Radio Sabrina Sensatione"}
+    poisoned = {"title": "Be Without U", "artist": "Radio Ornella Sensatione"}
     with patch(f"{PRODUCER_MODULE}.load_track_metadata", return_value=poisoned):
         metadata, log_label = _norm_cache_bridge_payload(
             Path("norm_abc_128k.mp3"), "queue_drain_recovery", "Mamma Mi Radio"
         )
 
-    assert "Radio Sabrina Sensatione" not in metadata["artist"]
-    assert "Radio Sabrina Sensatione" not in log_label
+    assert "Radio Ornella Sensatione" not in metadata["artist"]
+    assert "Radio Ornella Sensatione" not in log_label
     assert metadata["artist"] == ""  # whole foreign name stripped (artist field)
     assert metadata["title"] == "Be Without U"  # real title preserved
     assert metadata["queue_drain_recovery"] is True
@@ -685,11 +803,11 @@ def test_norm_cache_bridge_scrubs_foreign_title_prefix():
     A song genuinely titled 'Radio Ga Ga' (no separator) survives."""
     from mammamiradio.scheduling.producer import _norm_cache_bridge_payload
 
-    poisoned = {"title": "Radio Sabrina Sensatione – Be Without U", "artist": "Be Without U"}
+    poisoned = {"title": "Radio Ornella Sensatione – Be Without U", "artist": "Be Without U"}
     with patch(f"{PRODUCER_MODULE}.load_track_metadata", return_value=poisoned):
         metadata, _ = _norm_cache_bridge_payload(Path("norm_abc_128k.mp3"), "queue_drain_recovery", "Mamma Mi Radio")
 
-    assert "Radio Sabrina Sensatione" not in metadata["title"]
+    assert "Radio Ornella Sensatione" not in metadata["title"]
     assert metadata["title"] == "Be Without U"
 
     # A real "Radio X" song title (no separator) is preserved, not blanked.
@@ -697,3 +815,37 @@ def test_norm_cache_bridge_scrubs_foreign_title_prefix():
     with patch(f"{PRODUCER_MODULE}.load_track_metadata", return_value=real):
         metadata, _ = _norm_cache_bridge_payload(Path("norm_xyz_128k.mp3"), "idle_bridge", "Mamma Mi Radio")
     assert metadata["title"] == "Radio Ga Ga"
+
+
+@pytest.mark.asyncio
+async def test_producer_wires_ha_publish_heartbeat_loop(tmp_path):
+    started = asyncio.Event()
+    results: list[bool | None] = []
+
+    async def fake_loop(push, is_enabled):
+        started.set()
+        assert is_enabled()
+        results.append(await push())
+        await asyncio.Event().wait()
+
+    state = StationState(listeners_active=0, session_stopped=False)
+    config = _make_config(tmp_path)
+    config.homeassistant.enabled = True
+    config.homeassistant.url = "http://ha.local:8123"
+    config.ha_token = "test-token"
+    queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=8)
+    with (
+        patch(f"{PRODUCER_MODULE}.run_ha_publish_heartbeat", fake_loop),
+        patch(f"{PRODUCER_MODULE}.push_state_to_ha", new_callable=AsyncMock, return_value=False) as push,
+    ):
+        task = asyncio.create_task(run_producer(queue, state, config))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=2.0)
+        finally:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+    assert results == [False]
+    push.assert_awaited_once()

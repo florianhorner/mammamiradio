@@ -691,15 +691,36 @@ fi
 
 # ---- 4. Critical files exist ----
 echo "4. Critical files"
+# icon.png / logo.png / README.md are store-listing files: Supervisor reads the
+# per-app README as the listing's long description (null when absent), and the
+# two images are what the catalog draws. Edge already checked these in check 13;
+# stable had no coverage at all until 2026-08-15.
 for f in mammamiradio/__init__.py radio.toml ha-addon/mammamiradio/Dockerfile \
          model_registry.toml \
          ha-addon/mammamiradio/rootfs/run.sh ha-addon/mammamiradio/config.yaml \
          ha-addon/mammamiradio/build.yaml ha-addon/mammamiradio/apparmor.txt \
+         ha-addon/mammamiradio/icon.png ha-addon/mammamiradio/logo.png \
+         ha-addon/mammamiradio/README.md \
          ha-addon/mammamiradio/translations/en.yaml; do
     if [ -f "$f" ]; then
         pass "$f"
     else
         fail "Missing: $f"
+    fi
+done
+
+# A zero-byte or whitespace-only README passes `-f` while rendering the exact
+# blank listing this check exists to prevent, so require real content. Both
+# channels are checked here (not in the edge block) so a missing edge folder
+# simply yields nothing to test.
+for f in ha-addon/mammamiradio/README.md ha-addon/mammamiradio-edge/README.md; do
+    if [ ! -f "$f" ]; then
+        continue
+    fi
+    if grep -q '[^[:space:]]' "$f"; then
+        pass "$f has listing content"
+    else
+        fail "$f is empty — the store listing would render blank"
     fi
 done
 
@@ -743,11 +764,22 @@ try:
     import tomllib
 except ImportError:
     import tomli as tomllib
+import datetime
+import re
 with open('model_registry.toml', 'rb') as f:
     raw = tomllib.load(f)
 models = raw.get('models')
 if not isinstance(models, dict):
     raise SystemExit('model_registry.toml schema invalid: [models] table is required')
+# Shape only (a date, or a YYYY-MM-DD string); calendar validity and age are the cut's
+# question, parse_last_reviewed in scripts/check_model_registry.py, run by pre-release-check.sh.
+last_reviewed = models.get('last_reviewed')
+if isinstance(last_reviewed, datetime.datetime) or not (
+    isinstance(last_reviewed, datetime.date)
+    or (isinstance(last_reviewed, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', last_reviewed))
+):
+    raise SystemExit('model_registry.toml schema invalid: [models].last_reviewed must be a YYYY-MM-DD date, '
+                     'the day a maintainer last decided the pins')
 catalog = models.get('catalog')
 profiles = models.get('profiles')
 routing = models.get('routing') or {}
@@ -788,10 +820,47 @@ for profile_name, profile_data in profiles.items():
                     f'model_registry.toml schema invalid: {profile_name}/{provider}/{task} role {role!r} '
                     'does not resolve to a model id'
                 )
-tts = raw.get('tts')
-openai_tts = tts.get('openai') if isinstance(tts, dict) else None
-if not isinstance(openai_tts, dict) or not str(openai_tts.get('model', '')).strip():
-    raise SystemExit('model_registry.toml schema invalid: [tts.openai].model must be non-empty')
+# Optional [models.effort.<provider>]: levels must be known, keys must exist in
+# that provider's catalog, and Haiku must never carry an effort entry.
+# Mirrored from core/config.py; test_validate_addon_effort_levels_match_runtime
+# fails if the release validator and runtime schema drift apart.
+allowed_effort = {'low', 'medium', 'high', 'xhigh', 'max'}
+effort = models.get('effort')
+if effort is not None:
+    if not isinstance(effort, dict):
+        raise SystemExit('model_registry.toml schema invalid: [models.effort] must be a table')
+    for provider, levels in effort.items():
+        if not isinstance(levels, dict):
+            raise SystemExit(
+                f'model_registry.toml schema invalid: models.effort.{provider} must be a table'
+            )
+        provider_catalog = catalog.get(provider) or {}
+        for key, level in levels.items():
+            if key not in provider_catalog:
+                raise SystemExit(
+                    f'model_registry.toml schema invalid: models.effort.{provider}.{key} is not in '
+                    f'models.catalog.{provider}'
+                )
+            if level not in allowed_effort:
+                raise SystemExit(
+                    f'model_registry.toml schema invalid: models.effort.{provider}.{key} level '
+                    f'{level!r} is not one of {sorted(allowed_effort)}'
+                )
+            model_id = provider_catalog.get(key)
+            if isinstance(model_id, str) and model_id.startswith('claude-haiku'):
+                raise SystemExit(
+                    f'model_registry.toml schema invalid: models.effort.{provider}.{key} must not '
+                    f'set effort on Haiku ({model_id})'
+                )
+tts = raw.get('tts', {})
+if not isinstance(tts, dict):
+    raise SystemExit('model_registry.toml schema invalid: [tts] must be a table')
+# No pinned speech model is valid; OpenAI voices then use their Edge fallback.
+openai_tts = tts.get('openai')
+if openai_tts is not None and (
+    not isinstance(openai_tts, dict) or not str(openai_tts.get('model', '')).strip()
+):
+    raise SystemExit('model_registry.toml schema invalid: [tts.openai].model must be non-empty when present')
 pricing = raw.get('pricing')
 if not isinstance(pricing, dict):
     raise SystemExit('model_registry.toml schema invalid: [pricing] table is required')
@@ -1171,6 +1240,7 @@ else
 
     # required files
     for f in ha-addon/mammamiradio-edge/icon.png ha-addon/mammamiradio-edge/logo.png \
+             ha-addon/mammamiradio-edge/README.md \
              ha-addon/mammamiradio-edge/apparmor.txt "$EDGE_TRANS"; do
         if [ -f "$f" ]; then
             pass "$f"
@@ -1183,6 +1253,32 @@ else
         pass "edge AppArmor profile matches stable"
     else
         fail "edge AppArmor profile drifted from stable"
+    fi
+
+    # Both channels draw the same brand in the catalog. Nothing copies these
+    # files (cut-edge-release.sh only rewrites `version:`), so without a parity
+    # check a stable-only icon refresh silently leaves Edge on the old artwork.
+    for img in icon.png logo.png; do
+        if cmp -s "ha-addon/mammamiradio/$img" "ha-addon/mammamiradio-edge/$img"; then
+            pass "edge $img matches stable"
+        else
+            fail "edge $img drifted from stable (copy ha-addon/mammamiradio/$img)"
+        fi
+    done
+
+    # The two listings read the same except for the Edge warning, which sits
+    # above the shared marker. Same reasoning as the artwork: nothing copies
+    # these files, so the equivalence only holds if something checks it.
+    # A missing README already failed above; `sed` on it must not trip errexit
+    # and skip every check after this one.
+    STABLE_BODY=$(sed -n '/<!-- shared-listing-body/,$p' ha-addon/mammamiradio/README.md 2>/dev/null || true)
+    EDGE_BODY=$(sed -n '/<!-- shared-listing-body/,$p' ha-addon/mammamiradio-edge/README.md 2>/dev/null || true)
+    if [ -z "$STABLE_BODY" ] || [ -z "$EDGE_BODY" ]; then
+        fail "both listing READMEs need the <!-- shared-listing-body --> marker"
+    elif [ "$STABLE_BODY" = "$EDGE_BODY" ]; then
+        pass "edge listing body matches stable"
+    else
+        fail "edge listing body drifted from stable (text below shared-listing-body)"
     fi
 
     # ingress / network consistency with stable
@@ -1216,6 +1312,7 @@ if [ "${1:-}" = "--build" ]; then
     cp -r ha-addon/mammamiradio/* "$TMPCTX/"
     cp -r mammamiradio/ "$TMPCTX/mammamiradio/"
     cp pyproject.toml "$TMPCTX/"
+    cp requirements.txt "$TMPCTX/"
     cp radio.toml "$TMPCTX/"
     cp model_registry.toml "$TMPCTX/"
 

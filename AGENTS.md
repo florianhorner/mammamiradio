@@ -1,8 +1,9 @@
 # AGENTS.md
 
-Repo-wide agent guidance lives in `CLAUDE.md` (leadership principles, project
-structure, commands, quality gates) and `docs/agents.md` (repo-local rules).
-Read those first. This file adds only the Cursor Cloud environment notes.
+Repo-wide agent guidance lives in `CLAUDE.md` (rules and the quality-gate
+contract) and `docs/agents.md`; the where-things-live map is `docs/REPO_MAP.md`
+and the command cheat sheet is `CONTRIBUTING.md`. Read those first. This file
+adds only the Cursor Cloud environment notes.
 
 ## Cursor Cloud specific instructions
 
@@ -30,9 +31,16 @@ as in-process asyncio tasks.
 
 - **Python is 3.12 here, not 3.11.** The repo targets `>=3.11` and the Conductor
   bootstrap defaults to `python3.11`, which is not installed on this VM. Use
-  `python3` (3.12) — `pip install -e .` and the full suite pass on it. A fresh
-  venv ships setuptools < the `>=82.0.1` build requirement, so the update script
-  upgrades pip/setuptools/wheel before the editable install.
+  `python3` (3.12) to create the environment, then follow the locked installation
+  sequence in [Local setup](CONTRIBUTING.md#local-setup) before running tests.
+  The full suite checks that installed versions match `requirements.txt`. A fresh venv ships
+  setuptools < the `>=82.0.1` build requirement, so the update script upgrades
+  pip/setuptools/wheel before the editable install.
+
+- **uv does not manage `.venv`.** `pyproject.toml` sets `[tool.uv] managed = false`, so
+  `uv sync`, `uv lock` and `uv add` fail with "The project is marked as unmanaged". That is
+  deliberate: install with the locked sequence in [Local setup](CONTRIBUTING.md#local-setup),
+  do not run `uv pip install` into `.venv`, and do not remove the setting.
 
 - **`python3.12-venv` is required before `python3 -m venv`.** The default image
   ships Python 3.12 without `ensurepip`. Creating `.venv` in that state yields a

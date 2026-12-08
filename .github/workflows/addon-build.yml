@@ -26,6 +26,9 @@ on:
       - ".github/workflows/addon-build.yml"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 # Serialize runs on the same ref so two near-simultaneous merges don't run
 # redundant concurrent image builds.
 concurrency:
@@ -42,9 +45,13 @@ jobs:
     # Skip the redundant rebuild when the push is a manual edge-release commit
     # (`chore(edge): cut edge release <sha>`): the image for that SHA already
     # exists; the commit only advanced the edge add-on's version: field.
+    # The repository check comes first. scripts/edge-select.sh reads a
+    # successful run as "both images were pushed", so a fork or other copy
+    # skips the whole workflow instead of finishing green without a push.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      !startsWith(github.event.head_commit.message, 'chore(edge): cut edge release')
+      github.repository == 'florianhorner/mammamiradio' &&
+      (github.event_name == 'workflow_dispatch' ||
+      !startsWith(github.event.head_commit.message, 'chore(edge): cut edge release'))
     outputs:
       addon_version: ${{ steps.addon-version.outputs.version }}
       short_sha: ${{ steps.sha.outputs.short_sha }}
@@ -74,7 +81,7 @@ jobs:
 
       - name: Upload strict media proof
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
         with:
           name: media-proof-quick-${{ github.sha }}
           path: media-proof.json
@@ -125,20 +132,21 @@ jobs:
         run: |
           cp -r mammamiradio/ ha-addon/mammamiradio/mammamiradio/
           cp pyproject.toml ha-addon/mammamiradio/
+          cp requirements.txt ha-addon/mammamiradio/
           cp model_registry.toml ha-addon/mammamiradio/
 
-      - uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
-      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build add-on image without publishing
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ha-addon/mammamiradio
           file: ha-addon/mammamiradio/Dockerfile
@@ -166,7 +174,7 @@ jobs:
           docker save --output "$IMAGE_TAR" "$SHA_REF" "$SHORT_REF"
 
       - name: Upload unpushed image
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
         with:
           name: addon-image-${{ matrix.arch }}-${{ github.sha }}
           path: ${{ runner.temp }}/addon-image-${{ matrix.arch }}.tar
@@ -204,10 +212,13 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
           python -m pip install uv==0.10.11
-          python -m pip install -e . -r requirements-dev.txt
+          python -m pip install -r requirements-dev.txt
+          python -m pip install --force-reinstall --require-hashes -r requirements.txt
+          python -m pip install --no-deps -e .
+          python -m pip check
 
       - name: Download unpushed native image
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.0
         with:
           name: addon-image-${{ matrix.arch }}-${{ github.sha }}
           path: ${{ runner.temp }}/images/${{ matrix.arch }}
@@ -236,7 +247,7 @@ jobs:
 
       - name: Upload full media proof
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
         with:
           name: media-proof-full-${{ matrix.arch }}-${{ github.sha }}
           path: media-proof-${{ matrix.arch }}.json
@@ -245,8 +256,13 @@ jobs:
   push:
     runs-on: ubuntu-latest
     needs: [validate, media-proof]
+    # The image names follow the repository owner, not the repository, so a
+    # second copy under this owner would push to the names the add-on pulls, and
+    # a fork would publish images nobody reviewed. validate carries the same
+    # check and skips the whole workflow in a copy. It is repeated here so the
+    # job that holds packages: write does not rely on the job graph for it.
+    if: github.repository == 'florianhorner/mammamiradio'
     permissions:
-      contents: read
       packages: write
     strategy:
       fail-fast: false
@@ -254,7 +270,7 @@ jobs:
         arch: [amd64, aarch64]
     steps:
       - name: Download proven image
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.0
         with:
           name: addon-image-${{ matrix.arch }}-${{ github.sha }}
           path: ${{ runner.temp }}/image
@@ -264,7 +280,7 @@ jobs:
           IMAGE_TAR: ${{ runner.temp }}/image/addon-image-${{ matrix.arch }}.tar
         run: docker load --input "$IMAGE_TAR"
 
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -304,7 +320,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}

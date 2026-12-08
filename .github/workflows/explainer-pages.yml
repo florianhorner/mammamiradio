@@ -52,7 +52,7 @@ jobs:
       - name: Build static site
         run: npm run build
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: docs/explainer/dist
 
@@ -63,8 +63,9 @@ jobs:
     # guard exists for the case those drift: workflow_dispatch accepts any
     # ref, and a dispatch from a branch would otherwise publish that branch.
     # Build still runs on any ref, so a dispatch elsewhere tests without
-    # deploying.
-    if: github.ref == 'refs/heads/main'
+    # deploying. The repository check keeps a fork or other copy that has
+    # Pages switched on from publishing a second copy of the site.
+    if: github.ref == 'refs/heads/main' && github.repository == 'florianhorner/mammamiradio'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -76,4 +77,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -315,13 +315,13 @@ def test_load_config_parses_running_gags_overrides(tmp_path):
     custom = source.read_text() + (
         "\n[home.running_gags]\n"
         'domain_allowlist = ["light", "switch"]\n'
-        'entity_denylist = ["binary_sensor.flappy", 42, ""]\n'  # non-strings/empties dropped
+        'entity_denylist = ["binary_sensor.example_flappy", 42, ""]\n'  # non-strings/empties dropped
     )
     custom_path = tmp_path / "radio.toml"
     custom_path.write_text(custom)
     config = load_config(str(custom_path))
     assert config.running_gags.domain_allowlist == ["light", "switch"]
-    assert config.running_gags.entity_denylist == ["binary_sensor.flappy"]
+    assert config.running_gags.entity_denylist == ["binary_sensor.example_flappy"]
     assert config.running_gags.entity_allowlist == []
 
 
@@ -403,7 +403,7 @@ def test_load_config_parses_radio_event_numeric_threshold(tmp_path):
 
 [[home.radio_event]]
 id = "washer_power"
-entity_id = "sensor.washer_power"
+entity_id = "sensor.example_washer_power"
 trigger = "numeric_threshold"
 threshold = 50.5
 direction = "above"
@@ -440,7 +440,7 @@ directive = "bad mode"
 
 [[home.radio_event]]
 id = "bad_threshold"
-entity_id = "sensor.power"
+entity_id = "sensor.example_power"
 trigger = "numeric_threshold"
 threshold = "hot"
 directive = "bad threshold"
@@ -571,8 +571,15 @@ def test_load_config_normalizes_ad_voice_with_openai_id(tmp_path):
     assert rinaldo.voice == "it-IT-DiegoNeural"
 
 
-def test_load_config_accepts_provider_routed_ad_voice_with_openai_id():
-    toml_path = Path(__file__).resolve().parents[2] / "radio.toml"
+def test_load_config_accepts_provider_routed_ad_voice_with_openai_id(tmp_path):
+    # The shipped cast has no OpenAI voice since 2026-10-22; route one here.
+    shipped = (Path(__file__).resolve().parents[2] / "radio.toml").read_text(encoding="utf-8")
+    fiamma_route = 'name = "Fiamma"\nvoice = "uC9VI5XrTxXRNlCzGSKR"\nengine = "elevenlabs"\n'
+    assert fiamma_route in shipped
+    toml_path = tmp_path / "radio.toml"
+    toml_path.write_text(
+        shipped.replace(fiamma_route, 'name = "Fiamma"\nvoice = "coral"\nengine = "openai"\n'), encoding="utf-8"
+    )
     config = load_config(str(toml_path))
 
     fiamma = next(v for v in config.ads.voices if v.name == "Fiamma")
@@ -619,7 +626,7 @@ def test_shipped_profiles_never_resolve_to_unmapped_fable(monkeypatch):
     tasks = ("banter", "news_flash", "ad", "transition", "home_mood", "memory_extract")
     for profile in ("premium", "balanced", "economy"):
         for task in tasks:
-            assert resolve_model(config.models, task, "anthropic", profile=profile) != "claude-fable-5", (
+            assert resolve_model(config.models, task, "anthropic", profile=profile) != "claude-fable-5-1", (
                 f"{profile}/{task} resolved to the unmapped gated model"
             )
 
@@ -1496,7 +1503,7 @@ def test_load_config_tolerates_legacy_sonic_brand_keys(tmp_path):
 
     source = Path(__file__).resolve().parents[2] / "radio.toml"
     raw = source.read_text()
-    anchor = 'sweeper_edge_fallback_voice = "it-IT-GiuseppeMultilingualNeural"'
+    anchor = 'sweeper_engine = "edge"'
     assert anchor in raw, "anchor line drifted; update this test's injection point"
     custom = raw.replace(
         anchor,

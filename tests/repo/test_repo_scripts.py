@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -10,13 +11,17 @@ import types
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_COMMIT_MSG = ROOT / "scripts" / "check-commit-msg.sh"
 CHECK_VERSION_SYNC = ROOT / "scripts" / "check-version-sync.sh"
 CHECK_CHANGELOG_SYNC = ROOT / "scripts" / "check-changelog-sync.sh"
 CHECK_CHANGELOG_LINT = ROOT / "scripts" / "check-changelog-lint.sh"
+CHECK_UI_COPY_LINT = ROOT / "scripts" / "check-ui-copy-lint.sh"
+PRE_LINT = ROOT / "scripts" / "pre-lint.sh"
 PRE_RELEASE_CHECK = ROOT / "scripts" / "pre-release-check.sh"
+MODEL_REGISTRY_GATE_SELF_TEST = ROOT / "tests" / "workflows" / "test_model_registry_gate.sh"
 VALIDATE_ADDON = ROOT / "scripts" / "validate-addon.sh"
 ADDON_BUILD_WORKFLOW = ROOT / ".github" / "workflows" / "addon-build.yml"
 TEST_ADDON_LOCAL = ROOT / "scripts" / "test-addon-local.sh"
@@ -105,6 +110,35 @@ def _write_release_check_repo(
         "#!/usr/bin/env python3\nraise SystemExit(0)\n",
     )
     _write(tmp_path / "scripts/media-proof.py", "#!/usr/bin/env python3\nraise SystemExit(0)\n")
+    # The real review date is tested with pinned days in tests/scripts/test_check_speech_cast.py;
+    # a stub keeps these fixture runs off the calendar.
+    _write(tmp_path / "scripts/check_speech_cast.py", "#!/usr/bin/env python3\nraise SystemExit(0)\n")
+
+
+def _run_release_check(tmp_path: Path, *, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    """Run scripts/pre-release-check.sh on the fixture as CI runs it on a PR that is not a cut.
+
+    Section 11 reads the real model_registry.toml and the providers' live docs, so a
+    local run would pass or fail by today's date and the network. Off a cut, CI skips
+    it by design (scripts/model-registry-gate.sh), so the fixture commits its tree and
+    points origin/main at that commit: no version line changes. Section 11 keeps its
+    own self-test, tests/workflows/test_model_registry_gate.sh.
+    """
+    _init_git_repo(tmp_path)
+    assert _run(["git", "add", "."], cwd=tmp_path).returncode == 0
+    assert _run(["git", "commit", "-q", "-m", "release check fixture"], cwd=tmp_path).returncode == 0
+    assert _run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], cwd=tmp_path).returncode == 0
+    run_env = dict(os.environ if env is None else env)
+    run_env["GITHUB_ACTIONS"] = "true"
+    run_env.pop("MMR_MODEL_REGISTRY_GATE", None)
+    result = _run(["bash", str(PRE_RELEASE_CHECK)], cwd=tmp_path, env=run_env)
+    # The gate falls through to running when its git diff fails, so prove every run skipped.
+    # Sections 11 and 12 share the note's opening, so each is matched by its own ending.
+    for section_note in ("the review-age and liveness gates run on cut PRs", "the review date is checked on cut PRs"):
+        assert f"[NOTE] not a release cut (no version line changes against origin/main); {section_note}" in (
+            result.stdout
+        ), result.stdout + result.stderr
+    return result
 
 
 @pytest.fixture
@@ -129,8 +163,9 @@ if not is_mp3:
     print("invalid audio", file=sys.stderr)
     raise SystemExit(1)
 if "json" in sys.argv:
-    manifest = json.loads((path.parents[1] / "spoken_assets.json").read_text())
-    relative_path = f"first_listen/{path.name}"
+    manifest_root = next(parent for parent in path.parents if (parent / "spoken_assets.json").is_file())
+    manifest = json.loads((manifest_root / "spoken_assets.json").read_text())
+    relative_path = path.relative_to(manifest_root).as_posix()
     entry = next(item for item in manifest["assets"] if item["path"] == relative_path)
     print(json.dumps({
         "streams": [{
@@ -343,14 +378,176 @@ def test_pre_commit_registers_version_sync_hook() -> None:
     assert "stages: [pre-commit]" in config
 
 
-def test_check_changelog_sync_requires_both_changelogs_on_version_bump(tmp_path: Path) -> None:
+def test_pre_commit_addon_build_hook_selects_both_channels() -> None:
+    """The local build hook must fire for Edge-only changes, not just stable.
+
+    The original pattern anchored on ``ha-addon/mammamiradio/``; the character
+    after ``mammamiradio`` in the Edge path is ``-``, not ``/``, so every
+    Edge-only commit skipped this hook and was first validated in CI.
+    """
+    config = yaml.safe_load((ROOT / ".pre-commit-config.yaml").read_text())
+    hooks = [
+        hook for repo in config["repos"] for hook in repo.get("hooks", []) if hook.get("id") == "ha-addon-local-build"
+    ]
+    assert len(hooks) == 1, "expected exactly one ha-addon-local-build hook"
+    pattern = re.compile(hooks[0]["files"])
+
+    for selected in (
+        "ha-addon/mammamiradio-edge/config.yaml",
+        "ha-addon/mammamiradio-edge/README.md",
+        "ha-addon/mammamiradio-edge/translations/en.yaml",
+        "ha-addon/mammamiradio/config.yaml",
+        "ha-addon/mammamiradio/README.md",
+        "mammamiradio/main.py",
+        "pyproject.toml",
+    ):
+        assert pattern.search(selected), f"hook should run for {selected}"
+
+    for ignored in ("docs/REPO_MAP.md", "README.md", "tests/addon/test_addon_radio_sync.py"):
+        assert not pattern.search(ignored), f"hook should not run for {ignored}"
+
+
+def test_pre_lint_is_registered_for_pre_push_and_matches_ci_ruff() -> None:
+    config = (ROOT / ".pre-commit-config.yaml").read_text()
+    requirements = (ROOT / "requirements-dev.txt").read_text()
+
+    ruff_version = next(line.removeprefix("ruff==") for line in requirements.splitlines() if line.startswith("ruff=="))
+    assert f"rev: v{ruff_version}" in config
+    assert "id: pre-lint" in config
+    assert "entry: scripts/pre-lint.sh" in config
+    assert "stages: [pre-push]" in config
+
+
+def test_pre_commit_autoupdate_leaves_the_ruff_rev_to_requirements_dev() -> None:
+    """The weekly autoupdate must not move the ruff hook rev on its own.
+
+    The rev follows the ``ruff==`` pin in requirements-dev.txt (the test above
+    enforces the pair), so the scheduled job may refresh only the gitleaks hook,
+    and its commit title must satisfy the repository's commit rules.
+    """
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "pre-commit-autoupdate.yml").read_text())
+    steps = [step for job in workflow["jobs"].values() for step in job.get("steps", [])]
+
+    autoupdate = [step for step in steps if step.get("name") == "Run pre-commit autoupdate"]
+    assert len(autoupdate) == 1, "expected exactly one 'Run pre-commit autoupdate' step"
+    run = autoupdate[0]["run"]
+    assert "--repo https://github.com/gitleaks/gitleaks" in run, "autoupdate must be limited to the gitleaks hook"
+    assert "ruff" not in run, "autoupdate must never touch the ruff hook rev"
+
+    create_pr = [step for step in steps if str(step.get("uses", "")).startswith("peter-evans/create-pull-request")]
+    assert len(create_pr) == 1, "expected exactly one create-pull-request step"
+    assert create_pr[0]["with"]["commit-message"].startswith("chore("), "the autoupdate commit must use a chore scope"
+
+
+def test_pre_lint_is_non_mutating_and_keeps_expensive_tests_out() -> None:
+    script = PRE_LINT.read_text()
+
+    for command in (
+        '"$RUFF_BIN" check .',
+        '"$RUFF_BIN" format --check .',
+        "shellcheck scripts/*.sh",
+        "bash scripts/check-changelog-lint.sh",
+        "bash scripts/check-docs-safety.sh",
+        "bash scripts/check-ui-copy-lint.sh",
+        "bash scripts/check-no-backlog-files.sh",
+    ):
+        assert command in script
+    assert "pytest" not in script
+    assert "--fix" not in script
+    assert "--write-baseline" not in script
+
+
+def test_pre_lint_propagates_the_first_failure(tmp_path: Path) -> None:
+    ruff_version = next(
+        line.removeprefix("ruff==")
+        for line in (ROOT / "requirements-dev.txt").read_text().splitlines()
+        if line.startswith("ruff==")
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "commands.log"
+    _write(
+        bin_dir / "shellcheck",
+        "#!/usr/bin/env bash\n"
+        "if [ \"${1:-}\" = --version ]; then printf 'version: 0.11.0\\n'; exit 0; fi\n"
+        f"printf 'shellcheck\\n' >> {log!s}\n",
+    )
+    _write(
+        bin_dir / "ruff",
+        "#!/usr/bin/env bash\n"
+        f"if [ \"${{1:-}}\" = --version ]; then printf 'ruff {ruff_version}\\n'; exit 0; fi\n"
+        f"printf 'ruff %s\\n' \"$*\" >> {log!s}\n"
+        "exit 7\n",
+    )
+    os.chmod(bin_dir / "shellcheck", 0o755)
+    os.chmod(bin_dir / "ruff", 0o755)
+    env = os.environ.copy()
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+
+    # Hide the repository venv so PATH controls the test without a production
+    # test-only override in pre-lint.sh.
+    isolated = tmp_path / "repo"
+    shutil.copytree(ROOT / "scripts", isolated / "scripts")
+    shutil.copy2(ROOT / "requirements-dev.txt", isolated / "requirements-dev.txt")
+    result = _run(["bash", str(isolated / "scripts/pre-lint.sh")], cwd=isolated, env=env)
+
+    assert result.returncode == 7
+    assert log.read_text().splitlines() == ["shellcheck", "ruff check ."]
+    assert "Ruff format" not in result.stdout
+
+
+def test_pre_lint_uses_pinned_docker_when_installed_shellcheck_is_stale(tmp_path: Path) -> None:
+    ruff_version = next(
+        line.removeprefix("ruff==")
+        for line in (ROOT / "requirements-dev.txt").read_text().splitlines()
+        if line.startswith("ruff==")
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "commands.log"
+    _write(bin_dir / "shellcheck", "#!/usr/bin/env bash\nprintf 'version: 0.9.0\\n'\n")
+    _write(
+        bin_dir / "docker",
+        f"#!/usr/bin/env bash\nprintf 'docker %s\\n' \"$*\" >> {log!s}\n",
+    )
+    _write(
+        bin_dir / "ruff",
+        "#!/usr/bin/env bash\n"
+        f"if [ \"${{1:-}}\" = --version ]; then printf 'ruff {ruff_version}\\n'; exit 0; fi\nexit 7\n",
+    )
+    for executable in ("shellcheck", "docker", "ruff"):
+        os.chmod(bin_dir / executable, 0o755)
+    env = os.environ.copy()
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+
+    isolated = tmp_path / "repo"
+    shutil.copytree(ROOT / "scripts", isolated / "scripts")
+    shutil.copy2(ROOT / "requirements-dev.txt", isolated / "requirements-dev.txt")
+    result = _run(["bash", str(isolated / "scripts/pre-lint.sh")], cwd=isolated, env=env)
+
+    assert result.returncode == 7
+    assert "ShellCheck 0.9.0 is stale; using pinned Docker image." in result.stdout
+    docker_command = log.read_text()
+    assert "koalaman/shellcheck@sha256:" in docker_command
+    assert "scripts/pre-lint.sh" in docker_command
+
+
+def _init_changelog_sync_repo(tmp_path: Path) -> None:
     _init_git_repo(tmp_path)
     _write(tmp_path / "ha-addon/mammamiradio/config.yaml", 'version: "1.0.0"\n')
-    _write(tmp_path / "pyproject.toml", '[project]\nname = "mammamiradio"\nversion = "1.0.0"\n')
+    _write(
+        tmp_path / "pyproject.toml",
+        '[project]\nname = "mammamiradio"\nversion = "1.0.0"\ndependencies = ["fastapi"]\n'
+        "\n[tool.coverage.report]\nfail_under = 92\n",
+    )
     _write(tmp_path / "CHANGELOG.md", "# Changelog\n")
     _write(tmp_path / "ha-addon/mammamiradio/CHANGELOG.md", "# Changelog\n")
     _run(["git", "add", "."], cwd=tmp_path)
     _run(["git", "commit", "-qm", "init"], cwd=tmp_path)
+
+
+def test_check_changelog_sync_requires_both_changelogs_on_version_bump(tmp_path: Path) -> None:
+    _init_changelog_sync_repo(tmp_path)
 
     _write(tmp_path / "ha-addon/mammamiradio/config.yaml", 'version: "1.1.0"\n')
     _write(tmp_path / "pyproject.toml", '[project]\nname = "mammamiradio"\nversion = "1.1.0"\n')
@@ -364,13 +561,7 @@ def test_check_changelog_sync_requires_both_changelogs_on_version_bump(tmp_path:
 
 
 def test_check_changelog_sync_passes_when_both_changelogs_staged(tmp_path: Path) -> None:
-    _init_git_repo(tmp_path)
-    _write(tmp_path / "ha-addon/mammamiradio/config.yaml", 'version: "1.0.0"\n')
-    _write(tmp_path / "pyproject.toml", '[project]\nname = "mammamiradio"\nversion = "1.0.0"\n')
-    _write(tmp_path / "CHANGELOG.md", "# Changelog\n")
-    _write(tmp_path / "ha-addon/mammamiradio/CHANGELOG.md", "# Changelog\n")
-    _run(["git", "add", "."], cwd=tmp_path)
-    _run(["git", "commit", "-qm", "init"], cwd=tmp_path)
+    _init_changelog_sync_repo(tmp_path)
 
     _write(tmp_path / "ha-addon/mammamiradio/config.yaml", 'version: "1.1.0"\n')
     _write(tmp_path / "pyproject.toml", '[project]\nname = "mammamiradio"\nversion = "1.1.0"\n')
@@ -393,6 +584,60 @@ def test_check_changelog_sync_passes_when_both_changelogs_staged(tmp_path: Path)
     assert result.returncode == 0
 
 
+@pytest.mark.parametrize(
+    "pyproject",
+    [
+        pytest.param(
+            '[project]\nname = "mammamiradio"\nversion = "1.0.0"\ndependencies = ["fastapi", "httpx"]\n'
+            "\n[tool.coverage.report]\nfail_under = 92\n",
+            id="dependency-only",
+        ),
+        pytest.param(
+            '[project]\nname = "mammamiradio"\nversion = "1.0.0"\ndependencies = ["fastapi"]\n'
+            "\n[tool.coverage.report]\nfail_under = 93\n",
+            id="coverage-only",
+        ),
+    ],
+)
+def test_check_changelog_sync_ignores_non_version_pyproject_edits(tmp_path: Path, pyproject: str) -> None:
+    _init_changelog_sync_repo(tmp_path)
+    _write(tmp_path / "pyproject.toml", pyproject)
+    _run(["git", "add", "pyproject.toml"], cwd=tmp_path)
+
+    result = _run(["bash", str(CHECK_CHANGELOG_SYNC)], cwd=tmp_path)
+
+    assert result.returncode == 0
+    assert result.stdout == ""
+
+
+def test_check_changelog_sync_ignores_unstaged_version_value(tmp_path: Path) -> None:
+    _init_changelog_sync_repo(tmp_path)
+    project = tmp_path / "pyproject.toml"
+    project.write_text(project.read_text().replace('dependencies = ["fastapi"]', 'dependencies = ["fastapi", "httpx"]'))
+    _run(["git", "add", "pyproject.toml"], cwd=tmp_path)
+    project.write_text(project.read_text().replace('version = "1.0.0"', 'version = "1.1.0"'))
+
+    result = _run(["bash", str(CHECK_CHANGELOG_SYNC)], cwd=tmp_path)
+
+    assert result.returncode == 0
+    assert result.stdout == ""
+
+
+def test_check_changelog_sync_uses_staged_version_over_worktree(tmp_path: Path) -> None:
+    _init_changelog_sync_repo(tmp_path)
+    project = tmp_path / "pyproject.toml"
+    addon = tmp_path / "ha-addon/mammamiradio/config.yaml"
+    project.write_text(project.read_text().replace('version = "1.0.0"', 'version = "1.1.0"'))
+    addon.write_text('version: "1.1.0"\n')
+    _run(["git", "add", "pyproject.toml", "ha-addon/mammamiradio/config.yaml"], cwd=tmp_path)
+    project.write_text(project.read_text().replace('version = "1.1.0"', 'version = "1.0.0"'))
+
+    result = _run(["bash", str(CHECK_CHANGELOG_SYNC)], cwd=tmp_path)
+
+    assert result.returncode == 1
+    assert "requires staged CHANGELOG.md" in result.stdout
+
+
 def test_check_changelog_lint_rejects_digit_phase_and_track_labels(tmp_path: Path) -> None:
     _write(tmp_path / "CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n- Phase 1 shipped.\n")
     _write(tmp_path / "ha-addon/mammamiradio/CHANGELOG.md", "# Changelog\n\n## Unreleased\n\n- Track B shipped.\n")
@@ -410,12 +655,86 @@ def test_pre_release_check_skips_unreleased_addon_changelog_heading(
 ) -> None:
     _write_release_check_repo(tmp_path)
 
-    result = _run(["bash", str(PRE_RELEASE_CHECK)], cwd=tmp_path)
+    result = _run_release_check(tmp_path)
 
     assert result.returncode == 0
     assert "CHANGELOG latest version (## 1.1.0) matches config.yaml (1.1.0)" in result.stdout
     assert "manifest.json (1.1.0) matches config.yaml (1.1.0)" in result.stdout
     assert "browser narration assets and admin metadata match the release manifest" in result.stdout
+    # The fixture stays off the calendar and the network: section 11 skips as off a cut.
+    assert "[NOTE] not a release cut" in result.stdout
+
+
+def _run_release_check_as_cut(tmp_path: Path) -> subprocess.CompletedProcess[str]:
+    """Run the release check with the release-cut sections forced on.
+
+    Forcing them on also runs section 11, which reads the real registry date and the
+    live provider docs. A python3 shim answers scripts/check_model_registry.py with a
+    pass and hands every other script to the real interpreter, so these runs stay off
+    the calendar and the network. Section 11's own logic is tested in
+    tests/workflows/test_model_registry_gate.sh.
+    """
+    shim_dir = tmp_path / ".release-cut-bin"
+    _write(
+        shim_dir / "python3",
+        "#!/usr/bin/env bash\n"
+        'case "${1:-}" in\n  */check_model_registry.py) exit 0 ;;\nesac\n'
+        f'exec "{sys.executable}" "$@"\n',
+    )
+    os.chmod(shim_dir / "python3", 0o755)
+    env = {
+        **os.environ,
+        "MMR_MODEL_REGISTRY_GATE": "always",
+        "PATH": f"{shim_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+    }
+    return _run(["bash", str(PRE_RELEASE_CHECK)], cwd=tmp_path, env=env)
+
+
+def test_pre_release_check_runs_the_speech_cast_review_date(
+    tmp_path: Path,
+    fake_ffprobe_on_path: None,
+) -> None:
+    _write_release_check_repo(tmp_path)
+
+    result = _run_release_check_as_cut(tmp_path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "[PASS] Model registry review age" in result.stdout
+    assert "12. Speech cast review date" in result.stdout
+    assert "[PASS] Speech cast is inside its review window" in result.stdout
+
+
+def test_pre_release_check_fails_past_the_speech_cast_review_date(
+    tmp_path: Path,
+    fake_ffprobe_on_path: None,
+) -> None:
+    _write_release_check_repo(tmp_path)
+    _write(
+        tmp_path / "scripts/check_speech_cast.py",
+        "#!/usr/bin/env python3\nprint('FAIL: past the review date')\nraise SystemExit(1)\n",
+    )
+
+    result = _run_release_check_as_cut(tmp_path)
+
+    assert result.returncode == 1
+    assert "[FAIL] Speech cast is past its review date or the check failed" in result.stdout
+    assert "Failed: 1 " in result.stdout
+
+
+def test_pre_release_speech_cast_section_calls_the_release_mode() -> None:
+    """The fixture runs a stub, so pin the real invocation and its release-cut scope here."""
+    body = PRE_RELEASE_CHECK.read_text()
+    section = body[body.index('echo "12. Speech cast review date"') : body.index("# ── Summary")]
+
+    assert 'elif "$MEDIA_PYTHON" scripts/check_speech_cast.py --release; then' in section
+    assert "if ! model_registry_gate_applies; then" in section
+
+
+def test_model_registry_gate_workflow_contract() -> None:
+    result = _run(["bash", str(MODEL_REGISTRY_GATE_SELF_TEST)], cwd=ROOT)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "All model registry gate cases passed." in result.stdout
 
 
 def test_pre_release_check_fails_on_manifest_version_mismatch(
@@ -425,7 +744,7 @@ def test_pre_release_check_fails_on_manifest_version_mismatch(
     # The HACS integration manifest must ride the release number (docs/release-process.md).
     _write_release_check_repo(tmp_path, version="1.1.0", manifest_version="1.0.0")
 
-    result = _run(["bash", str(PRE_RELEASE_CHECK)], cwd=tmp_path)
+    result = _run_release_check(tmp_path)
 
     assert result.returncode != 0
     assert "manifest.json version is '1.0.0' but config.yaml is 1.1.0" in result.stdout
@@ -440,7 +759,7 @@ def test_pre_release_check_fails_cleanly_on_unreadable_manifest(
     _write_release_check_repo(tmp_path, manifest_version=None)
     _write(tmp_path / "custom_components/mammamiradio/manifest.json", "{ not valid json ")
 
-    result = _run(["bash", str(PRE_RELEASE_CHECK)], cwd=tmp_path)
+    result = _run_release_check(tmp_path)
 
     assert result.returncode != 0
     assert "Traceback" not in result.stderr
@@ -457,7 +776,7 @@ def test_pre_release_check_accepts_dated_addon_changelog_heading(
         addon_changelog="# Changelog\n\n## Unreleased\n\n## 1.1.0 - 2026-06-21\n",
     )
 
-    result = _run(["bash", str(PRE_RELEASE_CHECK)], cwd=tmp_path)
+    result = _run_release_check(tmp_path)
 
     assert result.returncode == 0
     assert "CHANGELOG latest version (## 1.1.0) matches config.yaml (1.1.0)" in result.stdout
@@ -479,7 +798,7 @@ def test_pre_release_check_rejects_stale_root_changelog_heading(
         root_changelog="# Changelog\n\n## [Unreleased]\n\n## [1.0.0] - 2026-01-01\n",
     )
 
-    result = _run(["bash", str(PRE_RELEASE_CHECK)], cwd=tmp_path)
+    result = _run_release_check(tmp_path)
 
     assert result.returncode != 0
     assert "root CHANGELOG latest version is ## 1.0.0 but config.yaml is 1.1.0" in result.stdout
@@ -495,7 +814,7 @@ def test_pre_release_check_accepts_bracketed_root_changelog_heading(
         root_changelog="# Changelog\n\n## [Unreleased]\n\n## [1.1.0] - 2026-06-21\n",
     )
 
-    result = _run(["bash", str(PRE_RELEASE_CHECK)], cwd=tmp_path)
+    result = _run_release_check(tmp_path)
 
     assert result.returncode == 0
     assert "root CHANGELOG latest version (## 1.1.0) matches config.yaml (1.1.0)" in result.stdout
@@ -508,7 +827,7 @@ def test_pre_release_check_requires_each_recovery_asset(
     _write_release_check_repo(tmp_path)
     (tmp_path / "mammamiradio/assets/demo/recovery/emergency_tone.mp3").unlink()
 
-    result = _run(["bash", str(PRE_RELEASE_CHECK)], cwd=tmp_path)
+    result = _run_release_check(tmp_path)
 
     assert result.returncode != 0
     assert "emergency_tone.mp3" in result.stdout
@@ -522,7 +841,7 @@ def test_pre_release_check_rejects_recovery_asset_hash_drift(
     asset = tmp_path / "mammamiradio/assets/demo/recovery/emergency_tone.mp3"
     asset.write_bytes(asset.read_bytes() + b"tampered")
 
-    result = _run(["bash", str(PRE_RELEASE_CHECK)], cwd=tmp_path)
+    result = _run_release_check(tmp_path)
 
     assert result.returncode != 0
     assert "packaged spoken-asset manifest/hash/transcript validation failed" in result.stdout
@@ -543,7 +862,7 @@ def test_pre_release_check_rejects_manifest_approved_non_audio(
     entry["sha256"] = hashlib.sha256(payload).hexdigest()
     manifest_path.write_text(json.dumps(manifest))
 
-    result = _run(["bash", str(PRE_RELEASE_CHECK)], cwd=tmp_path)
+    result = _run_release_check(tmp_path)
 
     assert result.returncode != 0
     assert "emergency_tone.mp3 is not ffprobe-readable audio" in result.stdout
@@ -564,7 +883,7 @@ def test_pre_release_check_rejects_manifest_approved_unsafe_transcript(
     entry["transcript"] = "Bentornato, ti stavamo aspettando."
     manifest_path.write_text(json.dumps(manifest))
 
-    result = _run(["bash", str(PRE_RELEASE_CHECK)], cwd=tmp_path)
+    result = _run_release_check(tmp_path)
 
     assert result.returncode != 0
     assert "packaged spoken-asset manifest/hash/transcript validation failed" in result.stdout
@@ -579,7 +898,7 @@ def test_pre_release_check_rejects_browser_narration_hash_drift(
     asset = tmp_path / "mammamiradio/web/static/audio/first_listen/welcome.mp3"
     asset.write_bytes(asset.read_bytes() + b"tampered")
 
-    result = _run(["bash", str(PRE_RELEASE_CHECK)], cwd=tmp_path)
+    result = _run_release_check(tmp_path)
 
     assert result.returncode != 0
     assert "browser narration asset/admin manifest validation failed" in result.stdout
@@ -636,7 +955,7 @@ def test_pre_release_check_validates_spoken_assets_through_resolved_interpreter(
     env = os.environ.copy()
     env["PATH"] = f"{fake_bin}{os.pathsep}{env['PATH']}"
 
-    result = _run(["bash", str(PRE_RELEASE_CHECK)], cwd=tmp_path, env=env)
+    result = _run_release_check(tmp_path, env=env)
 
     assert "bare python3 was invoked" not in result.stderr
     if changed_asset == "packaged":
@@ -1177,6 +1496,12 @@ def test_check_changelog_lint_rejects_internal_process_phrases(tmp_path: Path) -
     assert r"\bsuperseded\b" in result.stdout
 
 
+def test_check_ui_copy_lint_passes_on_repo() -> None:
+    result = _run(["bash", str(CHECK_UI_COPY_LINT)], cwd=ROOT)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "UI copy lint clean" in result.stdout
+
+
 VALIDATE_ADDON_BACKUP_CONTRACT = (
     "backup: hot",
     "backup_exclude:",
@@ -1262,6 +1587,11 @@ def _create_validate_addon_repo(
         ),
     )
     _write(tmp_path / "ha-addon/mammamiradio/build.yaml", "build_from: {}\n")
+    # Store-listing files. validate-addon.sh requires all three on the stable
+    # channel; their contents are irrelevant to these fixtures, only existence.
+    _write(tmp_path / "ha-addon/mammamiradio/README.md", "# Fixture app\n")
+    _write(tmp_path / "ha-addon/mammamiradio/icon.png", "")
+    _write(tmp_path / "ha-addon/mammamiradio/logo.png", "")
     _write(
         tmp_path / "ha-addon/mammamiradio/apparmor.txt",
         "#include <tunables/global>\n\nprofile mammamiradio flags=(attach_disconnected,mediate_deleted) {\n}\n",
@@ -1288,6 +1618,7 @@ def _create_validate_addon_repo(
         """
 [models]
 default_profile = "balanced"
+last_reviewed = "2026-09-08"
 
 [models.catalog.anthropic]
 opus = "anthropic-creative"
@@ -1400,12 +1731,144 @@ def test_validate_addon_rejects_registry_that_runtime_cannot_route(tmp_path: Pat
         tmp_path,
         streamer_body="def _inject_ingress_prefix(html: str, prefix: str) -> str:\n    return html\n",
     )
-    _write(tmp_path / "model_registry.toml", "[models]\ndefault_profile = 'balanced'\n")
+    # The stamp is present so the failure is the routing schema, not the newer stamp check.
+    _write(
+        tmp_path / "model_registry.toml",
+        "[models]\ndefault_profile = 'balanced'\nlast_reviewed = '2026-09-08'\n",
+    )
 
     result = _run(["bash", str(VALIDATE_ADDON)], cwd=tmp_path, env=env)
 
     assert result.returncode != 0
     assert "model_registry.toml parse/schema error" in result.stdout
+    assert "[models.catalog] must be non-empty" in result.stdout
+
+
+def test_validate_addon_rejects_registry_without_last_reviewed(tmp_path: Path) -> None:
+    """The stamp is schema here and age at the cut; a registry nobody dated never validates."""
+    env = _create_validate_addon_repo(
+        tmp_path,
+        streamer_body="def _inject_ingress_prefix(html: str, prefix: str) -> str:\n    return html\n",
+    )
+    registry = tmp_path / "model_registry.toml"
+    dated = registry.read_text()
+    assert 'last_reviewed = "2026-09-08"\n' in dated
+    _write(registry, dated.replace('last_reviewed = "2026-09-08"\n', ""))
+
+    result = _run(["bash", str(VALIDATE_ADDON)], cwd=tmp_path, env=env)
+
+    assert result.returncode != 0
+    assert "last_reviewed must be a YYYY-MM-DD date" in result.stdout
+
+
+def test_validate_addon_rejects_effort_on_haiku(tmp_path: Path) -> None:
+    env = _create_validate_addon_repo(
+        tmp_path,
+        streamer_body="def _inject_ingress_prefix(html: str, prefix: str) -> str:\n    return html\n",
+    )
+    registry = tmp_path / "model_registry.toml"
+    body = registry.read_text()
+    body = body.replace(
+        'haiku = "anthropic-fast"',
+        'haiku = "claude-haiku-4-5-20251001"',
+    )
+    body += '\n[models.effort.anthropic]\nhaiku = "medium"\n'
+    _write(registry, body)
+
+    result = _run(["bash", str(VALIDATE_ADDON)], cwd=tmp_path, env=env)
+
+    assert result.returncode != 0
+    assert "must not set effort on Haiku" in result.stdout
+
+
+def test_validate_addon_rejects_unknown_effort_level(tmp_path: Path) -> None:
+    env = _create_validate_addon_repo(
+        tmp_path,
+        streamer_body="def _inject_ingress_prefix(html: str, prefix: str) -> str:\n    return html\n",
+    )
+    registry = tmp_path / "model_registry.toml"
+    _write(registry, registry.read_text() + '\n[models.effort.anthropic]\nopus = "turbo"\n')
+
+    result = _run(["bash", str(VALIDATE_ADDON)], cwd=tmp_path, env=env)
+
+    assert result.returncode != 0
+    assert "level 'turbo' is not one of" in result.stdout
+
+
+def test_validate_addon_accepts_registry_without_a_speech_model(tmp_path: Path) -> None:
+    """No pinned speech model is valid: OpenAI voices then use their Edge fallback."""
+    env = _create_validate_addon_repo(
+        tmp_path,
+        streamer_body="def _inject_ingress_prefix(html: str, prefix: str) -> str:\n    return html\n",
+    )
+    registry = tmp_path / "model_registry.toml"
+    pinned = registry.read_text()
+    assert '[tts.openai]\nmodel = "openai-tts"\n\n' in pinned
+    _write(registry, pinned.replace('[tts.openai]\nmodel = "openai-tts"\n\n', ""))
+
+    result = _run(["bash", str(VALIDATE_ADDON)], cwd=tmp_path, env=env)
+
+    assert "model_registry.toml is valid and remains root-canonical" in result.stdout
+    assert "model_registry.toml parse/schema error" not in result.stdout
+
+
+def test_validate_addon_rejects_an_empty_speech_model(tmp_path: Path) -> None:
+    env = _create_validate_addon_repo(
+        tmp_path,
+        streamer_body="def _inject_ingress_prefix(html: str, prefix: str) -> str:\n    return html\n",
+    )
+    registry = tmp_path / "model_registry.toml"
+    _write(registry, registry.read_text().replace('model = "openai-tts"', 'model = ""'))
+
+    result = _run(["bash", str(VALIDATE_ADDON)], cwd=tmp_path, env=env)
+
+    assert result.returncode != 0
+    assert "[tts.openai].model must be non-empty when present" in result.stdout
+
+
+def test_validate_addon_rejects_unknown_effort_catalog_key(tmp_path: Path) -> None:
+    env = _create_validate_addon_repo(
+        tmp_path,
+        streamer_body="def _inject_ingress_prefix(html: str, prefix: str) -> str:\n    return html\n",
+    )
+    registry = tmp_path / "model_registry.toml"
+    _write(registry, registry.read_text() + '\n[models.effort.anthropic]\nnonexistent = "medium"\n')
+
+    result = _run(["bash", str(VALIDATE_ADDON)], cwd=tmp_path, env=env)
+
+    assert result.returncode != 0
+    assert "models.effort.anthropic.nonexistent is not in models.catalog.anthropic" in result.stdout
+
+
+def test_validate_addon_effort_levels_match_runtime() -> None:
+    """Release validation and runtime parsing must accept the same effort schema."""
+    import ast
+    import re
+
+    from mammamiradio.core.config import ALLOWED_EFFORT_LEVELS
+
+    match = re.search(
+        r"^allowed_effort\s*=\s*(\{[^\n]+\})$",
+        VALIDATE_ADDON.read_text(),
+        re.MULTILINE,
+    )
+    assert match is not None, "validate-addon.sh must declare its mirrored effort levels"
+    assert frozenset(ast.literal_eval(match.group(1))) == ALLOWED_EFFORT_LEVELS
+
+
+def test_validate_addon_effort_haiku_prefix_matches_runtime() -> None:
+    """The level set is pinned; the model prefix that rejects effort must be too."""
+    import ast
+    import re
+
+    from mammamiradio.core.config import EFFORT_UNSUPPORTED_MODEL_PREFIX
+
+    match = re.search(
+        r"model_id\.startswith\(('[^']+'|\"[^\"]+\")\)",
+        VALIDATE_ADDON.read_text(),
+    )
+    assert match is not None, "validate-addon.sh must guard effort on the unsupported model prefix"
+    assert ast.literal_eval(match.group(1)) == EFFORT_UNSUPPORTED_MODEL_PREFIX
 
 
 def test_cut_edge_release_image_paths_mirror_addon_build_triggers() -> None:
@@ -1575,7 +2038,7 @@ def _inject_ingress_prefix(html: str, prefix: str) -> str:
 
 def test_validate_addon_resolves_owner_from_repository_yaml_without_remote(tmp_path: Path) -> None:
     """No git remote + no gh: the expected image owner must fall back to
-    repository.yaml's url, not an empty owner. Regression for the line-86 bug
+    repository.yaml's url, not an empty owner. Regression for the bug
     where `sed` exiting 0 on empty input left OWNER="" → ghcr.io//... mismatch.
     """
     env = _create_validate_addon_repo(

@@ -4,11 +4,11 @@
 # Hermetic: PATH-shimmed `gh` (every subcommand the planner uses) and a `git`
 # shim that forwards read-only verbs to real git and REFUSES every mutating one,
 # so a future write in the shadow planner fails the test instead of touching the
-# repo. Evidence verification is stubbed through MMR_LAND_EVIDENCE_CHECKER. No
-# network. Exits non-zero on any mismatch.
+# repo. Retired evidence and ledger inputs are still passed in, to prove they
+# change nothing. No network. Exits non-zero on any mismatch.
 #
 # What these cases exist to hold:
-#   - shadow mode never writes (the whole premise of phase 1)
+#   - shadow mode never writes (the premise of report-only mode)
 #   - fail-closed classification: an unverifiable gate is BLOCKED, never READY
 #   - single-flight: exactly one decision per tick, never two
 #   - FIFO fairness: the key cannot drift to a field that a bounce mutates
@@ -31,6 +31,7 @@ pass() { PASS_COUNT=$((PASS_COUNT + 1)); echo "PASS: $1"; }
 
 TMPDIR_T="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_T"' EXIT
+export RETIRED_READER_CALLS="$TMPDIR_T/retired-reader-calls"
 BIN="$TMPDIR_T/bin"
 mkdir -p "$BIN"
 
@@ -73,9 +74,6 @@ case "$1 $2" in
     exit 0 ;;
   "repo view")
     printf '%s' "florianhorner/mammamiradio"
-    exit 0 ;;
-  "pr view")
-    printf '%s' "${GH_MOCK_LAST_PUSH:-2026-01-01T00:00:00Z}"
     exit 0 ;;
   "run list")
     [ "${GH_MOCK_RUN_FAIL:-0}" = "1" ] && exit 1
@@ -142,6 +140,11 @@ chmod +x "$BIN/gh"
 cat > "$BIN/git" <<GITEOF
 #!/usr/bin/env bash
 if [ "\$1 \${2:-}" = 'rev-parse --show-toplevel' ] && [ "\${GIT_MOCK_ROOT_FAIL:-0}" = 1 ]; then exit 1; fi
+if [ "\$*" = 'rev-parse --verify origin/main^{commit}' ] && [ -n "\${GIT_MOCK_DRIFT_SHA:-}" ]; then
+  "$REAL_GIT" -C "\$GIT_MOCK_EDGE_REPO" "\$@" || exit 1
+  "$REAL_GIT" -C "\$GIT_MOCK_EDGE_REPO" update-ref refs/remotes/origin/main "\$GIT_MOCK_DRIFT_SHA"
+  exit
+fi
 case "\$1" in
   rev-parse|rev-list|cat-file|show|merge-base|diff|status|log|for-each-ref|worktree|symbolic-ref|show-ref|ls-tree|hash-object|config)
     if [ -n "\${GIT_MOCK_EDGE_REPO:-}" ]; then exec "$REAL_GIT" -C "\$GIT_MOCK_EDGE_REPO" "\$@"; fi
@@ -150,6 +153,10 @@ case "\$1" in
     # A shadow run may want fresh refs, but this test must stay offline. Log the
     # call so a case can assert the landed ref is refreshed once per run.
     printf '%s\\n' "\$*" >> "\${GIT_SHIM_LOG:-/dev/null}"
+    [ "\${GIT_MOCK_FETCH_FAIL:-0}" != 1 ] || exit 128
+    if [ -n "\${GIT_MOCK_REFRESH_SHA:-}" ]; then
+      "$REAL_GIT" -C "\$GIT_MOCK_EDGE_REPO" update-ref refs/remotes/origin/main "\$GIT_MOCK_REFRESH_SHA" || exit 1
+    fi
     exit 0 ;;
 esac
 echo "git mock: refusing mutating verb in a read-only shadow: \$*" >&2
@@ -160,10 +167,12 @@ chmod +x "$BIN/git"
 # ---- mock evidence checker --------------------------------------------------
 cat > "$TMPDIR_T/evidence-ok.sh" <<'EOF'
 #!/usr/bin/env bash
+echo invoked >> "$RETIRED_READER_CALLS"
 exit 0
 EOF
 cat > "$TMPDIR_T/evidence-missing.sh" <<'EOF'
 #!/usr/bin/env bash
+echo invoked >> "$RETIRED_READER_CALLS"
 echo "no v2 receipt binds this content"
 exit 1
 EOF
@@ -172,13 +181,13 @@ chmod +x "$TMPDIR_T/evidence-ok.sh" "$TMPDIR_T/evidence-missing.sh"
 pr_row() { # number title head merge draft labels created author is_bot [branch]
   local number="$1" title="$2" head="$3" merge="$4" draft="$5" labels="$6" created="$7" author="$8" is_bot="$9"
   local branch="${10:-feature/pr-$1}"
-  # committedDate feeds the ledger age check; default is deliberately old so a
-  # test that cares about staleness sets it explicitly.
+  # commits[].committedDate is a retired input, kept only to prove the queue
+  # ignores it.
   jq -cn --argjson number "$number" --arg title "$title" --arg head "$head" \
     --arg merge "$merge" --argjson draft "$draft" --argjson labels "$labels" \
     --arg created "$created" --arg author "$author" --argjson is_bot "$is_bot" \
     --arg branch "$branch" --arg pushed "${11:-2026-01-01T00:00:00Z}" \
-    '{number:$number,title:$title,headRefOid:$head,baseRefOid:"'"$ANC_FULL"'",
+    '{number:$number,title:$title,headRefOid:$head,baseRefName:"main",baseRefOid:"'"$ANC_FULL"'",
       mergeStateStatus:$merge,isDraft:$draft,labels:$labels,createdAt:$created,
       headRefName:$branch,commits:[{committedDate:$pushed}],
       url:("https://example.test/pull/" + ($number|tostring)),
@@ -203,9 +212,12 @@ run_plan() { # prs-json [extra env assignments handled by caller]
   GH_MOCK_SUCCESS_SHAS="${SUCCESS_SHAS:-}" \
   GIT_MOCK_ROOT_FAIL="${ROOT_FAIL:-0}" \
   GIT_MOCK_EDGE_REPO="${EDGE_REPO:-}" \
+  GIT_MOCK_FETCH_FAIL="${FETCH_FAIL:-0}" \
+  GIT_MOCK_REFRESH_SHA="${REFRESH_SHA:-}" \
+  GIT_MOCK_DRIFT_SHA="${DRIFT_SHA:-}" \
   GH_MOCK_PR_LIST_FAIL="${PR_LIST_FAIL:-0}" \
   MMR_LAND_EVIDENCE_CHECKER="${EVIDENCE:-$TMPDIR_T/evidence-ok.sh}" \
-  MMR_LAND_REVIEW_READER="/nonexistent" \
+  MMR_LAND_REVIEW_READER="$TMPDIR_T/evidence-missing.sh" \
   GH_REPO="florianhorner/mammamiradio" \
   PATH="$BIN:$PATH" \
     bash "$PLAN" --json
@@ -242,7 +254,7 @@ pass "two READY PRs produce exactly one decision, the FIFO-older"
 
 # =============================================================================
 # Case 4: FIFO key is createdAt — a field a bounce cannot move. A PR that was
-# updated most recently must NOT jump the queue (plan section 6.3 fairness).
+# updated most recently must NOT jump the queue (FIFO fairness).
 # =============================================================================
 jq -e '.prs[0].fifo_key == "2026-01-01T00:00:00Z"' <<<"$OUT" >/dev/null \
   || fail "fifo_key must be the PR creation time"
@@ -282,7 +294,7 @@ OUT="$(run_plan "$PRS")"
 pass "skip-queue label releases the stall without reordering the rest"
 
 # =============================================================================
-# Case 8: an unresolved Major bot thread blocks — never READY (invariant I6).
+# Case 8: an unresolved Major bot thread blocks — never READY.
 # =============================================================================
 PRS="[$(pr_row 60 "fix: bot debt" "$HEAD_FULL" CLEAN false '[]' "2026-01-01T00:00:00Z" florianhorner false)]"
 OUT="$(THREADS="$ONE_THREAD" COMMENTS="$MAJOR_COMMENTS" run_plan "$PRS")"
@@ -305,13 +317,13 @@ OUT="$(THREADS="$ONE_THREAD" COMMENTS="$MINOR_COMMENTS" run_plan "$PRS")"
 pass "low-severity bot debt does not block"
 
 # =============================================================================
-# Case 9: missing v2 evidence blocks — never READY (invariant I7).
+# Case 9: missing receipts/ledger never block an otherwise-ready PR.
 # =============================================================================
 PRS="[$(pr_row 70 "fix: no receipt" "$HEAD_FULL" CLEAN false '[]' "2026-01-01T00:00:00Z" florianhorner false)]"
 OUT="$(EVIDENCE="$TMPDIR_T/evidence-missing.sh" run_plan "$PRS")"
-[ "$(jq -r '.prs[0].state' <<<"$OUT")" = "BLOCKED_EVIDENCE" ] || fail "missing evidence must block"
-[ "$(jq -r '.decision.action' <<<"$OUT")" = "none" ] || fail "must not arm without evidence"
-pass "missing v2 evidence blocks and never reaches READY"
+[ "$(jq -r '.prs[0].state' <<<"$OUT")" = "READY" ] || fail "missing receipts must not block"
+[ "$(jq -r '.decision.action' <<<"$OUT")" = "arm" ] || fail "ready PR should have an advisory arm proposal"
+pass "missing receipts and ledger do not block READY"
 
 # =============================================================================
 # Case 10: bot lanes are exempt. A dependabot PR at the FIFO head must not stall
@@ -327,7 +339,7 @@ OUT="$(run_plan "$PRS")"
 pass "dependabot lane is exempt and cannot stall the feature queue"
 
 # =============================================================================
-# Case 11: edge PRs never enter the feature FIFO (plan Q4/C).
+# Case 11: edge PRs never enter the feature FIFO.
 # =============================================================================
 PRS="[$(pr_row 90 "chore(edge): cut edge release abc1234" "$HEAD_FULL" CLEAN false '[]' "2026-01-01T00:00:00Z" florianhorner false "edge-release/abc1234"),
       $(pr_row 91 "fix: real work" "$HEAD_FULL" CLEAN false '[]' "2026-02-01T00:00:00Z" florianhorner false)]"
@@ -353,7 +365,7 @@ OUT="$(run_plan "$PRS")"
 pass "hold label stops the PR and the queue"
 
 # =============================================================================
-# Case 13: merge-state routing (plan Q7). UNSTABLE is landable, BLOCKED is not,
+# Case 13: merge-state routing. UNSTABLE is landable, BLOCKED is not,
 # and an unrecognised state is never treated as landable.
 # =============================================================================
 for pair in "UNSTABLE:READY" "BLOCKED:CI_PENDING" "UNKNOWN:CI_PENDING" "HAS_HOOKS:READY"; do
@@ -386,8 +398,8 @@ printf '%s' "$OUT" | grep -q "could not list open PRs" || fail "failure should n
 pass "unreadable PR list fails closed (never a soft empty queue)"
 
 # =============================================================================
-# Edge selection library (plan section 8.1). Sourced directly so the eligibility
-# function is tested as the auto-edge controller will call it.
+# Edge selection library, scripts/edge-select.sh. Sourced directly so the
+# eligibility function is tested as the auto-edge controller will call it.
 # =============================================================================
 edge_probe() { # RUN_SHAS -> prints "<rc>\t<stdout>"
   local out rc
@@ -419,7 +431,7 @@ IFS=$'\t' read -r rc out <<<"$(edge_probe "")"
 [ -z "$out" ] || fail "a refusal must not print a sha"
 pass "edge: no green build refuses instead of naming a tag"
 
-# 18: an unverifiable build query is a refusal, never a soft pass (invariant I9).
+# 18: an unverifiable build query is a refusal, never a soft pass (fail-closed).
 IFS=$'\t' read -r rc out <<<"$(edge_probe "" 1)"
 [ "$rc" != "0" ] || fail "a failed run query must refuse"
 [ -z "$out" ] || fail "a failed query must not print a sha"
@@ -539,36 +551,32 @@ printf '%s' "$OFF" | jq -e '.mode == "off"' >/dev/null \
 pass "kill switch stops the planner itself and answers in the caller's format"
 
 # =============================================================================
-# Case 22: gate-set parity. land-pr.sh arms on verify_head; the queue re-composes
-# the same gates to report WHICH one failed. Adding a gate to verify_head without
-# teaching the queue would leave the shadow reporting READY without it — the
-# exact drift the shared library exists to prevent, one level up.
+# Case 22: gate parity. The queue calls the same verify_head gate land-pr.sh
+# arms on, so a gate added to verify_head reaches the shadow without a second
+# edit. Prove it on a copy whose verify_head refuses: the queue must refuse too.
 # =============================================================================
-gates_in() { sed -n "/^$2() {/,/^}/p" "$1" | grep -oE '\b(evidence_check|squad_check|thread_check|ensure_head_local)\b' | sort -u; }
-VERIFY_GATES="$(gates_in "$REPO_ROOT/scripts/land-gates.sh" verify_head)"
-QUEUE_GATES="$(gates_in "$PLAN" classify_pr)"
-# Without this, renaming verify_head (or moving its closing brace off column 0)
-# makes gates_in return nothing, comm finds nothing missing, and this case
-# prints PASS forever while asserting nothing.
-[ -n "$VERIFY_GATES" ] || fail "gate extraction found no gates in verify_head — the parity check would pass vacuously"
-[ -n "$QUEUE_GATES" ] || fail "gate extraction found no gates in classify_pr — the parity check would pass vacuously"
-# squad_check is deliberately absent from the queue: it reads a local gstack
-# ledger that no runner has, and v2 evidence already covers the review gate.
-MISSING="$(comm -23 <(printf '%s\n' "$VERIFY_GATES" | sed '/^$/d' | sort) \
-                    <(printf '%s\nsquad_check\n' "$QUEUE_GATES" | sed '/^$/d' | sort))"
-[ -z "$MISSING" ] || fail "verify_head gates the queue does not evaluate: $MISSING"
-pass "queue evaluates every gate land-pr arms on (squad_check exempted by design)"
+PROBE_ROOT="$TMPDIR_T/verify-probe"
+mkdir -p "$PROBE_ROOT/scripts" "$PROBE_ROOT/.github"
+cp "$PLAN" "$REPO_ROOT/scripts/land-gates.sh" "$REPO_ROOT/scripts/edge-select.sh" \
+   "$REPO_ROOT/scripts/review-threads.sh" "$PROBE_ROOT/scripts/"
+: > "$PROBE_ROOT/.github/land-queue.enabled"
+printf '%s\n' 'verify_head() { _gate_say "probe gate refused"; return 1; }' >> "$PROBE_ROOT/scripts/land-gates.sh"
+PRS="[$(pr_row 175 "fix: probe" "$HEAD_FULL" CLEAN false '[]' "2026-01-01T00:00:00Z" florianhorner false)]"
+OUT="$(PLAN="$PROBE_ROOT/scripts/land-queue-plan.sh" run_plan "$PRS")"
+jq -e '.prs[0].state == "BLOCKED_BOT" and (.prs[0].reason | contains("probe gate refused"))' <<<"$OUT" >/dev/null \
+  || fail "the queue must refuse every head verify_head refuses"
+pass "queue evaluates the shared verify_head gate"
 
 # =============================================================================
 # Case 23: a PR whose author account was deleted (.author == null) must not
 # shift every field after it. Tab is IFS whitespace, so a tab-separated gather
 # collapsed the empty author field and slid the branch, title and url one place
-# left — putting an edge-release PR into the gated feature lane, where it has no
-# v2 receipt, and stalling the entire queue behind it.
+# left — putting an edge-release PR into the gated feature lane, where it could
+# become the stalled queue head.
 # =============================================================================
 GHOST="$(jq -cn --arg base "$ANC_FULL" --arg head "$HEAD_FULL" \
   '{number:130,title:"chore(edge): cut edge release abc1234",headRefOid:$head,
-    baseRefOid:$base,mergeStateStatus:"CLEAN",isDraft:false,labels:[],
+    baseRefName:"main",baseRefOid:$base,mergeStateStatus:"CLEAN",isDraft:false,labels:[],
     createdAt:"2026-01-01T00:00:00Z",headRefName:"edge-release/abc1234",
     commits:[{committedDate:"2026-01-01T00:00:00Z"}],
     url:"https://example.test/pull/130",author:null}')"
@@ -583,7 +591,7 @@ pass "deleted-author PR keeps every field aligned (empty-field shift guard)"
 
 # =============================================================================
 # Case 24: the generic bot lane. is_bot=true grants a TOTAL gate exemption — no
-# evidence, no thread check, dropped from head contention. Case 10 only ever
+# thread check, dropped from head contention. Case 10 only ever
 # exercised the dependabot branch, so this one was untested.
 # =============================================================================
 PRS="[$(pr_row 140 "chore: automated" "$HEAD_FULL" CLEAN false '[]' "2026-01-01T00:00:00Z" "some-app[bot]" true),
@@ -595,8 +603,8 @@ OUT="$(run_plan "$PRS")"
 pass "generic bot lane is exempt and cannot stall the queue"
 
 # =============================================================================
-# Case 25: BLOCKED_HEAD. An unfetchable head must not silently skip the two
-# network gates — every other fixture uses a local SHA, so this never ran.
+# Case 25: BLOCKED_HEAD. An unfetchable head must not silently skip the
+# network gate — every other fixture uses a local SHA, so this never ran.
 # =============================================================================
 PRS="[$(pr_row 150 "fix: ghost head" "0000000000000000000000000000000000000000" CLEAN false '[]' "2026-01-01T00:00:00Z" florianhorner false)]"
 OUT="$(run_plan "$PRS")"
@@ -624,7 +632,7 @@ OUTFILE="$TMPDIR_T/decision.json"
 rm -f "$OUTFILE"
 HUMAN="$(GH_MOCK_LOG="$TMPDIR_T/gh.log" GH_MOCK_PRS="$PRS" GH_MOCK_THREADS="$EMPTY_THREADS" \
   GH_MOCK_COMMENTS="$EMPTY_COMMENTS" GH_MOCK_RUN_SHAS="" \
-  MMR_LAND_EVIDENCE_CHECKER="$TMPDIR_T/evidence-ok.sh" MMR_LAND_REVIEW_READER="/nonexistent" \
+  MMR_LAND_EVIDENCE_CHECKER="$TMPDIR_T/evidence-ok.sh" MMR_LAND_REVIEW_READER="$TMPDIR_T/evidence-missing.sh" \
   GH_REPO="florianhorner/mammamiradio" PATH="$BIN:$PATH" \
   bash "$PLAN" --json-out "$OUTFILE")"
 [ -s "$OUTFILE" ] || fail "--json-out must write the decision file"
@@ -725,50 +733,73 @@ OUT="$(THREADS="$ONE_THREAD" COMMENTS="$COMMENTS_JSON" run_plan "$PRS")"
 pass "blocking filter matches both bot login spellings, and only bots"
 
 # =============================================================================
-# Case 33: the ledger age check uses the head's own last push, not wall clock.
-# Passing `date +%s` made every entry look stale once it aged past the grace
-# window, so the shadow blocked where land-pr.sh accepts.
+# Case 33: an old commit date and legacy ledger switch cannot restore admission.
 # =============================================================================
-# shellcheck disable=SC2016  # assert the literal shell source
-grep -q 'squad_check "$head" "$(date' "$PLAN" \
-  && fail "the ledger age check must use the head commit date, not wall clock"
-# shellcheck disable=SC2016  # assert the literal shell source
-grep -q 'gh pr view "$pr" --json commits' "$PLAN" \
-  || fail "the ledger age check must read the head commit date from the PR"
+! sed -n '/^classify_pr() {/,/^}/p' "$PLAN" | grep -Eq 'evidence_check|squad_check|gh pr view.*commits' \
+  || fail "queue classification must not consult retired receipt/ledger inputs"
 PRS="[$(pr_row 190 "fix: aged" "$HEAD_FULL" CLEAN false '[]' "2026-01-01T00:00:00Z" florianhorner false "feature/pr-190" "2026-01-01T00:00:00Z")]"
-OUT="$(run_plan "$PRS")"
+OUT="$(MMR_LAND_REQUIRE_LEDGER_SQUAD=1 EVIDENCE="$TMPDIR_T/evidence-missing.sh" run_plan "$PRS")"
 [ "$(jq -r '.prs[0].state' <<<"$OUT")" = "READY" ] \
-  || fail "an old head commit date must not block when evidence is present"
-pass "ledger age check reads the head commit date, not the wall clock"
+  || fail "an old head commit date must not block without receipts"
+pass "ledger age and obsolete switches do not affect queue readiness"
 
-# =============================================================================
-# The landed-ref refresh is need-driven: a base the local origin/main already
-# covers must not trigger a fetch (a seat with complete history never touches
-# the network), and a base it does not cover must.
-# =============================================================================
+# Every lane rejects other bases before exemptions; unknown types fail closed.
+for lane in feature bot dependabot edge; do
+  row="$(pr_row 210 "fix: target" "$HEAD_FULL" CLEAN false '[]' "2026-01-01T00:00:00Z" user false)"
+  case "$lane" in
+    bot) row="$(jq '.author.is_bot = true' <<<"$row")" ;;
+    dependabot) row="$(jq '.author.login = "dependabot"' <<<"$row")" ;;
+    edge) row="$(jq '.headRefName = "edge-release/abc1234"' <<<"$row")" ;;
+  esac
+  OUT="$(run_plan "[$(jq '.baseRefName = "release"' <<<"$row")]")"
+  jq -e '.prs[0].state == "SKIPPED" and .decision.action == "none"' <<<"$OUT" >/dev/null \
+    || fail "$lane with other base must be skipped, never exempt/armed/integrated"
+done
+# The unknown-base check runs before any lane is assigned, so one row covers every lane.
+row="$(pr_row 210 "fix: target" "$HEAD_FULL" CLEAN false '[]' "2026-01-01T00:00:00Z" user false)"
+for value in null '""' 42 false '{}' '[]' missing; do
+  if [ "$value" = missing ]; then bad="$(jq 'del(.baseRefName)' <<<"$row")"
+  else bad="$(jq --argjson value "$value" '.baseRefName = $value' <<<"$row")"; fi
+  if run_plan "[$bad]" > "$TMPDIR_T/base-error" 2>&1; then fail "$value base must fail closed"; fi
+  grep -q 'unknown base branch' "$TMPDIR_T/base-error" || fail "base failure needs clear diagnosis"
+  ! grep -q 'api graphql' "$GH_MOCK_LOG" || fail "unknown base must stop before thread queries"
+done
+# An older feature PR on another base must not stall the main FIFO behind it.
+other="$(jq '.baseRefName = "release"' <<<"$row")"
+row="$(pr_row 211 "fix: main" "$HEAD_FULL" CLEAN false '[]' "2026-02-01T00:00:00Z" user false)"
+OUT="$(run_plan "[$other,$row]")"
+jq -e '.decision.pr == 211 and .decision.action == "arm"' <<<"$OUT" >/dev/null || fail "other base must not stall main FIFO"
+pass "main-only admission precedes every lane exemption and unknown bases fail closed"
+
+# Main freshness is independent of PR count, draft/exempt status, and base coverage.
 FETCH_LOG="$TMPDIR_T/git-fetch.log"
-MAIN_TIP="$(git rev-parse "$MAIN_REF")"
-# Covered base: origin/main's own tip is trivially its ancestor -> no fetch.
-: > "$FETCH_LOG"
-COVERED="$(jq -cn --arg base "$MAIN_TIP" --arg head "$HEAD_FULL" \
-  '{number:210,title:"fix: covered",headRefOid:$head,baseRefOid:$base,mergeStateStatus:"CLEAN",
-    isDraft:false,labels:[],createdAt:"2026-01-01T00:00:00Z",headRefName:"feature/pr-210",
-    url:"https://example.test/pull/210",author:{login:"florianhorner",is_bot:false}}')"
-OUT="$(GIT_SHIM_LOG="$FETCH_LOG" run_plan "[$COVERED]")"
-[ "$(jq -r '.decision.pr' <<<"$OUT")" = "210" ] || fail "planner should decide on the covered-base PR"
-[ "$(grep -c '^fetch -q origin main' "$FETCH_LOG")" = "0" ] \
-  || fail "a base already covered by local origin/main must not trigger a fetch"
-# Uncovered base: the suite's ANC_FULL is branch-only history -> exactly one fetch.
-: > "$FETCH_LOG"
-PRS="[$(pr_row 211 "fix: stale" "$HEAD_FULL" CLEAN false '[]' "2026-01-01T00:00:00Z" florianhorner false)]"
-OUT="$(GIT_SHIM_LOG="$FETCH_LOG" run_plan "$PRS")"
-if git merge-base --is-ancestor "$ANC_FULL" "$MAIN_REF" 2>/dev/null; then
-  : # fixture base happens to be on main here; the covered case above already holds the property
-else
-  [ "$(grep -c '^fetch -q origin main' "$FETCH_LOG")" = "1" ] \
-    || fail "a base not covered by local origin/main must trigger the refresh"
-fi
-pass "landed ref is refreshed only when the local ref does not cover the base"
+for prs in '[]' "[$GHOST]" "$(jq '[.isDraft = true]' <<<"$row")" "[$row]"; do
+  : > "$FETCH_LOG"
+  OUT="$(GIT_SHIM_LOG="$FETCH_LOG" run_plan "$prs")"
+  [ "$(grep -c '^fetch -q --no-tags origin +refs/heads/main:refs/remotes/origin/main$' "$FETCH_LOG")" = 1 ] \
+    || fail "edge must refresh main once independently of PRs"
+done
+OUT="$(FETCH_FAIL=1 run_plan '[]')"
+jq -e '.edge.state == "blocked" and .edge.target == null and (.edge.why | contains("refresh"))' <<<"$OUT" >/dev/null \
+  || fail "failed refresh must block stale edge target"
+! grep -q '^run list' "$GH_MOCK_LOG" || fail "failed refresh must stop before build queries"
+pass "edge freshness is independent and fetch errors fail closed"
+
+# Refresh a stale ref, then move it again immediately after SHA resolution.
+# Both eligibility and the pin must use the captured commit, not the moving ref.
+DRIFT_TIP="$(git -C "$EDGE_FIXTURE" rev-parse HEAD)"
+printf 'version: %s\nhomeassistant_api: true\n' "${BUILT_SHA:0:7}" > "$EDGE_FIXTURE/ha-addon/mammamiradio-edge/config.yaml"
+git -C "$EDGE_FIXTURE" add .
+git -C "$EDGE_FIXTURE" commit -qm 'chore: aligned edge fixture'
+FRESH_TIP="$(git -C "$EDGE_FIXTURE" rev-parse HEAD)"
+git -C "$EDGE_FIXTURE" update-ref refs/remotes/origin/main "$BUILT_SHA"
+OUT="$(EDGE_REPO="$EDGE_FIXTURE" REFRESH_SHA="$FRESH_TIP" DRIFT_SHA="$DRIFT_TIP" RUN_SHAS="$BUILT_SHA" run_plan '[]')"
+jq -e --arg target "${BUILT_SHA:0:7}" '.edge.state == "noop" and .edge.target == $target' <<<"$OUT" >/dev/null \
+  || fail "edge eligibility and pin must use the same fresh immutable commit"
+pass "ref refresh advances stale state and one captured SHA survives subsequent ref movement"
+
+[ ! -e "$RETIRED_READER_CALLS" ] || fail "queue invoked a retired receipt/ledger reader"
+pass "queue never invokes retired receipt or ledger readers"
 
 echo
 echo "All $PASS_COUNT land-queue cases passed."

@@ -1,22 +1,27 @@
 """Cross-page contract tests for /public-status vs /status.
 
 The CRITICAL INVARIANT: any field present in BOTH endpoints must hold the
-same value at the same time. This is what prevents the bug class Florian
-flagged on 2026-04-26 (admin says 'Waiting for signal…' while listener
+same value at the same time. This prevents the bug class where admin
+says 'Waiting for signal…' while listener
 says 'IN ONDA' — different code paths producing different state).
 
-Cathedral standard:
+Contract:
 - Strict subset: every field in /public-status must also exist in /status
 - Bytes-identical for shared fields: capabilities dict, brand dict, uptime,
   tracks_played, rotation_track_count, session_stopped, now_streaming, upcoming/upcoming_mode,
   runtime_health, playback_actions, ha_moments
+- Exception: runtime_health.ha_publish is admin-only diagnostics and is
+  excluded from /public-status entirely; the byte-identity rule applies to
+  every other runtime_health leaf.
 - Shape snapshot: catches accidental field additions on the listener side
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -24,7 +29,31 @@ import pytest
 from mammamiradio.core import config as config_module
 from mammamiradio.core.config import JAMENDO_ACK_REVISION
 from mammamiradio.core.models import PlaylistSource, Segment, SegmentLogEntry, SegmentType
+from mammamiradio.web import status_payload
 from tests.web.test_streamer_routes import _make_test_app
+
+
+@pytest.mark.asyncio
+async def test_music_folder_path_stays_on_operator_status_surfaces(monkeypatch):
+    monkeypatch.setattr(status_payload, "_golden_path_cache", None)
+    monkeypatch.delenv("MAMMAMIRADIO_ALLOW_YTDLP", raising=False)
+    app = _make_test_app()
+    app.state.config.music_dir = Path("/media/private-crate")
+    app.state.station_state.switch_playlist([], None)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+
+    with patch("mammamiradio.web.status_payload._has_any_mp3", return_value=False):
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            public = (await client.get("/public-status")).json()
+            admin = (await client.get("/status")).json()
+            capabilities = (await client.get("/api/capabilities")).json()
+
+    assert public["golden_path"]["stage"] == "needs_music_source"
+    assert public["golden_path"]["steps"][1] == "Add files in the configured music folder."
+    assert admin["golden_path"] == public["golden_path"]
+    assert "/media/private-crate" not in json.dumps(public)
+    assert admin["local_library"]["place"] == "Media → private-crate"
+    assert capabilities["golden_path"]["steps"][1] == "Add files in Media → private-crate."
 
 
 @pytest.mark.asyncio
@@ -161,6 +190,9 @@ async def test_public_status_returns_capabilities():
     for flag in ("llm", "anthropic_key", "openai", "ha", "anthropic_degraded"):
         assert flag in caps, f"capabilities missing flag: {flag}"
         assert isinstance(caps[flag], bool), f"capability {flag} must be bool"
+    assert "openai_degraded" not in caps
+    assert "provider_probe_in_flight" not in caps
+    assert "provider_health" not in body
 
 
 @pytest.mark.asyncio
@@ -298,7 +330,9 @@ async def test_public_status_exposes_only_coarse_ritual_family_labels():
     app = _make_test_app()
     state = app.state.station_state
     state.ha_ritual_public_families = ["Kitchen ritual"]
-    state.ha_ritual_matches = [{"recipe_id": "fridge_freezer_raid", "entity_id": "binary_sensor.kitchen_fridge_door"}]
+    state.ha_ritual_matches = [
+        {"recipe_id": "fridge_freezer_raid", "entity_id": "binary_sensor.example_kitchen_fridge_door"}
+    ]
 
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
@@ -312,8 +346,8 @@ async def test_public_status_exposes_only_coarse_ritual_family_labels():
         "ritual_families": ["Kitchen ritual"],
     }
     assert "ha_details" not in public
-    assert "binary_sensor.kitchen_fridge_door" not in str(public["ha_moments"])
-    assert admin["ha_details"]["rituals"]["matches"][0]["entity_id"] == "binary_sensor.kitchen_fridge_door"
+    assert "binary_sensor.example_kitchen_fridge_door" not in str(public["ha_moments"])
+    assert admin["ha_details"]["rituals"]["matches"][0]["entity_id"] == "binary_sensor.example_kitchen_fridge_door"
 
 
 @pytest.mark.asyncio
@@ -438,7 +472,7 @@ async def test_public_status_rotation_count_follows_live_playlist_mutations():
 async def test_admin_listener_facts_agree():
     """THE cross-page invariant: shared facts must hold the same value at the same time.
 
-    This catches the bug class Florian flagged: admin says 'Waiting for signal…'
+    This catches the bug class where admin says 'Waiting for signal…'
     while listener says 'IN ONDA'. Both endpoints must read from the SAME state
     object via the SAME helper (_public_status_payload), and never compute their
     own divergent values.
@@ -465,7 +499,11 @@ async def test_admin_listener_facts_agree():
     assert admin["capabilities"] == public["capabilities"]
     assert admin["upcoming"] == public["upcoming"]
     assert admin["upcoming_mode"] == public["upcoming_mode"]
-    assert admin["runtime_health"] == public["runtime_health"]
+    admin_health = dict(admin["runtime_health"])
+    ha_publish = admin_health.pop("ha_publish", None)
+    assert ha_publish is not None
+    assert "ha_publish" not in public["runtime_health"]
+    assert admin_health == public["runtime_health"]
     assert admin["playback_actions"] == public["playback_actions"]
     assert admin.get("ha_moments") == public.get("ha_moments")
 

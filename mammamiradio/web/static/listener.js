@@ -19,6 +19,14 @@
     return p === '' ? '' : p;
   })();
 
+  // An explicit First Listen handoff keeps one playback owner in the parent.
+  // Direct visits use this page's existing audio controller unchanged.
+  const playbackHost = (() => {
+    try { return window.parent !== window ? window.parent.mmrConnectListener?.(window) || null : null; }
+    catch (_) { return null; }
+  })();
+  let hostPlayback = null;
+
   /* ── CSRF ── */
   const csrfToken = document.querySelector('meta[name="mammamiradio-csrf-token"]')?.content || '';
   const _nativeFetch = window.fetch.bind(window);
@@ -278,7 +286,8 @@
   function currentAttribution(np) {
     if (!np || np.type !== 'music') return null;
     const candidate = np.music_attribution || (np.metadata && np.metadata.music_attribution);
-    return candidate && typeof candidate === 'object' && !Array.isArray(candidate) ? candidate : null;
+    return candidate && typeof candidate === 'object' && !Array.isArray(candidate)
+      && Object.keys(candidate).length ? candidate : null;
   }
 
   function renderCurrentCredit(np, announce) {
@@ -287,10 +296,9 @@
     container.replaceChildren();
     const inlineTrigger = $('music-credits-inline');
     const isMusic = Boolean(np && np.type === 'music');
-    if (inlineTrigger) inlineTrigger.hidden = !isMusic;
-
     const identity = nowPlayingIdentity(np);
     const attribution = currentAttribution(np);
+    if (inlineTrigger) inlineTrigger.hidden = !attribution;
     const metadata = (np && np.metadata) || {};
     const sourceKind = String(metadata.source_kind || metadata.audio_source || '').toLowerCase();
     const key = JSON.stringify([isMusic, identity.title, identity.artist, attribution]);
@@ -469,12 +477,12 @@
     // wantsPlay is the single intent source: startStream() sets it,
     // setPlayingUi(true) restores it, and external pauses clear it.
     const hasIntent = !stopped && state.wantsPlay;
-    const label = stopped
+    const label = hostPlayback?.reloadRequired ? _t('listen_reload', 'Reload player') : stopped
       ? _t('listen_stopped', 'Station paused')
       : hasIntent
         ? _t('listen_pause', 'Pause')
         : _t('listen_now', 'Listen Now');
-    const ariaLabel = stopped
+    const ariaLabel = hostPlayback?.reloadRequired ? _t('listen_reload', 'Reload player') : stopped
       ? _t('listen_paused_aria', 'Station paused')
       : hasIntent
         ? _t('listen_pause_aria', 'Pause station')
@@ -550,6 +558,7 @@
   }
 
   function _scheduleStreamRetry(delayMs) {
+    if (playbackHost) return;
     if (!state.wantsPlay || state.retryTimer !== null || _stationIsStopped()) return;
     state.retryTimer = setTimeout(() => {
       state.retryTimer = null;
@@ -560,6 +569,7 @@
   }
 
   function startStream() {
+    if (playbackHost) { if (!_stationIsStopped()) playbackHost.play(); return; }
     if (!audio || _stationIsStopped() || state.isPlaying || state.playPending) return;
     _clearPlaybackRetry();
     state.wantsPlay = true;
@@ -579,6 +589,7 @@
   }
 
   function stopStream() {
+    if (playbackHost) { playbackHost.pause(); return; }
     state.wantsPlay = false;
     state.playPending = false;
     _clearPlaybackRetry();
@@ -603,10 +614,33 @@
       _clearPlaybackRetry();
     }
     _setPlaybackControls(_stationIsStopped());
-    if ('mediaSession' in navigator) {
+    if (!playbackHost && 'mediaSession' in navigator) {
       navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
     }
   }
+
+  const artworkImage = $('np-cover');
+  const stationCover = artworkImage?.src;
+  function renderCover(np) {
+    if (!artworkImage) return;
+    const raw = np?.type === 'music' && !state.status?.session_stopped && np.metadata?.album_art;
+    let src = stationCover;
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        const url = new URL(raw, document.baseURI);
+        if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) src = url.href;
+      } catch (_) { /* Use the station sleeve for malformed artwork. */ }
+    }
+    if (artworkImage.src === src) return;
+    artworkImage.hidden = true;
+    artworkImage.src = src;
+  }
+
+  artworkImage?.addEventListener('load', () => {
+    if (!artworkImage.complete || !artworkImage.naturalWidth || artworkImage.currentSrc !== artworkImage.src) return;
+    artworkImage.hidden = false;
+    updateMediaSession(state.currentNowPlaying);
+  });
 
   /* ── Media Session (lock-screen / Bluetooth / Control Center) ── */
   function updateMediaSession(np) {
@@ -642,22 +676,20 @@
     } else {
       artist = stationName; title = label || _t('np_on_air', 'On Air');
     }
-    const artUrl = np.metadata && np.metadata.album_art;
-    const artwork = artUrl
-      ? [
-          { src: artUrl, sizes: '512x512', type: 'image/jpeg' },
-          { src: artUrl, sizes: '256x256', type: 'image/jpeg' },
-        ]
+    const artwork = artworkImage && !artworkImage.hidden && artworkImage.currentSrc && artworkImage.currentSrc !== stationCover
+      ? [{ src: artworkImage.currentSrc }]
       : [
           { src: (_base || '') + '/static/icon-512.svg', sizes: '512x512', type: 'image/svg+xml' },
           { src: (_base || '') + '/static/icon-192.svg', sizes: '192x192', type: 'image/svg+xml' },
         ];
     try {
-      navigator.mediaSession.metadata = new MediaMetadata({ title, artist, album, artwork });
+      const metadata = { title, artist, album, artwork };
+      if (playbackHost) playbackHost.metadata(metadata);
+      else navigator.mediaSession.metadata = new MediaMetadata(metadata);
     } catch (e) { /* older browsers */ }
   }
 
-  if ('mediaSession' in navigator) {
+  if (!playbackHost && 'mediaSession' in navigator) {
     try {
       navigator.mediaSession.setActionHandler('play', () => { if (!state.isPlaying) startStream(); });
       navigator.mediaSession.setActionHandler('pause', stopStream);
@@ -721,6 +753,7 @@
       }
     }
 
+    renderCover(np);
     updateMediaSession(np);
     renderCurrentCredit(np, Boolean($('music-credits-dialog')?.open));
   }
@@ -1342,6 +1375,8 @@
       if (status.now_streaming) {
         document.body.setAttribute('data-state', 'live');
         renderNowPlayingStrip(status.now_streaming);
+      } else {
+        renderNowPlayingStrip({ type: 'idle' });
       }
       renderAdExperiment(status);
       renderHeroStats(status, caps);
@@ -1784,7 +1819,7 @@
     // Fetch has no built-in timeout — a stalled connection (flaky wifi,
     // captive portal, hung server) would otherwise leave dataset.submitting
     // set and the button disabled forever, with no error shown and no
-    // recovery short of a page reload (adversarial review finding). Bound
+    // recovery short of a page reload. Bound
     // it so a hang always falls through to the existing catch/reset path.
     const fetchController = new AbortController();
     const fetchTimeout = setTimeout(() => fetchController.abort(), 8000);
@@ -1797,7 +1832,7 @@
       });
       // Keep the timeout armed through the body read, not just the headers —
       // a response that stalls mid-body would otherwise hang r.json() with
-      // no abort path once cleared here (Codex re-review finding). The same
+      // no abort path once cleared here. The same
       // AbortSignal cancels an in-flight body read, so this is sufficient.
       const d = await r.json();
       clearTimeout(fetchTimeout);
@@ -1812,7 +1847,7 @@
         immediateSongTerminal = isSongRequest && _isTerminalSongResolution(d.song_resolution);
         text = isSongRequest
           ? (immediateSongTerminal ? _songTerminalText(d, '') : _songSearchingText())
-          : _t('form_success_shoutout', 'Dedication received! The hosts will read it soon.');
+          : _t('form_success_shoutout', 'Dedication received. It’s waiting for the hosts; airtime isn’t confirmed.');
         if (isSongRequest && typeof d.public_token === 'string' && d.public_token.trim()) {
           songReceipt = {
             public_token: d.public_token,
@@ -1827,6 +1862,8 @@
           ? _t('form_rate_limited', 'Give the DJ {s}s before sending another dedication.')
               .replace('{s}', String(d.retry_after))
           : _t('form_queue_full', 'The dedication queue is full — wait a moment and try again.');
+      } else if (r.status === 413) {
+        text = _t('form_too_long', 'That dedication is too long to read on air — trim it to a couple of lines and send it again.');
       } else {
         text = _t('form_declined', "That dedication didn't go through — wait a moment and try again.");
       }
@@ -1921,13 +1958,17 @@
 
   /* ── Wire everything on DOMContentLoaded ── */
   document.addEventListener('DOMContentLoaded', () => {
-    audio = $('radio-audio');
+    audio = playbackHost ? null : $('radio-audio');
     playBtn = $('nav-cta');
     playBtnSmall = $('np-play');
     heroPlay = $('hero-play');
 
     if (playBtn) playBtn.addEventListener('click', (e) => { e.preventDefault(); togglePlay(); });
     if (playBtnSmall) playBtnSmall.addEventListener('click', togglePlay);
+    const adminLink = $('admin-view-link');
+    if (adminLink && playbackHost) adminLink.addEventListener('click', (event) => {
+      if (playbackHost.openAdmin?.()) event.preventDefault();
+    });
 
     // Hero secondary buttons
     const heroPal = $('hero-palinsesto');
@@ -1991,7 +2032,8 @@
     if (creditsDialog) {
       creditsDialog.addEventListener('keydown', trapCreditsFocus);
       creditsDialog.addEventListener('close', () => {
-        if (creditsInvoker && document.contains(creditsInvoker)) creditsInvoker.focus();
+        if (creditsInvoker && !creditsInvoker.hidden && document.contains(creditsInvoker)) creditsInvoker.focus();
+        else $('music-credits-footer')?.focus();
         creditsInvoker = null;
       });
     }
@@ -2012,5 +2054,16 @@
       _scheduleStatusPoll({ immediate: !document.hidden });
     });
     setInterval(fetchRequests, 60000);
+    if (playbackHost) {
+      const release = playbackHost.subscribe(snapshot => {
+        hostPlayback = snapshot;
+        state.isPlaying = snapshot.phase === 'playing';
+        state.wantsPlay = snapshot.intent && snapshot.phase !== 'interrupted';
+        state.playPending = snapshot.phase === 'starting';
+        _setPlaybackControls(_stationIsStopped());
+      });
+      window.addEventListener('pagehide', release, {once:true});
+    }
+
   });
 })();

@@ -72,6 +72,8 @@ async def test_provider_check_classifies_anthropic_auth_and_openai_success(monke
     config = load_config(TOML_PATH)
     config.anthropic_api_key = "anthropic-secret"
     config.openai_api_key = "openai-secret"
+    # The speech probe needs a pinned model; the shipped registry may pin none.
+    config.models.tts_models["openai"] = "test-openai-tts"
     config.azure_speech_key = ""
     config.azure_speech_region = ""
     config.elevenlabs_api_key = ""
@@ -112,9 +114,9 @@ async def test_provider_check_classifies_anthropic_auth_and_openai_success(monke
     assert result["providers"]["openai_tts"]["ok"] is True
     assert "anthropic-secret" not in str(result)
     assert "openai-secret" not in str(result)
-    # Balanced routes both creative and fast OpenAI work to the same small
-    # model, so the health check probes it once plus the separately configured TTS model.
-    assert seen_auth_headers == ["Bearer openai-secret", "Bearer openai-secret"]
+    # Balanced probes distinct Terra creative and Luna fast models, followed by
+    # the separately configured TTS model.
+    assert seen_auth_headers == ["Bearer openai-secret"] * 3
 
 
 @pytest.mark.asyncio

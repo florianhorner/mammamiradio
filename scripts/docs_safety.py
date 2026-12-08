@@ -12,12 +12,18 @@ from __future__ import annotations
 import argparse
 import html
 import re
+import shlex
 import sys
 import unicodedata
 from bisect import bisect_right
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
+
+if __package__:
+    from .public_tree_safety import entity_violations
+else:
+    from public_tree_safety import entity_violations
 
 _PROTECTED_PATH = r"/(?:config|data|addon_configs)(?:/[^\s,;:)]*)?"
 _IMPERATIVE_WRITE = (
@@ -125,6 +131,33 @@ _DIRECT_OPTIONS_WRITE = re.compile(
     r"\b(?:in|to|inside|under|through|via)\b.{0,80}(?:/data/)?options\.json",
     re.IGNORECASE,
 )
+_REVIEW_RECEIPT = re.compile(
+    r"\b(?:v2[ -]+(?:(?:preship|pre[- ]ship|review)[ -]+)*receipts?|"
+    r"(?:preship|pre[- ]ship)[ -]+(?:v2|receipts?))\b|emit-review-evidence\.sh",
+    re.IGNORECASE,
+)
+_RECEIPT_CLAUSE_BOUNDARY = re.compile(
+    r"\b(?:and|or)\s+(?=(?:(?:you|we|it|they)\s+)?(?:must|should)\b|"
+    rf"(?:(?:a|an|the|new|fresh|another)\s+)*(?:{_REVIEW_RECEIPT.pattern}|it|they)"
+    r"\s+(?:is|are|must|should)\b)",
+    re.IGNORECASE,
+)
+_RECEIPT_ACTION = re.compile(
+    r"\b(?:must(?!\s+not)|requires?|required|comes?\s+before|finalize|create|"
+    r"mandatory|needed|needs?|necessary|obligatory|compulsory|essential|"
+    r"run|emit|generate|refresh|restore|reattest|"
+    r"commit(?=\s+(?:the|a|an|v2|preship|review|it|them|those)\b))\b",
+    re.IGNORECASE,
+)
+_RECEIPT_PRONOUN_REFERENCE = re.compile(
+    r"\b(?:finalize|create|run|emit|generate|refresh|restore|reattest|commit)\s+(?:it|them|those)\b|"
+    r"\b(?:it|they)\s+(?:is|are|must|should|needs?)\b",
+    re.IGNORECASE,
+)
+_HISTORICAL_REQUIREMENT = re.compile(
+    r"^(?:The\s+)?(?:old|former|previous)\s+(?:release|policy|process)\s+(?:required|used to)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -159,7 +192,10 @@ class ProseUnit:
 
 
 def _read(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8")
+    if "\0" in text:
+        raise UnicodeError("unexpected NUL in documentation")
+    return text
 
 
 def _blocks(text: str) -> list[Block]:
@@ -425,6 +461,102 @@ def options_json_durability_issues(path: Path, text: str) -> list[Issue]:
     return issues
 
 
+def retired_review_receipt_issues(path: Path, text: str) -> list[Issue]:
+    """Keep maintained cut instructions consistent with retired admission."""
+    issues: list[Issue] = []
+    for unit in markdown_prose_units(text):
+        for _, clause in _clauses(unit.text):
+            plain = re.sub(r"[*`]", "", clause).strip(" -#>")
+            if not _REVIEW_RECEIPT.search(plain):
+                continue
+            historical = _HISTORICAL_REQUIREMENT.match(plain)
+            if historical:
+                transition = re.search(r",\s*(?:and|so|then)\s+", plain[historical.end() :], re.IGNORECASE)
+                if not transition:
+                    continue
+                plain = plain[historical.end() + transition.end() :]
+                if not _REVIEW_RECEIPT.search(plain) and not _RECEIPT_PRONOUN_REFERENCE.search(plain):
+                    continue
+            # Normalize receipt prohibitions locally; live-recovery negation
+            # keeps its own, deliberately narrower command-safety grammar.
+            plain = re.sub(r"\b(is|are|was|were|must|should|do)n['’]t\b", r"\1 not", plain, flags=re.IGNORECASE)
+            plain = re.sub(r"\b(must|should)\s+no\s+longer\b", r"\1 not", plain, flags=re.IGNORECASE)
+            actions = []
+            for action in _RECEIPT_ACTION.finditer(plain):
+                action_word = action.group().lower()
+                if action_word in {
+                    "required",
+                    "mandatory",
+                    "needed",
+                    "need",
+                    "needs",
+                    "necessary",
+                    "obligatory",
+                    "compulsory",
+                    "essential",
+                } and (
+                    re.search(
+                        r"\b(?:(?:not|no longer)(?:\s+be)?|was|were|had been)\s+$",
+                        plain[: action.start()],
+                        re.IGNORECASE,
+                    )
+                    or re.match(r"No\b", plain, re.IGNORECASE)
+                ):
+                    continue
+                actions.append(action.start())
+            # A new coordinated obligation has its own negation scope. Keep
+            # nested warnings such as "or claim they are required" together.
+            starts = [0, *(match.end() for match in _RECEIPT_CLAUSE_BOUNDARY.finditer(plain))]
+            if any(
+                _uncovered_positions(plain[start:], [position - start for position in actions if position >= start])
+                for start in starts
+            ):
+                issues.append(Issue(path, unit.line, "retired review-receipt requirement", ""))
+                break
+    # A fenced executable instruction must not bypass the prose check. Historical
+    # appendices are outside this maintained-guide scope; standalone readers stay valid.
+    for line_number, line in enumerate(text.splitlines(), 1):
+        if _is_emit_command(line):
+            issues.append(Issue(path, line_number, "retired review-receipt requirement", ""))
+    return issues
+
+
+def _is_emit_command(line: str) -> bool:
+    """Return whether one shell command directly invokes the retired generator."""
+    command = line.strip()
+    if command.startswith("$"):
+        command = command[1:].lstrip()
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return False
+    if not tokens:
+        return False
+
+    def is_script(token: str) -> bool:
+        return token.removeprefix("./") == "scripts/emit-review-evidence.sh"
+
+    if is_script(tokens[0]):
+        return True
+
+    index = 0
+    if Path(tokens[index]).name == "env":
+        index += 1
+        while index < len(tokens) and (tokens[index].startswith("-") or "=" in tokens[index]):
+            index += 1
+    if index >= len(tokens) or Path(tokens[index]).name not in {"bash", "sh"}:
+        return False
+    return any(is_script(token) for token in tokens[index + 1 :])
+
+
+def public_example_identity_issues(path: Path, text: str) -> list[Issue]:
+    """Public examples share the tracked-tree policy, including code fences."""
+    return [
+        Issue(path, line, "non-synthetic household identifier", "use an example_ object ID")
+        for line, _ in sorted(entity_violations(path.as_posix(), text))
+    ]
+
+
 def _find_closing(text: str, start: int, opener: str, closer: str) -> int | None:
     depth = 1
     cursor = start + 1
@@ -630,11 +762,147 @@ def relative_link_issues(path: Path, text: str) -> list[Issue]:
     return issues
 
 
+_LISTING_SCHEMES = frozenset({"http", "https", "mailto"})
+_HTML_TARGET_RE = re.compile(
+    r"""\b(?:href|src|srcset|poster|data)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""",
+    re.IGNORECASE,
+)
+
+
+def _listing_target_ok(target: str) -> bool:
+    """Only a fully qualified URL resolves inside the Home Assistant frontend.
+
+    A bare ``#fragment`` needs no base. Everything else, including a
+    site-absolute ``/docs/x.png`` (which Home Assistant would serve from its own
+    host), a protocol-relative ``//host/x`` and a host-less ``http:x``, is
+    reported.
+    """
+    if not target or target.startswith("#"):
+        return True
+    parsed = urlsplit(target)
+    if parsed.scheme == "mailto":
+        return True
+    return parsed.scheme in _LISTING_SCHEMES and bool(parsed.netloc)
+
+
+def _listing_paragraphs(text: str) -> list[tuple[int, str]]:
+    """Join each paragraph outside a code fence into one line.
+
+    The Markdown scanners in this module work line by line, so a link whose
+    text wraps onto the next line, or a reference definition whose destination
+    sits on the line after the label, is invisible to them. A store listing is
+    short prose where wrapping is routine, so the listing rule reads it one
+    paragraph at a time instead. Each entry is ``(first line number, text)``.
+    """
+    paragraphs: list[tuple[int, str]] = []
+    current: list[str] = []
+    current_start = 0
+    in_fence = False
+    fence_marker = ""
+    fence_length = 0
+
+    def flush() -> None:
+        if current:
+            paragraphs.append((current_start, " ".join(part.strip() for part in current)))
+            current.clear()
+
+    lines = text.splitlines()
+    index = 0
+    while index < len(lines):
+        line_number = index + 1
+        line = lines[index]
+        index += 1
+        stripped = line.lstrip()
+        fence = re.match(r"(`{3,}|~{3,})", stripped)
+        if fence:
+            marker = fence.group(1)[0]
+            length = len(fence.group(1))
+            if not in_fence:
+                flush()
+                in_fence = True
+                fence_marker = marker
+                fence_length = length
+            elif marker == fence_marker and length >= fence_length:
+                in_fence = False
+            continue
+        if in_fence:
+            continue
+        if not stripped:
+            flush()
+            continue
+        definition = _REFERENCE_DEFINITION.match(line)
+        if definition:
+            # A reference definition is a line-anchored construct, so each one
+            # is its own paragraph; only an empty destination pulls in the next
+            # line, which CommonMark allows.
+            flush()
+            if not definition.group(2).strip() and index < len(lines) and lines[index].strip():
+                paragraphs.append((line_number, f"{line.strip()} {lines[index].strip()}"))
+                index += 1
+            else:
+                paragraphs.append((line_number, line))
+            continue
+        if not current:
+            current_start = line_number
+        current.append(line)
+    flush()
+    return paragraphs
+
+
+_CODE_SPAN_RE = re.compile(r"`+[^`]*`+")
+
+
+def _listing_targets(paragraph: str) -> list[str]:
+    targets: list[str] = []
+    # `[x](../y)` or `data = 5` inside a code span is prose about markup, not markup.
+    prose = _CODE_SPAN_RE.sub(" ", paragraph)
+    links, _ = markdown_links(prose)
+    targets.extend(link.target for link in links)
+    for match in _HTML_TARGET_RE.finditer(prose):
+        value = next(group for group in match.groups() if group is not None)
+        # srcset lists "url descriptor, url descriptor"; every URL counts.
+        for candidate in value.split(","):
+            first = candidate.strip().split()
+            if first:
+                targets.append(first[0])
+    return targets
+
+
+def listing_link_issues(path: Path, text: str) -> list[Issue]:
+    """Flag links and images in an app's store listing that are not full URLs.
+
+    Supervisor renders the per-app README inside the Home Assistant frontend,
+    which has no repo-relative base, so ``../../docs/x.md`` resolves to nothing
+    and an image silently shows as broken. Only absolute URLs survive the trip.
+    Raw HTML ``href``/``src``-style attributes are held to the same rule,
+    because the frontend keeps ``<img>`` tags. Paragraphs are joined first so a
+    wrapped link cannot hide from the check.
+    """
+    issues: list[Issue] = []
+    for line_number, paragraph in _listing_paragraphs(text):
+        for raw_target in _listing_targets(paragraph):
+            target = html.unescape(raw_target.strip())
+            if _listing_target_ok(target):
+                continue
+            issues.append(
+                Issue(
+                    path,
+                    line_number,
+                    "relative link in a store listing",
+                    f"Home Assistant cannot resolve this, use an absolute URL: {target}",
+                )
+            )
+    return issues
+
+
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--copy", nargs="*", default=[], metavar="FILE")
     parser.add_argument("--links", nargs="*", default=[], metavar="FILE")
     parser.add_argument("--persistence", nargs="*", default=[], metavar="FILE")
+    parser.add_argument("--listing", nargs="*", default=[], metavar="FILE")
+    parser.add_argument("--release-policy", nargs="*", default=[], metavar="FILE")
+    parser.add_argument("--public-examples", nargs="*", default=[], metavar="FILE")
     return parser.parse_args()
 
 
@@ -643,7 +911,9 @@ def main() -> int:
     issues: list[Issue] = []
     cache: dict[Path, str] = {}
 
-    for raw_path in dict.fromkeys([*args.copy, *args.links, *args.persistence]):
+    for raw_path in dict.fromkeys(
+        [*args.copy, *args.links, *args.persistence, *args.listing, *args.release_policy, *args.public_examples]
+    ):
         path = Path(raw_path)
         try:
             cache[path] = _read(path)
@@ -662,6 +932,18 @@ def main() -> int:
         path = Path(raw_path)
         if path in cache:
             issues.extend(options_json_durability_issues(path, cache[path]))
+    for raw_path in args.listing:
+        path = Path(raw_path)
+        if path in cache:
+            issues.extend(listing_link_issues(path, cache[path]))
+    for raw_path in args.release_policy:
+        path = Path(raw_path)
+        if path in cache:
+            issues.extend(retired_review_receipt_issues(path, cache[path]))
+    for raw_path in args.public_examples:
+        path = Path(raw_path)
+        if path in cache:
+            issues.extend(public_example_identity_issues(path, cache[path]))
 
     for issue in issues:
         print(issue.render())

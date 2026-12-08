@@ -28,7 +28,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: florianhorner/gh-workflows/.github/workflows/body-lint.yml@fde64f42deb15511c2c71cb9798c2d6685379e38 # v1.5
+    uses: florianhorner/gh-workflows/.github/workflows/body-lint.yml@7c68e86d77320c058fbd3bbcee8ad119daad73d1 # main after v1.5: ignores the cloud-session footer (gh-workflows#18)
     with:
       target: pr-body
       extra_patterns: scripts/lint-patterns.sh

@@ -7,6 +7,7 @@ import contextlib
 import copy
 import datetime
 import logging
+import math
 import os
 import random
 import re
@@ -25,7 +26,11 @@ import httpx
 import mammamiradio.hosts.scriptwriter as _sw
 from mammamiradio.audio.audio_quality import AudioQualityError, AudioToolError, validate_segment_audio
 from mammamiradio.audio.imaging import ImagingLibrary, reserve_unique_recipe_foreground_sources
-from mammamiradio.audio.norm_cache import is_listener_reserved_cache_file, select_norm_cache_rescue
+from mammamiradio.audio.norm_cache import (
+    is_listener_reserved_cache_file,
+    norm_cache_origin_is_eligible,
+    select_norm_cache_rescue,
+)
 from mammamiradio.audio.normalizer import (
     apply_broadcast_chain,
     broadcast_chain_version,
@@ -35,6 +40,7 @@ from mammamiradio.audio.normalizer import (
     generate_station_id_bed,  # noqa: F401  test seam — station-id tests patch this name
     generate_tone,  # noqa: F401  test seam — recovery tests patch this name
     humanize_norm_filename,
+    load_track_cache_source,
     load_track_metadata,
     mix_oneshot_sfx,
     mix_quiet_bleed,
@@ -85,6 +91,7 @@ from mammamiradio.core.song_identity import normalize_song_identity_key, song_id
 from mammamiradio.core.spoken_assets import (
     PACKAGED_BANTER_PREDECESSOR_STARTER_ID_KEY,
     SpokenAssetEntry,
+    approved_spoken_asset_entry,
     declared_spoken_asset_entries,
     is_approved_packaged_audio_asset,
     is_approved_spoken_asset,
@@ -101,8 +108,6 @@ from mammamiradio.home.entity_policy import (
     muted_entity_ids,
 )
 from mammamiradio.home.ha_context import (
-    ENTITY_LABELS,
-    GOLD_ENTITIES,
     HomeContext,
     _fetch_home_context_outcome,
     _HomeContextFetchOutcome,
@@ -115,6 +120,7 @@ from mammamiradio.home.ha_context import (
     home_context_invalidation_generation,
     push_state_to_ha,
     revalidate_home_context_outcome_mutes,
+    run_ha_publish_heartbeat,
 )
 from mammamiradio.home.ha_enrichment import HomeEvent
 from mammamiradio.home.radio_events import RadioEventMatch, commit_radio_event_directive
@@ -132,6 +138,8 @@ from mammamiradio.hosts.ad_creative import (
 from mammamiradio.hosts.context_cues import generate_impossible_line
 from mammamiradio.hosts.station_name_guard import strip_foreign_station_name
 from mammamiradio.playlist.downloader import (
+    VALIDATION_PROBE_START_FAILURE_PREFIX,
+    VALIDATION_PROBE_TIMEOUT_REASON,
     accept_recovered_download,
     download_track,
     evict_cache_lru,
@@ -142,7 +150,11 @@ from mammamiradio.playlist.downloader import (
     validate_download,
 )
 from mammamiradio.playlist.jamendo_transient import JamendoStreamProvider
-from mammamiradio.playlist.music_admission import classify_youtube_candidate, is_youtube_music_candidate
+from mammamiradio.playlist.music_admission import (
+    build_music_admission_envelope,
+    classify_youtube_candidate,
+    is_youtube_music_candidate,
+)
 from mammamiradio.playlist.playlist import fetch_chart_refresh, filter_blocklisted, normalized_track_key
 from mammamiradio.playlist.track_rationale import classify_track_crate, generate_track_rationale
 from mammamiradio.restart_handoff import RestartHandoffCandidate, try_write_restart_handoff_spool
@@ -156,7 +168,9 @@ from mammamiradio.scheduling.handoff import (
     reconcile_handoff_queue_items,
 )
 from mammamiradio.scheduling.queue_mutations import (
+    discard_continuity_slot,
     drop_matching_segments,
+    park_continuity_slot,
     settle_listener_request_queue_dependencies,
 )
 from mammamiradio.scheduling.scheduler import buffered_audio_seconds, next_segment_type
@@ -268,9 +282,8 @@ def _reset_due_counters_after_tts_failure(state: StationState, seg_type: Segment
     on the very next cycle would create a tight failure loop.
     """
 
-    if seg_type == SegmentType.AD:
-        state.songs_since_ad = 0
-    elif seg_type == SegmentType.NEWS_FLASH:
+    # Ads retain their owed break; the producer defers retries until music.
+    if seg_type == SegmentType.NEWS_FLASH:
         state.songs_since_news = 0
         state.songs_since_banter = 0
     elif seg_type == SegmentType.BANTER:
@@ -348,6 +361,16 @@ def _select_safe_ad_spot(
 # fixtures.  The producer's live path uses _fetch_home_context_outcome above.
 _LEGACY_FETCH_HOME_CONTEXT = fetch_home_context
 _REAL_ASYNCIO_SLEEP = asyncio.sleep
+
+
+class _UnverifiedMusicCacheError(AudioToolError):
+    """Keep an unverified derivative out of this attempt's recovery audio."""
+
+    def __init__(self, path: Path, reason: str) -> None:
+        super().__init__(reason)
+        self.path = path
+
+
 CHAOS_AUDIO_FAILURE_BACKOFF_SECONDS = 0.5
 CHAOS_AUDIO_FAILURE_LIMIT = 5
 
@@ -616,6 +639,12 @@ class RenderedMusicTrack:
     path: Path
     cache_path: Path
     cache_hit: bool
+
+
+class PreparedStarterRunway(NamedTuple):
+    segment: Segment
+    track: Track
+    rendered: RenderedMusicTrack
 
 
 def _is_session_rejected_without_concrete_source(track: Track, config: StationConfig) -> bool:
@@ -1023,6 +1052,7 @@ async def _render_music_track(
     playlist: list[Track] | None = None,
     timing_state: StationState | None = None,
     source_readiness: SourceReadinessEvidence | None = None,
+    _reuse_normalized: bool = True,
 ) -> RenderedMusicTrack | None:
     """Download, validate, normalize, and cache one music track."""
     if track.source == "starter":
@@ -1046,62 +1076,104 @@ async def _render_music_track(
     readiness = source_readiness
     if readiness is None and timing_state is not None:
         readiness = timing_state.source_readiness
-    try:
-        audio_path = await download_track(track, config.cache_dir, music_dir=config.music_dir, background=background)
-    except Exception:
-        if readiness is not None:
-            readiness.mark_failure(track.source, "A source candidate could not be prepared")
-        raise
+    # Only tracks yt-dlp may fetch are judged against the station's music
+    # window; local and demo renders skip the whole-rotation pass.
+    youtube_candidate = is_youtube_music_candidate(track)
+    envelope_playlist: list[Track] = []
+    longform_threshold_sec: float | None = None
+    if youtube_candidate:
+        track_key = track.cache_key
+        envelope_playlist = [candidate for candidate in playlist or () if candidate.cache_key != track_key]
+        longform_threshold_sec = build_music_admission_envelope(envelope_playlist, config.pacing).longform_threshold_sec
     loop = asyncio.get_running_loop()
-    validate_fn = partial(validate_download, audio_path, background=background)
-    ok, reason = await loop.run_in_executor(None, validate_fn)
-    if not ok:
-        reject_cached_download(config.cache_dir, track.cache_key, reason)
-        if readiness is not None:
-            readiness.mark_failure(track.source, "A source candidate could not be prepared")
-        logger.warning("Skipping %s track due to invalid download (%s): %s", context, track.display, reason)
-        return None
+    norm_cached = _normalized_cache_path(track, config)
+    cached_audio = False
+    # Originals are evicted before processed audio. A finished, source-admitted
+    # copy must not depend on downloading its original again. Unknown/retired
+    # origins and session-rejected media still require ordinary source admission.
+    allow_external = external_media_enabled(config.allow_ytdlp)
+    if (
+        _reuse_normalized
+        and norm_cached.is_file()
+        and not is_rejected_cache_key(track.cache_key)
+        and load_track_cache_source(norm_cached) == track.source
+        and norm_cache_origin_is_eligible(norm_cached, allow_external_media=allow_external)
+        and (not youtube_candidate or allow_external)
+    ):
+        validate_fn = partial(validate_download, norm_cached, background=background, min_size_bytes=1)
+        cached_audio, reason = await loop.run_in_executor(None, validate_fn)
+        if not cached_audio:
+            if reason == VALIDATION_PROBE_TIMEOUT_REASON or reason.startswith(VALIDATION_PROBE_START_FAILURE_PREFIX):
+                # A missing or busy probe cannot establish corruption. Refuse
+                # admission while retaining prepared bytes for a later retry.
+                raise _UnverifiedMusicCacheError(norm_cached, reason)
+            # A damaged derivative can be rebuilt from a good original. Do not
+            # denylist the whole recording before that source gets its chance.
+            logger.warning("Removing invalid normalized cache (%s): %s", reason, norm_cached.name)
+            norm_cached.unlink(missing_ok=True)
 
-    try:
-        should_probe_actual = audio_path.exists()
-    except OSError:
-        should_probe_actual = False
-    actual_duration_ms: int | None = None
-    if should_probe_actual and is_youtube_music_candidate(track):
-        actual_duration_sec = await loop.run_in_executor(None, _probe_segment_duration, audio_path)
-        if actual_duration_sec > 0:
-            actual_duration_ms = round(actual_duration_sec * 1000)
-        envelope_playlist = (
-            [candidate for candidate in playlist if candidate.cache_key != track.cache_key]
-            if playlist is not None
-            else []
-        )
-        verdict = classify_youtube_candidate(
-            track,
-            envelope_playlist,
-            config.pacing,
-            actual_duration_sec=actual_duration_sec if actual_duration_sec > 0 else None,
-        )
-        if not verdict.accepted:
-            reject_cached_download(config.cache_dir, track.cache_key, verdict.reason)
-            if readiness is not None:
-                readiness.mark_failure(track.source, "A source candidate did not pass audio checks")
-            logger.warning(
-                "Skipping %s track held out of rotation (%s): %s",
-                context,
-                verdict.reason,
-                track.display,
+    with _timed_render_stage(timing_state if not _reuse_normalized else None, "source"):
+        if cached_audio:
+            audio_path = norm_cached
+        else:
+            try:
+                audio_path = await download_track(
+                    track,
+                    config.cache_dir,
+                    music_dir=config.music_dir,
+                    background=background,
+                    longform_threshold_sec=longform_threshold_sec,
+                )
+            except Exception:
+                if readiness is not None:
+                    readiness.mark_failure(track.source, "A source candidate could not be prepared")
+                raise
+            validate_fn = partial(validate_download, audio_path, background=background)
+            ok, reason = await loop.run_in_executor(None, validate_fn)
+            if not ok:
+                reject_cached_download(config.cache_dir, track.cache_key, reason)
+                if readiness is not None:
+                    readiness.mark_failure(track.source, "A source candidate could not be prepared")
+                logger.warning("Skipping %s track due to invalid download (%s): %s", context, track.display, reason)
+                return None
+
+        try:
+            should_probe_actual = audio_path.exists()
+        except OSError:
+            should_probe_actual = False
+        actual_duration_ms: int | None = None
+        if should_probe_actual and youtube_candidate:
+            actual_duration_sec = await loop.run_in_executor(None, _probe_segment_duration, audio_path)
+            if actual_duration_sec > 0:
+                actual_duration_ms = round(actual_duration_sec * 1000)
+            # Enrichment can change the rotation while the download is in flight.
+            envelope_playlist = [candidate for candidate in playlist or () if candidate.cache_key != track_key]
+            verdict = classify_youtube_candidate(
+                track,
+                envelope_playlist,
+                config.pacing,
+                actual_duration_sec=actual_duration_sec if actual_duration_sec > 0 else None,
             )
-            return None
-        if actual_duration_ms is not None:
-            track.duration_ms = actual_duration_ms
+            if not verdict.accepted:
+                reject_cached_download(config.cache_dir, track.cache_key, verdict.reason)
+                if readiness is not None:
+                    readiness.mark_failure(track.source, "A source candidate did not pass audio checks")
+                logger.warning(
+                    "Skipping %s track held out of rotation (%s): %s",
+                    context,
+                    verdict.reason,
+                    track.display,
+                )
+                return None
+            if actual_duration_ms is not None:
+                track.duration_ms = actual_duration_ms
 
-    # A concrete local/cache fallback is allowed through the selection gate
-    # while still session-denied, then clears that denial only after the full
-    # source admission above succeeds. This avoids retry loops yet lets a newly
-    # synced recovery file heal a transient source failure without a restart.
-    if is_rejected_cache_key(track.cache_key):
-        accept_recovered_download(config.cache_dir, track.cache_key)
+        # A concrete local/cache fallback is allowed through the selection gate
+        # while still session-denied, then clears that denial only after the full
+        # source admission above succeeds. This avoids retry loops yet lets a newly
+        # synced recovery file heal a transient source failure without a restart.
+        if is_rejected_cache_key(track.cache_key):
+            accept_recovered_download(config.cache_dir, track.cache_key)
 
     # The producer's existing ``finding`` phase owns source/download timing.
     # Close it before normalization so a slow Pi encode cannot be misreported as
@@ -1110,8 +1182,7 @@ async def _render_music_track(
         timing_state.end_gen(ok=True)
 
     with _timed_render_stage(timing_state, "normalize"):
-        norm_cached = _normalized_cache_path(track, config)
-        if norm_cached.exists():
+        if cached_audio and norm_cached.exists():
             logger.debug("Normalization cache hit%s: %s", f" ({context})" if context else "", norm_cached.name)
             # A cache hit skips normalize() + its reconcile pass, so a file produced
             # before reconciliation existed would air at its old level. Reconcile it on
@@ -1130,46 +1201,66 @@ async def _render_music_track(
                     source_kind=track.source,
                 ),
             )
-            return RenderedMusicTrack(track=track, path=norm_cached, cache_path=norm_cached, cache_hit=True)
+            if norm_cached.is_file():
+                return RenderedMusicTrack(track=track, path=norm_cached, cache_path=norm_cached, cache_hit=True)
 
-        norm_path = config.tmp_dir / f"{temp_prefix}_{uuid4().hex[:8]}.mp3"
-        _norm_fn = partial(
-            normalize,
-            audio_path,
-            norm_path,
-            config,
-            loudnorm=True,
-            music_eq=True,
-            background=background,
-        )
-        await loop.run_in_executor(None, _norm_fn)
-        try:
-            await loop.run_in_executor(None, shutil.copy2, str(norm_path), str(norm_cached))
-        except OSError as exc:
-            logger.warning(
-                "Normalization cache write failed%s %s -> %s: %s",
-                f" ({context})" if context else "",
+        if not cached_audio:
+            # Source admission succeeded; the old derivative must not survive an encode failure.
+            norm_cached.unlink(missing_ok=True)
+            norm_path = config.tmp_dir / f"{temp_prefix}_{uuid4().hex[:8]}.mp3"
+            _norm_fn = partial(
+                normalize,
+                audio_path,
                 norm_path,
-                norm_cached,
-                exc,
+                config,
+                loudnorm=True,
+                music_eq=True,
+                background=background,
             )
-            # copy2 can leave a partial norm_cached behind. Remove it on every
-            # failure so a corrupt file can never be selected for recovery or
-            # continuity playback, not only on the cache-required path.
-            with contextlib.suppress(OSError):
-                norm_cached.unlink(missing_ok=True)
-            if cache_write_required:
-                norm_path.unlink(missing_ok=True)
-                raise
-        else:
-            save_track_metadata(
-                norm_cached,
-                track.title,
-                track.artist,
-                duration_ms=track.duration_ms,
-                source_kind=track.source,
-            )
-        return RenderedMusicTrack(track=track, path=norm_path, cache_path=norm_cached, cache_hit=False)
+            await loop.run_in_executor(None, _norm_fn)
+            try:
+                await loop.run_in_executor(None, shutil.copy2, str(norm_path), str(norm_cached))
+            except OSError as exc:
+                logger.warning(
+                    "Normalization cache write failed%s %s -> %s: %s",
+                    f" ({context})" if context else "",
+                    norm_path,
+                    norm_cached,
+                    exc,
+                )
+                # copy2 can leave a partial norm_cached behind. Remove it on every
+                # failure so a corrupt file can never be selected for recovery or
+                # continuity playback, not only on the cache-required path.
+                with contextlib.suppress(OSError):
+                    norm_cached.unlink(missing_ok=True)
+                if cache_write_required:
+                    norm_path.unlink(missing_ok=True)
+                    raise
+            else:
+                save_track_metadata(
+                    norm_cached,
+                    track.title,
+                    track.artist,
+                    duration_ms=track.duration_ms,
+                    source_kind=track.source,
+                )
+            return RenderedMusicTrack(track=track, path=norm_path, cache_path=norm_cached, cache_hit=False)
+
+    # Eviction can race either validation or reconciliation. Retry the
+    # original once, with this shortcut disabled, rather than normalize
+    # the vanished derivative or loop on another cache arrival.
+    return await _render_music_track(
+        track,
+        config,
+        temp_prefix=temp_prefix,
+        context=context,
+        cache_write_required=cache_write_required,
+        background=background,
+        playlist=playlist,
+        timing_state=timing_state,
+        source_readiness=readiness,
+        _reuse_normalized=False,
+    )
 
 
 _RECOVERY_CLIP_SUBDIRS = ("recovery",)
@@ -1195,8 +1286,7 @@ async def _recover_local_rotation(state: StationState, config: StationConfig) ->
         # Directory scan runs off the event loop: an empty crate condition can
         # persist for as long as the operator has no music, and this check
         # re-runs on every generation cycle until it does — a blocking scan
-        # here would stall concurrent playback/stream coroutines exactly like
-        # the pacer-reset bug this same diff fixes.
+        # here would stall concurrent playback/stream coroutines.
         tracks = await asyncio.to_thread(load_operator_local_tracks, config, blocklist=state.blocklist)
     except OSError:
         logger.warning("Could not recover local music from %s", music_dir, exc_info=True)
@@ -1244,6 +1334,7 @@ async def _queue_continuity_bridge(
     canned_metadata: dict | None = None,
     music_runway: bool = False,
     starter_catalog_runway: bool = False,
+    recovery_needed: Callable[[Segment | None], bool] | None = None,
 ) -> bool:
     """Queue the best available producer-side continuity bridge.
 
@@ -1251,7 +1342,8 @@ async def _queue_continuity_bridge(
     song instead of a canned line in a voice that belongs to neither host) and
     the faster one: the norm-cache payload derives its duration from the sidecar,
     while the packaged clip pays an ffprobe in a worker thread before it can be
-    queued. The clip stays as the rung below, for a cold cache.
+    queued. When ``starter_catalog_runway`` is set, a verified starter song sits
+    between a cold cache and that clip so a fresh install resumes into music.
     """
     # Re-armed before each rung rather than captured once for the whole ladder.
     # A rung that awaits (the packaged clip pays an ffprobe) must still be
@@ -1260,12 +1352,23 @@ async def _queue_continuity_bridge(
     # action mid-bridge rejected every remaining rung down to the emergency
     # tone, disarming the whole dead-air ladder in one go.
     bridge_continuity_epoch = state.continuity_epoch
+    admitting: Segment | None = None
+
+    async def _admit(segment: Segment, **kwargs: Any) -> bool:
+        nonlocal admitting
+        admitting = segment
+        try:
+            return await queue_segment(segment, **kwargs)
+        finally:
+            admitting = None
 
     def _arm_bridge_rung() -> None:
         nonlocal bridge_continuity_epoch
         bridge_continuity_epoch = state.continuity_epoch
 
     def _bridge_stale_reason() -> str | None:
+        if recovery_needed is not None and not recovery_needed(admitting):
+            return GenerationWasteReason.STALE_CONTINUITY
         if state.continuity_epoch == bridge_continuity_epoch:
             return None
         logger.warning(
@@ -1281,9 +1384,11 @@ async def _queue_continuity_bridge(
         )
         return GenerationWasteReason.STALE_CONTINUITY
 
+    if recovery_needed is not None and not recovery_needed(admitting):
+        return False
     _arm_bridge_rung()
     if music_runway and await _queue_norm_cache_bridge_segment(
-        queue_segment,
+        _admit,
         state,
         config,
         bridge_type=bridge_type,
@@ -1291,16 +1396,18 @@ async def _queue_continuity_bridge(
         # Strict: the packaged clip and the emergency tone sit below this call,
         # so re-airing the song currently on air is never the best option here.
         # Without this a one-song warm cache queued that song back-to-back with
-        # nothing in between — a worse repeat than the one this fix exists for.
+        # nothing in between — a worse repeat than the one this rescue avoids.
         allow_recent_repeat=False,
         stale_check=_bridge_stale_reason,
     ):
         _record_bridge_fire(state, bridge_type, "norm_cache")
         return True
 
+    if recovery_needed is not None and not recovery_needed(admitting):
+        return False
     _arm_bridge_rung()
     if starter_catalog_runway and await _queue_starter_catalog_bridge_segment(
-        queue_segment,
+        _admit,
         state,
         config,
         bridge_type=bridge_type,
@@ -1310,6 +1417,8 @@ async def _queue_continuity_bridge(
         _record_bridge_fire(state, bridge_type, "starter_catalog")
         return True
 
+    if recovery_needed is not None and not recovery_needed(admitting):
+        return False
     fallback = _pick_recovery_clip(state)
     if fallback:
         _arm_bridge_rung()
@@ -1328,7 +1437,7 @@ async def _queue_continuity_bridge(
             protected_keys = {"type", "canned", bridge_flag, "rescue", "title", "duration_ms", "clip_audio_class"}
             metadata.update({key: value for key, value in canned_metadata.items() if key not in protected_keys})
         logger.warning("%s bridge: inserting packaged recovery clip", bridge_type.capitalize())
-        ok = await queue_segment(
+        ok = await _admit(
             Segment(
                 type=SegmentType.BANTER,
                 path=fallback,
@@ -1363,9 +1472,11 @@ async def _queue_continuity_bridge(
     # listener heard recently genuinely beats it. Every real caller passes
     # music_runway=True, so gating this rung on `not music_runway` made it dead
     # code and dropped a warm-cache station straight to the tone.
+    if recovery_needed is not None and not recovery_needed(admitting):
+        return False
     _arm_bridge_rung()
     ok = await _queue_norm_cache_bridge_segment(
-        queue_segment,
+        _admit,
         state,
         config,
         bridge_type=bridge_type,
@@ -1377,6 +1488,8 @@ async def _queue_continuity_bridge(
         _record_bridge_fire(state, bridge_type, "norm_cache")
         return ok
 
+    if recovery_needed is not None and not recovery_needed(admitting):
+        return False
     tone_path = _DEMO_ASSETS_DIR / "recovery" / "emergency_tone.mp3"
     if not is_approved_packaged_audio_asset(tone_path, assets_root=_DEMO_ASSETS_DIR):
         logger.error("%s bridge: packaged emergency tone is missing or unapproved", bridge_type.capitalize())
@@ -1388,7 +1501,7 @@ async def _queue_continuity_bridge(
     # Last rung. The tone is the floor between the listener and dead air, so it
     # is armed against the current timeline no matter what happened above it.
     _arm_bridge_rung()
-    ok = await queue_segment(
+    ok = await _admit(
         Segment(
             type=SegmentType.MUSIC,
             path=tone_path,
@@ -1454,80 +1567,53 @@ async def _queue_norm_cache_bridge_segment(
     )
 
 
-async def _queue_starter_catalog_bridge_segment(
-    queue_segment: Callable[..., Awaitable[bool]],
+def _starter_catalog_track_still_eligible(
     state: StationState,
-    config: StationConfig,
+    track: Track,
     *,
-    bridge_type: str,
-    bridge_flag: str,
-    stale_check: Callable[[], bool | str | None] | None = None,
+    captured_source_revision: int,
 ) -> bool:
-    """Queue one verified starter song when a drain cannot see cache music."""
+    """Return whether a prepared starter candidate may still be admitted.
+
+    Selection happens before verification. Verification awaits, so a ban,
+    dedication, source switch, or cycle reservation can land under it. Resume
+    and idle bridges must not air that stale choice.
+    """
     source = state.playlist_source
-    if source is None or source.kind != "starter" or not state.playlist or state.listener_request_handoff is not None:
+    if source is None or source.kind != "starter" or track.source != "starter" or not state.playlist:
         return False
+    if state.listener_request_handoff is not None:
+        return False
+    if captured_source_revision != state.source_revision:
+        return False
+    track_key = track.normalized_key
+    if not any(candidate is track or candidate.normalized_key == track_key for candidate in state.playlist):
+        return False
+    if song_identity_key_is_blocklisted(normalized_track_key(track), state.blocklist):
+        return False
+    if state.listener_track_reservations().reserves_track(track):
+        return False
+    state._sync_starter_cycle()
+    return track.cache_key in state.starter_cycle_remaining and track.cache_key not in state.starter_cycle_reserved
 
-    captured_playlist_revision = state.playlist_revision
-    captured_source_revision = state.source_revision
-    source_readiness = state.source_readiness
-    # Recovery must not consume an operator/listener pin merely by asking the
-    # canonical selector for an automatic starter candidate. This call has no
-    # await, so temporarily hiding and restoring the pin is atomic to the event
-    # loop and preserves both the value and its ownership revision.
-    held_pin = state.pinned_track
-    held_pin_revision = state.pinned_track_revision
-    try:
-        # The drain guard excludes listener handoffs before entering this helper,
-        # which is the only selector branch that mutates the supplied queue. The
-        # remaining acceptance rules live in StationState and its reservation
-        # ledger, so a private empty queue is enough to reuse the canonical
-        # selector without widening every continuity-bridge call signature.
-        # Restrict this rung to starter media even when the
-        # global weighted selector would prefer the operator's local base.
-        if held_pin is not None:
-            state.pinned_track = None
-        try:
-            track = _select_accepted_music_track(state, config, asyncio.Queue(), restrict_to_source="starter")
-        finally:
-            if held_pin is not None:
-                state.pinned_track = held_pin
-                state.pinned_track_revision = held_pin_revision
-    except StarterCycleReservationPendingError:
-        logger.info("%s bridge: starter cycle is waiting for queued reservations", bridge_type.capitalize())
-        return False
-    except RuntimeError:
-        logger.info("%s bridge: no starter-catalog track is currently eligible", bridge_type.capitalize())
-        return False
-    if track is None or track.source != "starter":
-        return False
 
-    try:
-        rendered = await _render_music_track(
-            track,
-            config,
-            temp_prefix="starter_bridge",
-            context=f"{bridge_type} bridge",
-            playlist=state.playlist,
-            source_readiness=source_readiness,
-        )
-    except Exception:
-        source_readiness.mark_failure(track.source, "A starter track could not be verified for recovery")
-        logger.warning(
-            "%s bridge: starter-catalog verification failed for %s",
-            bridge_type.capitalize(),
-            track.display,
-            exc_info=True,
-        )
-        return False
-    if rendered is None:
-        source_readiness.mark_failure(track.source, "A starter track could not be prepared for recovery")
-        return False
-
+def _starter_catalog_runway_segment(state: StationState, rendered: RenderedMusicTrack) -> Segment:
+    """Build the listener-facing starter runway without admitting it."""
+    track = rendered.track
+    source = state.playlist_source
     playlist_index = next((index for index, candidate in enumerate(state.playlist) if candidate is track), -1)
+    if playlist_index < 0:
+        # Eligibility accepts the same recording by normalized key, because a
+        # crate refresh can replace the Track object under the verify await.
+        # Resolve the index the same way so the admin can still locate the row.
+        track_key = track.normalized_key
+        playlist_index = next(
+            (index for index, candidate in enumerate(state.playlist) if candidate.normalized_key == track_key),
+            -1,
+        )
     rationale = generate_track_rationale(track, source=source, listener=state.listener)
     crate = classify_track_crate(track, source)
-    segment = Segment(
+    return Segment(
         type=SegmentType.MUSIC,
         path=rendered.path,
         duration_sec=(track.duration_ms or 0) / 1000.0,
@@ -1548,10 +1634,121 @@ async def _queue_starter_catalog_bridge_segment(
             "playlist_index": playlist_index,
             "source_kind": track.source,
             "heading_id": track.heading_id,
-            bridge_flag: True,
         },
         ephemeral=False,
     )
+
+
+async def _prepare_starter_catalog_runway(
+    state: StationState,
+    config: StationConfig,
+    *,
+    context: str,
+) -> PreparedStarterRunway | None:
+    """Select and verify one starter song off the event loop without admitting it."""
+    source = state.playlist_source
+    if source is None or source.kind != "starter" or not state.playlist or state.listener_request_handoff is not None:
+        return None
+
+    captured_source_revision = state.source_revision
+    source_readiness = state.source_readiness
+    # Recovery must not consume an operator/listener pin merely by asking the
+    # canonical selector for an automatic starter candidate. This call has no
+    # await, so temporarily hiding and restoring the pin is atomic to the event
+    # loop and preserves both the value and its ownership revision.
+    held_pin = state.pinned_track
+    held_pin_revision = state.pinned_track_revision
+    try:
+        # Listener handoffs are excluded before entering this helper, which is
+        # the only selector branch that mutates the supplied queue. The remaining
+        # acceptance rules live in StationState and its reservation ledger, so a
+        # private empty queue is enough to reuse the canonical selector without
+        # widening every continuity-bridge call signature.
+        # Restrict this rung to starter media even when the
+        # global weighted selector would prefer the operator's local base.
+        if held_pin is not None:
+            state.pinned_track = None
+        try:
+            track = _select_accepted_music_track(state, config, asyncio.Queue(), restrict_to_source="starter")
+        finally:
+            if held_pin is not None:
+                state.pinned_track = held_pin
+                state.pinned_track_revision = held_pin_revision
+    except StarterCycleReservationPendingError:
+        logger.info("%s: starter cycle is waiting for queued reservations", context)
+        return None
+    except RuntimeError:
+        logger.info("%s: no starter-catalog track is currently eligible", context)
+        return None
+    if track is None or track.source != "starter":
+        return None
+
+    try:
+        rendered = await _render_music_track(
+            track,
+            config,
+            temp_prefix="starter_bridge",
+            context=context,
+            playlist=state.playlist,
+            source_readiness=source_readiness,
+        )
+    except Exception:
+        source_readiness.mark_failure(track.source, "A starter track could not be verified for recovery")
+        logger.warning(
+            "%s: starter-catalog verification failed for %s",
+            context,
+            track.display,
+            exc_info=True,
+        )
+        return None
+    if rendered is None:
+        source_readiness.mark_failure(track.source, "A starter track could not be prepared for recovery")
+        return None
+    if not _starter_catalog_track_still_eligible(
+        state,
+        track,
+        captured_source_revision=captured_source_revision,
+    ):
+        logger.info("%s: starter-catalog candidate became ineligible before admission", context)
+        return None
+    return PreparedStarterRunway(
+        segment=_starter_catalog_runway_segment(state, rendered),
+        track=track,
+        rendered=rendered,
+    )
+
+
+async def _queue_starter_catalog_bridge_segment(
+    queue_segment: Callable[..., Awaitable[bool]],
+    state: StationState,
+    config: StationConfig,
+    *,
+    bridge_type: str,
+    bridge_flag: str,
+    stale_check: Callable[[], bool | str | None] | None = None,
+) -> bool:
+    """Queue one verified starter song when a continuity bridge cannot see cache music."""
+    try:
+        prepared = await _prepare_starter_catalog_runway(state, config, context=f"{bridge_type} bridge")
+    except Exception:
+        # The canned clip and the emergency tone sit below this rung in
+        # ``_queue_continuity_bridge``. An unexpected raise from selection,
+        # rationale, crate classification, or manifest resolution must fall
+        # through to them rather than escape the ladder: a malformed starter row
+        # is not a reason for a drain or an idle wake to end in silence.
+        logger.warning(
+            "%s bridge: starter-catalog preparation failed; continuing down the ladder",
+            bridge_type.capitalize(),
+            exc_info=True,
+        )
+        return False
+    if prepared is None:
+        return False
+    segment = prepared.segment
+    track = prepared.track
+    segment.metadata[bridge_flag] = True
+    captured_playlist_revision = state.playlist_revision
+    captured_source_revision = state.source_revision
 
     def _starter_stale_reason() -> bool | str | None:
         if stale_check is not None:
@@ -1578,14 +1775,16 @@ async def _queue_starter_catalog_bridge_segment(
     if not queued:
         return False
 
-    source_readiness.mark_playable(track.source)
+    state.source_readiness.mark_playable(track.source)
     _arm_accepted_heading_announcement(state, track)
     state.after_music(track)
-    _remember_rendered_music(rendered, state)
+    _remember_rendered_music(prepared.rendered, state)
     return True
 
 
-async def _producer_error_recovery_segment(state: StationState, config: StationConfig) -> Segment | None:
+async def _producer_error_recovery_segment(
+    state: StationState, config: StationConfig, *, excluded_paths: tuple[Path, ...] = ()
+) -> Segment | None:
     """Build the best non-silent segment for broad producer exception recovery."""
     fallback_path = _pick_recovery_clip(state)
     if fallback_path:
@@ -1618,6 +1817,7 @@ async def _producer_error_recovery_segment(state: StationState, config: StationC
         allow_recent_repeat=True,
         require_known_origin=True,
         allow_external_media=external_media_enabled(config.allow_ytdlp),
+        excluded_paths=excluded_paths,
     )
     if norm_path:
         metadata, log_label = _norm_cache_bridge_payload(norm_path, "error_recovery", config.display_station_name)
@@ -1632,6 +1832,8 @@ async def _producer_error_recovery_segment(state: StationState, config: StationC
         )
 
     last_good_payload = _blocklist_safe_last_music(state, purpose="error recovery")
+    if last_good_payload is not None and last_good_payload.path in excluded_paths:
+        last_good_payload = None
     last_good = last_good_payload.path if last_good_payload is not None else None
     last_good_title = ""
     last_good_artist = ""
@@ -1709,6 +1911,8 @@ async def _queue_drain_recovery_bridge(
     queue_segment: Callable[..., Awaitable[bool]],
     state: StationState,
     config: StationConfig,
+    *,
+    recovery_needed: Callable[[Segment | None], bool] | None = None,
 ) -> bool:
     """Queue a drain bridge with cache or verified starter music runway."""
     return await _queue_continuity_bridge(
@@ -1720,6 +1924,7 @@ async def _queue_drain_recovery_bridge(
         canned_title="Station continuity",
         music_runway=True,
         starter_catalog_runway=True,
+        recovery_needed=recovery_needed,
     )
 
 
@@ -2060,13 +2265,19 @@ async def _listener_truth_guard(
     return repaired_lines, repaired_transition, True, transition_replaced
 
 
-# SFX assets (alert jingle used as interrupt bridge audio).
-_SFX_DIR = Path(__file__).resolve().parent.parent / "assets" / "sfx"
-
 # Global cooldown for interrupt firing — kept separate from per-entity
 # spec.cooldown so a timer configured with cooldown=300 doesn't suppress a
 # different timer's interrupt for 5 minutes.
 _GLOBAL_INTERRUPT_COOLDOWN_SECONDS = 60
+InterruptFireOutcome = Literal["fired", "cooldown", "bridge_unavailable", "queue_drain_failed"]
+
+
+def _interrupt_fire_result(
+    outcome: InterruptFireOutcome,
+    *,
+    return_outcome: bool,
+) -> bool | InterruptFireOutcome:
+    return outcome if return_outcome else outcome == "fired"
 
 
 def _mark_moment_dropped(state: StationState, moment_id: str, reason: str, context: str) -> None:
@@ -2104,14 +2315,6 @@ def _drop_segment_moment_receipts(state: StationState, segment: Segment, reason:
 _last_music_file: Path | None = None
 
 _MUSIC_TYPES = {SegmentType.MUSIC}
-_SPEECH_TYPES = {
-    SegmentType.BANTER,
-    SegmentType.NEWS_FLASH,
-    SegmentType.AD,
-    SegmentType.STATION_ID,
-    SegmentType.SWEEPER,
-    SegmentType.TIME_CHECK,
-}
 
 
 def _set_last_music_file(path: Path) -> None:
@@ -2505,12 +2708,6 @@ def _make_imaging_lib(config: StationConfig) -> ImagingLibrary:
     )
 
 
-def _crosses_music_speech_boundary(prev_type: SegmentType, next_type: SegmentType) -> bool:
-    return (prev_type in _MUSIC_TYPES and next_type in _SPEECH_TYPES) or (
-        prev_type in _SPEECH_TYPES and next_type in _MUSIC_TYPES
-    )
-
-
 def _adjacent_music_source(state: StationState) -> Path | None:
     """Return a legacy, adjacency-checked recovery candidate.
 
@@ -2696,7 +2893,9 @@ def _front_insert_queue_and_shadow(
             None,
         )
         if protected_index is not None:
-            state.continuity_slot = items.pop(protected_index)
+            # This loop can park more than once; each park displaces the last.
+            # The displaced item has already left ``items``, so release it.
+            park_continuity_slot(state, items.pop(protected_index))
             continue
         # A safety warning outranks ordinary Air Next promises. If all queue
         # slots are already priority entries, evict only the furthest-future
@@ -3119,7 +3318,7 @@ async def _enqueue_with_egress(
     egressed_owned = False
     try:
         egress_started = time.monotonic()
-        if not _is_direct_attributed_music(segment):
+        if not _is_direct_attributed_music(segment) and not _is_packaged_ad_segment(segment):
             segment = await _apply_egress(segment, config)
             egressed_owned = True
         state.add_render_stage_timing("egress", (time.monotonic() - egress_started) * 1000)
@@ -3756,68 +3955,6 @@ async def _try_crossfade(
         return voice_path
 
 
-async def _maybe_add_transition_sting(
-    segment: Segment,
-    previous_type: SegmentType | None,
-    config: StationConfig,
-    state: StationState,
-    *,
-    suppress_for_handoff: bool = False,
-) -> Segment:
-    """Apply the normal synthetic sting unless a committed-candidate tail owns it."""
-
-    actual_type = _adjacency_type_for(segment)
-    if (
-        previous_type is None
-        or actual_type is None
-        or not _crosses_music_speech_boundary(previous_type, actual_type)
-        or suppress_for_handoff
-        or segment.metadata.get("has_music_tail")
-        or segment.metadata.get("rescue")
-    ):
-        return segment
-    sting_path = config.tmp_dir / f"transition_{uuid4().hex[:8]}.mp3"
-    merged_path = config.tmp_dir / f"segment_with_sting_{uuid4().hex[:8]}.mp3"
-    pre_sting_path = segment.path
-    pre_sting_ephemeral = segment.ephemeral
-    imaging_lib = _make_imaging_lib(config)
-    try:
-        with _timed_render_stage(state, "mix"):
-            await _run_owned_thread(
-                imaging_lib.pick_stinger,
-                previous_type,
-                actual_type,
-                sting_path,
-            )
-            await _run_owned_thread(
-                concat_files,
-                [sting_path, segment.path],
-                merged_path,
-                0,
-                False,
-            )
-    except asyncio.CancelledError:
-        # Both scratch workers have settled before cleanup, so neither can
-        # republish after cancellation returns to the attempt owner.
-        _unlink_path_best_effort(sting_path)
-        _unlink_path_best_effort(merged_path)
-        raise
-    except Exception as exc:
-        _unlink_path_best_effort(sting_path)
-        _unlink_path_best_effort(merged_path)
-        logger.warning("Transition sting generation failed, using clean cut: %s", exc)
-        return segment
-    except BaseException:
-        _unlink_path_best_effort(sting_path)
-        _unlink_path_best_effort(merged_path)
-        raise
-
-    _unlink_path_best_effort(sting_path)
-    if pre_sting_ephemeral and not _is_packaged_asset(pre_sting_path):
-        _unlink_path_best_effort(pre_sting_path)
-    return replace(segment, path=merged_path, ephemeral=True)
-
-
 async def _synthesize_impossible_moment(
     line: str,
     config: StationConfig,
@@ -3870,6 +4007,7 @@ _recently_played_clips: deque[str] = deque(maxlen=50)
 
 # Cache validated manifest entries for demo clips (avoid repeated inventory work).
 _canned_clip_cache: dict[str, list[SpokenAssetEntry]] = {}
+_known_invalid_packaged_ads: set[str] = set()
 
 SHAREWARE_CANNED_LIMIT = 21
 PACKAGED_BANTER_SPECIAL_CHANCE = 0.1
@@ -3889,6 +4027,67 @@ def _producer_buffered_seconds(queue: asyncio.Queue[Segment]) -> float:
     if internal is None:
         return 0.0
     return buffered_audio_seconds(seg.duration_sec for seg in list(internal))
+
+
+def _on_air_remaining_seconds(state: StationState, now_ts: float) -> float:
+    """Seconds left of the segment on air, or 0.0 when that is not known.
+
+    ``now_streaming`` carries the selection timestamp and the segment's probed
+    duration. Placeholder rows (stopped, skipping) and segments with an unknown
+    duration have no usable remainder, so they contribute nothing.
+    """
+    now_streaming = state.now_streaming if isinstance(state.now_streaming, dict) else {}
+    try:
+        started = float(now_streaming.get("started") or 0.0)
+        duration = float(now_streaming.get("duration_sec") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if started <= 0 or duration <= 0 or not math.isfinite(started) or not math.isfinite(duration):
+        return 0.0
+    return min(max(started + duration - now_ts, 0.0), duration)
+
+
+def _time_check_lead_seconds(
+    queue: asyncio.Queue[Segment],
+    state: StationState,
+    *,
+    air_next: bool,
+    now_ts: float,
+) -> float:
+    """Seconds of audio that will air before a time check rendered right now.
+
+    A natural time check is appended behind everything already queued. An
+    operator Air Next pick is front-inserted, so only urgent warnings already
+    at the head (which keep their place) air before it. Both wait for the rest
+    of the segment on air.
+    """
+    on_air = _on_air_remaining_seconds(state, now_ts)
+    if not air_next:
+        return on_air + _producer_buffered_seconds(queue)
+    ahead: list[float | None] = []
+    for queued in list(getattr(queue, "_queue", None) or ()):
+        if not queued.metadata.get(URGENT_INTERRUPT_PRIORITY_KEY):
+            break
+        ahead.append(queued.duration_sec)
+    return on_air + buffered_audio_seconds(ahead)
+
+
+def _projected_air_time(now: datetime.datetime, lead_seconds: float) -> datetime.datetime:
+    """Clock time at which audio queued ``lead_seconds`` behind the air point plays."""
+    if not math.isfinite(lead_seconds) or lead_seconds <= 0:
+        return now
+    return now + datetime.timedelta(seconds=lead_seconds)
+
+
+def _time_check_text(air_time: datetime.datetime, station_name: str) -> str:
+    """Spoken time-check line for the minute the listener hears it."""
+    hour = air_time.hour
+    minute = air_time.minute
+    # Italian grammar: "È l'una" for 1:00/13:00, "Sono le N" otherwise
+    hour_str = "È l'una" if hour in (1, 13) else f"Sono le {hour}"
+    if minute == 0:
+        return f"{hour_str} su {station_name}."
+    return f"{hour_str} e {minute} su {station_name}."
 
 
 def _max_observable_runway_slots(queue: asyncio.Queue[Segment], lookahead_segments: int) -> int:
@@ -3997,6 +4196,220 @@ def _pick_canned_clip(
     if subdir == "banter":
         _recently_played_clips.append(pick.name)
     return pick
+
+
+AdProgrammeBlock = Literal["no_ad_brands", "no_ad_route", "no_ai_key"]
+
+
+def _active_spoken_mode(config: StationConfig) -> Literal["normal", "super_italian"]:
+    return "super_italian" if config.super_italian_mode else "normal"
+
+
+def _packaged_ad_entries(config: StationConfig) -> list[SpokenAssetEntry]:
+    """Return cheap, policy-valid candidates for the active language mode."""
+
+    if "ads" not in _canned_clip_cache:
+        _canned_clip_cache["ads"] = declared_spoken_asset_entries("ads", assets_root=_DEMO_ASSETS_DIR)
+    mode = _active_spoken_mode(config)
+    return [
+        entry
+        for entry in _canned_clip_cache["ads"]
+        if entry.mode == mode
+        and entry.relative_path not in _known_invalid_packaged_ads
+        and _clip_is_serviceable(_DEMO_ASSETS_DIR / entry.relative_path)
+    ]
+
+
+def packaged_ad_programme_available(config: StationConfig) -> bool:
+    """Whether an active-mode packaged bank has at least one usable declaration."""
+
+    return bool(_packaged_ad_entries(config))
+
+
+def _live_ad_programme_block(config: StationConfig, state: StationState | None = None) -> AdProgrammeBlock | None:
+    """Name what stops live ad writing without considering packaged audio."""
+
+    if not any(brand.cast_eligible for brand in config.ads.brands):
+        return "no_ad_brands"
+    if not config.anthropic_api_key and not config.openai_api_key:
+        return "no_ai_key"
+    if not _sw.has_script_llm(config, caller="ad"):
+        return "no_ad_route"
+    if state is not None and _every_writing_key_refused(config, state):
+        return "no_ai_key"
+    return None
+
+
+def _packaged_ad_fingerprint(path: Path) -> tuple[tuple[int, ...], ...] | None:
+    try:
+        return tuple(
+            (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+            for s in (path.stat(), (_DEMO_ASSETS_DIR / "spoken_assets.json").stat())
+        )
+    except OSError:
+        return None
+
+
+async def _select_packaged_ad_entry(
+    config: StationConfig,
+    state: StationState,
+) -> tuple[SpokenAssetEntry, tuple[tuple[int, ...], ...]] | None:
+    """Hash candidates off-loop and return one non-repeating active-mode spot."""
+
+    mode = _active_spoken_mode(config)
+    reserved = set(state.ad_break_reservations.values())
+    candidates = [entry for entry in _packaged_ad_entries(config) if entry.relative_path not in reserved]
+    if not candidates:
+        return None
+    most_recent = state.packaged_ad_history[-1] if state.packaged_ad_history else ""
+    fresh = [entry for entry in candidates if entry.relative_path != most_recent]
+    if fresh:
+        candidates = fresh
+    random.shuffle(candidates)
+    for entry in candidates:
+        path = _DEMO_ASSETS_DIR / entry.relative_path
+        fingerprint = _packaged_ad_fingerprint(path)
+        approved = await asyncio.to_thread(approved_spoken_asset_entry, path, assets_root=_DEMO_ASSETS_DIR)
+        if approved != entry or fingerprint is None or _packaged_ad_fingerprint(path) != fingerprint:
+            _known_invalid_packaged_ads.add(entry.relative_path)
+            logger.warning("Rejecting packaged ad after manifest/hash admission failed: %s", path)
+            continue
+        if _active_spoken_mode(config) != mode:
+            return None
+        return approved, fingerprint
+    return None
+
+
+async def _packaged_ad_segment(config: StationConfig, state: StationState) -> Segment | None:
+    """Build a direct, zero-render segment from the reviewed active-mode bank."""
+
+    selected = await _select_packaged_ad_entry(config, state)
+    if selected is None:
+        return None
+    entry, fingerprint = selected
+    path = _DEMO_ASSETS_DIR / entry.relative_path
+    mode = entry.mode
+    segment = Segment(
+        type=SegmentType.AD,
+        path=path,
+        duration_sec=entry.duration_seconds,
+        ephemeral=False,
+        metadata={
+            "type": "ad_break",
+            "brands": [entry.title],
+            "spots": 1,
+            "title": entry.title,
+            "cast": list(entry.cast),
+            "roles_used": list(entry.cast),
+            "transcript": entry.transcript,
+            "packaged": True,
+            "provenance": "packaged",
+            "generation_cost_usd": 0.0,
+            "mode": entry.mode,
+            "language": entry.language,
+            "duration_seconds": entry.duration_seconds,
+            "duration_ms": round(entry.duration_seconds * 1000),
+            "packaged_ad_id": entry.relative_path,
+            "has_music_tail": False,
+            "transition_track_ref": "",
+            "clip_audio_class": _CLIP_AUDIO_CLASS_SPEECH,
+        },
+    )
+    # Hash off-loop, then reject any file/approval change before playback.
+    segment.playback_start_callback = lambda: (
+        _active_spoken_mode(config) == mode and _packaged_ad_fingerprint(path) == fingerprint
+    )
+    state.last_ad_script = {
+        "brands": list(segment.metadata["brands"]),
+        "texts": [entry.transcript],
+        "summaries": [entry.transcript],
+        "formats": ["packaged"],
+        "spots": 1,
+        "sonic_worlds": [],
+        "roles_used": [list(entry.cast)],
+        "packaged": True,
+    }
+    return segment
+
+
+def _packaged_ad_aired_callback(state: StationState, segment: Segment) -> Callable[[], None]:
+    """Build the history/pacing commit for one packaged spot."""
+
+    metadata = segment.metadata
+    title = str(metadata.get("title") or "Packaged advertisement")
+    transcript = str(metadata.get("transcript") or "")
+
+    def _commit() -> None:
+        state.after_ad(brands=[title])
+        state.record_ad_spot(brand=title, summary=transcript)
+
+    return _commit
+
+
+def _is_packaged_ad_segment(segment: Segment) -> bool:
+    return segment.type is SegmentType.AD and bool(segment.metadata.get("packaged"))
+
+
+def _packaged_ad_mode_is_current(config: StationConfig, segment: Segment) -> bool:
+    return not _is_packaged_ad_segment(segment) or segment.metadata.get("mode") == _active_spoken_mode(config)
+
+
+def ad_programme_block(config: StationConfig, state: StationState | None = None) -> AdProgrammeBlock | None:
+    """Name what stops the station making a real advertisement, or ``None``."""
+
+    if packaged_ad_programme_available(config):
+        return None
+    return _live_ad_programme_block(config, state)
+
+
+def _every_writing_key_refused(config: StationConfig, state: StationState) -> bool:
+    """Whether every keyed provider with an ad route was definitively refused."""
+
+    statuses = []
+    if config.anthropic_api_key and _sw.resolve_model(config.models, "ad", "anthropic"):
+        statuses.append(state.anthropic_key_status)
+    if config.openai_api_key and _sw.resolve_model(config.models, "ad", "openai"):
+        statuses.append(state.openai_key_status)
+    return bool(statuses) and all(status == "rejected" for status in statuses)
+
+
+def ad_programme_available(config: StationConfig, state: StationState | None = None) -> bool:
+    """Whether the station can currently produce a real advertisement."""
+
+    return ad_programme_block(config, state) is None
+
+
+def next_segment_type_for(state: StationState, config: StationConfig) -> SegmentType:
+    """Choose what can air now, holding an unavailable ad at its due threshold."""
+
+    state.ad_programme_available = ad_programme_available(config, state)
+    if not state.ad_programme_available:
+        state.songs_since_ad = min(state.songs_since_ad, config.pacing.songs_between_ads)
+    if state.ad_break_reservations and state.force_next is not SegmentType.AD:
+        # Keep the counter owed while preventing the same natural break from
+        # filling every lookahead slot before its first listener-audible chunk.
+        owed = state.songs_since_ad
+        state.songs_since_ad = min(owed, max(config.pacing.songs_between_ads - 1, 0))
+        try:
+            return next_segment_type(state, config.pacing)
+        finally:
+            state.songs_since_ad = owed
+    return next_segment_type(state, config.pacing)
+
+
+def _drop_unmakeable_forced_ad(state: StationState, config: StationConfig) -> bool:
+    """Drop a forced ad the station cannot make before any branch consumes it."""
+
+    if state.force_next is not SegmentType.AD or ad_programme_available(config, state):
+        return False
+    state.clear_force_next()
+    displaced_operator_pick = state.operator_force_pending
+    if displaced_operator_pick is SegmentType.AD:
+        state.operator_force_pending = None
+    elif displaced_operator_pick is not None:
+        state.set_force_next(displaced_operator_pick)
+    logger.info("Dropped a forced ad: the station cannot write one right now")
+    return True
 
 
 def _queued_predecessor_starter_id(queue: asyncio.Queue[Segment]) -> str:
@@ -4240,15 +4653,92 @@ async def _prefetch_next(
             norm_path.unlink(missing_ok=True)
 
 
+async def queue_first_listen_banter(
+    queue: asyncio.Queue[Segment],
+    state: StationState,
+    config: StationConfig,
+    *,
+    stale_check: StaleCheck,
+) -> bool:
+    """Admit the reviewed invitation once, between the two startup songs."""
+    relative = "banter/20-special-third-chair.mp3"
+    if _stale_check_reason(stale_check) is not None:
+        return False
+    try:
+        entry = next(
+            (
+                item
+                for item in declared_spoken_asset_entries("banter", assets_root=_DEMO_ASSETS_DIR)
+                if item.relative_path == relative
+            ),
+            None,
+        )
+        if (
+            entry is None
+            or entry.kind != "speech"
+            or entry.language != "en"
+            or entry.mode != "normal"
+            or not entry.special
+            or entry.required_previous_starter_id
+        ):
+            return False
+        path = _DEMO_ASSETS_DIR / relative
+        if not await asyncio.to_thread(is_approved_spoken_asset, path, assets_root=_DEMO_ASSETS_DIR):
+            return False
+        duration = await asyncio.to_thread(_probe_segment_duration, path)
+        if not math.isfinite(duration) or duration <= 0:
+            return False
+        lines = [{"host": "Radio", "text": "(pre-recorded banter)"}]
+        segment = Segment(
+            type=SegmentType.BANTER,
+            path=path,
+            duration_sec=duration,
+            ephemeral=False,
+            metadata={
+                "type": "banter",
+                "title": "The third chair",
+                "canned": True,
+                "host": "",
+                "lines": lines,
+                "has_music_tail": False,
+                "transition_track_ref": "",
+                "clip_audio_class": _CLIP_AUDIO_CLASS_UNKNOWN,
+            },
+        )
+        if not await _enqueue_with_egress(queue, state, config, segment, stale_check=stale_check):
+            return False
+        state.after_banter()
+        state.last_banter_script = lines
+        state.last_state_change_at = time.time()
+        _recently_played_clips.append(path.name)
+        logger.info("Queued First Listen host break: %s", path.name)
+        return True
+    except Exception:
+        logger.warning("First Listen host break unavailable; keeping music moving", exc_info=True)
+        return False
+
+
 async def prewarm_first_segment(
     queue: asyncio.Queue[Segment],
     state: StationState,
     config: StationConfig,
+    *,
+    stale_check: StaleCheck | None = None,
 ) -> bool:
     """Pre-produce one music segment at startup so audio is ready before any listener connects.
 
     Returns True if a segment was queued, False on failure (non-fatal).
+
+    ``stale_check`` lets a caller that owns a bounded startup sequence fence this
+    admission with its own revocation rule. The First Listen opening needs it:
+    its wait is shielded, so an in-flight render outlives the timeout and would
+    otherwise land after ordinary production has already started. Cancellation
+    alone cannot guarantee that, because work can outlive its awaiter — the
+    fence at the admission boundary is the guarantee.
     """
+    # Settle capability before early returns so the first schedule preview
+    # cannot promise an ad the station cannot make.
+    state.ad_programme_available = ad_programme_available(config, state)
     if not state.playlist:
         return False
     if state.session_stopped:
@@ -4264,6 +4754,10 @@ async def prewarm_first_segment(
     generation_continuity_epoch = state.continuity_epoch
 
     def _prewarm_stale_reason() -> str | None:
+        if stale_check is not None:
+            owner_reason = stale_check()
+            if owner_reason:
+                return owner_reason if isinstance(owner_reason, str) else GenerationWasteReason.STALE_CONTINUITY
         if state.session_stopped:
             return GenerationWasteReason.SESSION_STOPPED
         if state.source_revision != generation_source_revision:
@@ -4419,16 +4913,18 @@ async def _fire_interrupt(
     enforce_global_cooldown: bool = False,
     bridge_tmp_dir: Path | None = None,
     directive_source: str = "ha",
-) -> bool:
+    return_outcome: bool = False,
+) -> bool | InterruptFireOutcome:
     """Immediately interrupt the stream with bridge audio + pissed banter.
 
-    Uses alert.mp3 or a packaged emergency tone as a bridge clip, drains
-    the lookahead queue so no buffered music plays between bridge and banter,
-    injects the directive, and fires skip_event to cut the current segment.
+    Uses the manifest-validated packaged emergency tone as the bridge clip,
+    drains the lookahead queue, injects the directive, and fires ``skip_event``
+    to cut the current segment. Every interrupt source uses the same packaged
+    tone regardless of ``spec.urgency``. Failed validation preserves playback.
 
-    Returns True if the interrupt fired, False if suppressed by the global
-    cooldown gate. Per-entity cooldowns are enforced upstream by
-    check_reactive_triggers.
+    Returns a boolean by default. ``return_outcome=True`` distinguishes a fired
+    interrupt from cooldown, bridge-validation, and queue-drain failures.
+    Per-entity cooldowns are enforced upstream by ``check_reactive_triggers``.
     """
     # Retained as a call-site-compatible diagnostic hook; bridge generation no
     # longer writes a temporary file because the fallback is bundled.
@@ -4441,7 +4937,14 @@ async def _fire_interrupt(
                 "Interrupt suppressed — global cooldown %ds remaining",
                 int(_GLOBAL_INTERRUPT_COOLDOWN_SECONDS - elapsed),
             )
-            return False
+            return _interrupt_fire_result("cooldown", return_outcome=return_outcome)
+    # Validate the replacement before changing cooldown, continuity, or prior
+    # interrupt state. An unavailable bridge must leave playback untouched.
+    emergency_tone = _DEMO_ASSETS_DIR / "recovery" / "emergency_tone.mp3"
+    if not is_approved_packaged_audio_asset(emergency_tone, assets_root=_DEMO_ASSETS_DIR):
+        logger.error("Interrupt bridge assets are unavailable; aborting interrupt to preserve current audio")
+        return _interrupt_fire_result("bridge_unavailable", return_outcome=return_outcome)
+
     state.last_interrupt_ts = now
 
     # Release any bridge clip a prior interrupt generated but never played.
@@ -4458,25 +4961,11 @@ async def _fire_interrupt(
     # A hard interrupt supersedes every prior continuity reservation. Clear the
     # out-of-band slot before committing the interrupt bridge so playback cannot
     # serve stale control audio between that bridge and the urgent banter.
-    state.continuity_slot = None
+    discard_continuity_slot(state)
 
-    # Commit an immediate bridge before touching the ready queue. This contains
-    # no await and therefore cannot expose a drained queue to playback. The
-    # packaged tone is intentionally used rather than waiting for FFmpeg tone
-    # generation on a loaded Home Assistant Green.
-    alert_sfx = _SFX_DIR / "alert.mp3"
-    emergency_tone = _DEMO_ASSETS_DIR / "recovery" / "emergency_tone.mp3"
-    if alert_sfx.exists():
-        state.interrupt_slot = alert_sfx
-    elif is_approved_packaged_audio_asset(emergency_tone, assets_root=_DEMO_ASSETS_DIR):
-        state.interrupt_slot = emergency_tone
-    else:
-        # No bridge audio at all: hard-cutting here would drain the queue and
-        # fire skip_event with nothing to air, opening dead air until banter
-        # renders. Preserve whatever is already queued and abort the interrupt
-        # instead of breaking the illusion (INSTANT AUDIO).
-        logger.error("Interrupt bridge assets are unavailable; aborting interrupt to preserve current audio")
-        return False
+    # Commit the bridge before touching the ready queue. This synchronous step
+    # cannot expose a drained queue to playback.
+    state.interrupt_slot = emergency_tone
     state.interrupt_slot_source = directive_source
     if _home_owned_directive_source(directive_source):
         # Blank or unknown provenance fails closed as Home-owned, matching the
@@ -4505,6 +4994,9 @@ async def _fire_interrupt(
         except Exception:
             logger.error("Interrupt could not retract a residual queued segment", exc_info=True)
             removed = False
+        # Retraction can also remove a handoff successor from this snapshot.
+        if not any(item is residual_item for item in getattr(queue, "_queue", ())):
+            residual_item.release()
         if not removed:
             continue
         try:
@@ -4530,7 +5022,7 @@ async def _fire_interrupt(
         state.queued_segments = [_queue_shadow_entry(segment) for segment in residual]
         state.interrupt_slot = None
         logger.error("Interrupt aborted because %d buffered segment(s) could not be drained", len(residual))
-        return False
+        return _interrupt_fire_result("queue_drain_failed", return_outcome=return_outcome)
 
     state.urgent_interrupt_drained_audio = purged > 0
     if purged:
@@ -4576,7 +5068,7 @@ async def _fire_interrupt(
         spec.urgency,
         state.interrupt_slot,
     )
-    return True
+    return _interrupt_fire_result("fired", return_outcome=return_outcome)
 
 
 def _select_ad_wrapper_text(config: StationConfig, selector_name: str, legacy_name: str) -> str:
@@ -5111,7 +5603,15 @@ class _HAContextRefreshCoordinator:
     def _fallback_prompt_context(self) -> HomeContext:
         """Return a safe context without consuming any one-shot handoffs."""
         self._sync_freshness()
+        authorization = self._state.home_authorization or HomeAuthorization.narrow()
         if self._context is None:
+            return HomeContext()
+        if not _uses_injected_legacy_fetch() and (
+            self._context.authorization_mode,
+            self._context.bindings.identity,
+        ) != (authorization.mode.value, authorization.bindings.identity):
+            self._context = None
+            self._suppress_stale_handoffs()
             return HomeContext()
         if self._is_stale():
             # Retain the real source timestamp for operator diagnostics, but
@@ -5167,7 +5667,6 @@ class _HAContextRefreshCoordinator:
                     cache_dir=self._config.cache_dir,
                     radio_event_rules=self._config.radio_events,
                     authorization=self._state.home_authorization,
-                    observed_entity_ids_callback=self._state.home_entity_ids_observer,
                     stage_callback=lambda stage: self._set_refresh_stage(stage, attempt_generation),
                 ),
                 name="ha-context-fetch",
@@ -5252,12 +5751,16 @@ class _HAContextRefreshCoordinator:
             self._record_terminal_result("failed", duration_seconds, used_background=used_background)
             return None
 
-        active_mode = (self._state.home_authorization or HomeAuthorization.narrow()).mode.value
+        active_authorization = self._state.home_authorization or HomeAuthorization.narrow()
+        active_mode = active_authorization.mode.value
         # The injected-legacy fetch seam (tests/embedding) normalizes a mocked
         # context through _legacy_mock_home_context and does not preserve the
         # authorization stamp; it is trusted test input and never active in
         # production, where the real fetch always stamps the requested mode.
-        if not _uses_injected_legacy_fetch() and outcome.context.authorization_mode != active_mode:
+        if not _uses_injected_legacy_fetch() and (
+            outcome.context.authorization_mode,
+            outcome.context.bindings.identity,
+        ) != (active_mode, active_authorization.bindings.identity):
             # Authorization is install-scoped: a fetch that returns a context
             # stamped for the other mode (a bug or a reused cross-mode cache)
             # must never be adopted. Fail closed to the last safe snapshot.
@@ -5275,13 +5778,6 @@ class _HAContextRefreshCoordinator:
         # introduces a re-entrant cutover.
         if not self._refresh_generation_is_active(task_generation):
             return None
-
-        observer = self._state.home_entity_ids_observer
-        if observer is not None and outcome.observed_entity_ids:
-            try:
-                observer(outcome.observed_entity_ids)
-            except Exception:
-                logger.warning("Legacy-home observation persistence failed", exc_info=True)
 
         # A request that *started* while the prior snapshot was safe keeps its
         # legitimate one-shots when it is adopted promptly, even if the prior
@@ -5801,13 +6297,15 @@ async def _run_producer_inner(
     _segments_produced = 0  # count for humanity event gating
     _producer_idle_logged = False
     _was_idle = False
+    _idle_audible_epoch = state.audible_playback_epoch
     _was_stopped = state.session_stopped  # True when transitioning out of a stopped state
     _prefetch_task: asyncio.Task[None] | None = None  # background norm prefetch for next track
     _drain_guard_queued = False  # True after a drain-recovery clip is inserted, until a real segment lands
+    _defer_natural_ad_until_music = False
     _prefetch_failed_keys: set[str] = set()  # tracks whose prefetch failed — skip until playlist rotates
-    _ha_tasks: set[asyncio.Task[None]] = set()
+    _ha_tasks: set[asyncio.Task[Any]] = set()
 
-    def _track_ha_task(task: asyncio.Task[None]) -> None:
+    def _track_ha_task(task: asyncio.Task[Any]) -> None:
         _ha_tasks.add(task)
         task.add_done_callback(_ha_tasks.discard)
 
@@ -5815,25 +6313,23 @@ async def _run_producer_inner(
     if config.homeassistant.enabled and config.ha_token and config.homeassistant.url:
 
         async def _ha_heartbeat() -> None:
-            interval = 30.0
-            while True:
-                await asyncio.sleep(interval)
-                if config.homeassistant.enabled and config.ha_token and config.homeassistant.url:
-                    try:
-                        await push_state_to_ha(
-                            ha_url=config.homeassistant.url,
-                            ha_token=config.ha_token,
-                            now_streaming=copy.deepcopy(state.now_streaming),
-                            current_track=state.current_track,
-                            listeners_active=state.listeners_active,
-                            session_stopped=state.session_stopped,
-                            queue_depth=len(state.queued_segments),
-                            station_name=config.display_station_name,
-                            artwork_url=config.brand.artwork_url,
-                        )
-                        interval = 30.0
-                    except Exception:
-                        interval = min(interval * 2, 300.0)
+            async def _push() -> bool | None:
+                return await push_state_to_ha(
+                    ha_url=config.homeassistant.url,
+                    ha_token=config.ha_token,
+                    now_streaming=copy.deepcopy(state.now_streaming),
+                    current_track=state.current_track,
+                    listeners_active=state.listeners_active,
+                    session_stopped=state.session_stopped,
+                    queue_depth=len(state.queued_segments),
+                    station_name=config.display_station_name,
+                    artwork_url=config.brand.artwork_url,
+                )
+
+            await run_ha_publish_heartbeat(
+                _push,
+                lambda: bool(config.homeassistant.enabled and config.ha_token and config.homeassistant.url),
+            )
 
         _ha_heartbeat_task = asyncio.create_task(_ha_heartbeat())
         _track_ha_task(_ha_heartbeat_task)
@@ -5843,7 +6339,7 @@ async def _run_producer_inner(
 
         # Lightweight timer interrupt poll — runs every timer_poll_interval seconds.
         # Only fetches the timer entity states, not the full 200+ entity context.
-        if config.homeassistant.timer_interrupts and home_authorization.allows_household_moments:
+        if config.homeassistant.timer_interrupts:
             _timer_entity_ids = {t.entity_id for t in config.homeassistant.timer_interrupts}
             # Pre-populate old_states for timer entities with "idle" so the first
             # active→idle transition is detected correctly (cold-start fix).
@@ -5868,7 +6364,11 @@ async def _run_producer_inner(
                             # never replayed after context is enabled again.
                             observed_policy_generation = state.home_context_policy_generation
                             _reset_timer_baseline()
-                        if state.session_stopped or not config.homeassistant.context_enabled:
+                        if (
+                            state.session_stopped
+                            or not config.homeassistant.context_enabled
+                            or not (state.home_authorization or HomeAuthorization.narrow()).allows_household_moments
+                        ):
                             continue
                         poll_generation = state.home_context_policy_generation
                         try:
@@ -5887,6 +6387,9 @@ async def _run_producer_inner(
                                 r = await client.get(f"{base}/api/states/{eid}", headers=headers)
                                 if (
                                     not config.homeassistant.context_enabled
+                                    or not (
+                                        state.home_authorization or HomeAuthorization.narrow()
+                                    ).allows_household_moments
                                     or poll_generation != state.home_context_policy_generation
                                 ):
                                     timer_states.clear()
@@ -5901,6 +6404,7 @@ async def _run_producer_inner(
                                     )
                             if (
                                 not config.homeassistant.context_enabled
+                                or not (state.home_authorization or HomeAuthorization.narrow()).allows_household_moments
                                 or poll_generation != state.home_context_policy_generation
                             ):
                                 _reset_timer_baseline()
@@ -5926,6 +6430,7 @@ async def _run_producer_inner(
                                     timer_events,
                                     timer_states,
                                     config.homeassistant.timer_interrupts,
+                                    bindings=(state.home_authorization or HomeAuthorization.narrow()).bindings,
                                 )
                                 if (
                                     isinstance(result, InterruptSpec)
@@ -5953,7 +6458,25 @@ async def _run_producer_inner(
             if producer_task is not None:
                 producer_task.add_done_callback(lambda _task: _timer_poll_task.cancel())
 
+    # Streamer owns the queue/slot playability rules and active playback object.
+    # Import at runtime to keep the producer/route module initialization acyclic.
+    from mammamiradio.web.streamer import _recovery_runway_owned
+
     while True:
+        if state.home_bindings_adopter is not None:
+            state.home_bindings_adopter()
+        home_authorization = state.home_authorization or HomeAuthorization.narrow()
+        boundary_audible_epoch = state.audible_playback_epoch
+        # The producer idles with a full queue or no listeners, sometimes for
+        # minutes. Refreshing here, not only at a pacing decision, keeps the
+        # schedule preview honest after an AI key is saved or cleared mid-session.
+        state.ad_programme_available = ad_programme_available(config, state)
+
+        def _recovery_needed(admitting: Segment | None = None, *, since_epoch: int = boundary_audible_epoch) -> bool:
+            return not state.session_stopped and not _recovery_runway_owned(
+                queue, state, since_audible_epoch=since_epoch, exclude_segment=admitting
+            )
+
         # Any ATTEMPTED cue reaching a new producer cycle failed before queue
         # ownership transferred. Settle it before considering another break.
         _abandon_unowned_companionship_attempt(state)
@@ -5964,6 +6487,11 @@ async def _run_producer_inner(
         # bridge-only admissions have had a chance to transfer their own audio.
         attempt_owner.discard()
         if observed_continuity_epoch != state.continuity_epoch:
+            # A control's reservation may have finished before this producer
+            # wakes. Acknowledge it once, even if Stop itself was never observed.
+            _drain_guard_queued = _recovery_runway_owned(queue, state, since_audible_epoch=-1)
+            if _drain_guard_queued:
+                _was_idle = False
             # A streamer control rebuilt the queue outside this coroutine. Re-read
             # its final tail before producing again so a removed song cannot lend
             # a talk bed or transition sting to the next speech segment.
@@ -5973,28 +6501,28 @@ async def _run_producer_inner(
             observed_continuity_epoch = state.continuity_epoch
         if state.session_stopped:
             if not _was_stopped and config.homeassistant.enabled and config.ha_token and config.homeassistant.url:
-                _track_ha_task(
-                    asyncio.create_task(
-                        push_state_to_ha(
-                            ha_url=config.homeassistant.url,
-                            ha_token=config.ha_token,
-                            now_streaming={},
-                            current_track=None,
-                            listeners_active=state.listeners_active,
-                            session_stopped=True,
-                            queue_depth=0,
-                            station_name=config.display_station_name,
-                            artwork_url=config.brand.artwork_url,
-                        )
+
+                async def _push_stopped_state() -> None:
+                    await push_state_to_ha(
+                        ha_url=config.homeassistant.url,
+                        ha_token=config.ha_token,
+                        now_streaming={},
+                        current_track=None,
+                        listeners_active=state.listeners_active,
+                        session_stopped=True,
+                        queue_depth=0,
+                        station_name=config.display_station_name,
+                        artwork_url=config.brand.artwork_url,
                     )
-                )
+
+                _track_ha_task(asyncio.create_task(_push_stopped_state()))
             # Deliberately NOT cancelled: .cancel() only detaches the asyncio.Task
             # wrapper, it can't interrupt the in-flight executor ffmpeg (same
             # limitation the relaunch guard below is built around). Cancelling
             # here would flip _prefetch_task.done() to True while the executor
             # thread keeps running, so the relaunch guard would launch a SECOND
-            # prefetch on resume — the exact duplicate-background-work race this
-            # PR closes elsewhere. Left running, it finishes on its own (or is
+            # prefetch on resume — the duplicate-background-work race the
+            # relaunch guard exists to prevent. Left running, it finishes on its own (or is
             # still in flight, in which case the guard correctly skips a relaunch).
             _was_stopped = True
             try:
@@ -6004,23 +6532,30 @@ async def _run_producer_inner(
             state.resume_event.clear()
             continue
 
-        # Resume bridge: when transitioning out of a stopped state, immediately seed
-        # audio so the listener hears something within ~1s rather than waiting 55s+
-        # for the first track to normalize on slow hardware (Pi).
+        # Normal admin/HA Resume reserves its own audio before publishing the
+        # running state. Consuming that reservation is not a new recovery gap.
         if _was_stopped:
             _was_stopped = False
-            if queue.empty():
-                await _queue_continuity_bridge(
-                    _queue_segment,
-                    state,
-                    config,
-                    bridge_type="resume",
-                    bridge_flag="resume_bridge",
-                    canned_title="Resume bridge",
-                    music_runway=True,
-                )
+            if _recovery_runway_owned(queue, state, since_audible_epoch=-1):
+                _drain_guard_queued = True
+
+        # Explicit forced start is the exception: it has no reserved runway.
+        if state.force_recovery_active and not _drain_guard_queued and _recovery_needed():
+            _drain_guard_queued = await _queue_continuity_bridge(
+                _queue_segment,
+                state,
+                config,
+                bridge_type="resume",
+                bridge_flag="resume_bridge",
+                canned_title="Resume bridge",
+                music_runway=True,
+                starter_catalog_runway=True,
+                recovery_needed=_recovery_needed,
+            )
 
         if state.listeners_active == 0:
+            if not _was_idle:
+                _idle_audible_epoch = state.audible_playback_epoch
             if not _producer_idle_logged:
                 logger.info("Producer idle: no listeners connected")
                 _producer_idle_logged = True
@@ -6030,12 +6565,14 @@ async def _run_producer_inner(
 
         if _was_idle:
             logger.info("Producer resuming (%d listener(s) connected)", state.listeners_active)
+            if _recovery_runway_owned(queue, state, since_audible_epoch=_idle_audible_epoch):
+                _drain_guard_queued = True
             # Queue is empty after idle — immediately seed audio so the listener hears
             # something while the producer generates real content.
-            if queue.empty():
+            if not _drain_guard_queued and _recovery_needed():
                 # idle_bridge marks canned warm-up clips as rescue audio so the
                 # fallback classifier does not report them as the primary station.
-                await _queue_continuity_bridge(
+                _drain_guard_queued = await _queue_continuity_bridge(
                     _queue_segment,
                     state,
                     config,
@@ -6044,6 +6581,8 @@ async def _run_producer_inner(
                     canned_title="Station warm-up",
                     canned_metadata={"warmup": True, "rescue": True},
                     music_runway=True,
+                    starter_catalog_runway=True,
+                    recovery_needed=_recovery_needed,
                 )
             _was_idle = False
         _producer_idle_logged = False
@@ -6066,7 +6605,8 @@ async def _run_producer_inner(
             )
             and not _drain_guard_queued
             and state.listener_request_handoff is None
-            and await _queue_drain_recovery_bridge(_queue_segment, state, config)
+            and _recovery_needed()
+            and await _queue_drain_recovery_bridge(_queue_segment, state, config, recovery_needed=_recovery_needed)
         ):
             _drain_guard_queued = True
 
@@ -6084,13 +6624,18 @@ async def _run_producer_inner(
                 # Protect norm files currently in the playback queue — and the
                 # capacity-exempt continuity slot — from eviction. Evicting ready
                 # audio would break delivery mid-stream.
-                queued_paths = _cache_eviction_protected_paths(queue, state)
-                await asyncio.to_thread(
-                    evict_cache_lru,
-                    config.cache_dir,
-                    config.max_cache_size_mb,
-                    queued_paths,
-                )
+                # Housekeeping runs outside the per-segment recovery try and nothing
+                # restarts this task, so a failure here must never end the loop.
+                try:
+                    queued_paths = _cache_eviction_protected_paths(queue, state)
+                    await asyncio.to_thread(
+                        evict_cache_lru,
+                        config.cache_dir,
+                        config.max_cache_size_mb,
+                        queued_paths,
+                    )
+                except Exception:
+                    logger.warning("Cache eviction failed; retrying at the next interval", exc_info=True)
             # Periodically refresh the chart playlist mid-session so long-running
             # stations don't loop the same 50 tracks after ~3 hours.  Only merges
             # tracks not already in the playlist — played_tracks history is preserved.
@@ -6100,28 +6645,33 @@ async def _run_producer_inner(
                 and now - _last_playlist_refresh >= _playlist_refresh_interval
             ):
                 _last_playlist_refresh = now
-                refresh_source_revision = state.source_revision
-                refresh_source_readiness = state.source_readiness
-                existing_ids = {t.spotify_id for t in state.playlist}
-                new_tracks = await asyncio.to_thread(fetch_chart_refresh, existing_ids)
-                if (
-                    refresh_source_revision != state.source_revision
-                    or state.playlist_source is None
-                    or state.playlist_source.kind != "charts"
-                ):
-                    logger.info("Discarding chart refresh completed after playlist source switch")
-                else:
-                    # Doorway: a banned song must not slip back in via the mid-session
-                    # chart refresh either (no restart needed to reintroduce it).
-                    new_tracks = filter_blocklisted(new_tracks, state.blocklist)
-                    if new_tracks:
-                        state.playlist.extend(new_tracks)
-                        refresh_source_readiness.observe_tracks(new_tracks)
-                        logger.info(
-                            "Chart refresh: merged %d new track(s) into playlist (%d total)",
-                            len(new_tracks),
-                            len(state.playlist),
-                        )
+                # Same rule as the eviction above: a failed refresh keeps the current
+                # playlist and is retried at the next interval.
+                try:
+                    refresh_source_revision = state.source_revision
+                    refresh_source_readiness = state.source_readiness
+                    existing_ids = {t.spotify_id for t in state.playlist}
+                    new_tracks = await asyncio.to_thread(fetch_chart_refresh, existing_ids)
+                    if (
+                        refresh_source_revision != state.source_revision
+                        or state.playlist_source is None
+                        or state.playlist_source.kind != "charts"
+                    ):
+                        logger.info("Discarding chart refresh completed after playlist source switch")
+                    else:
+                        # Doorway: a banned song must not slip back in via the mid-session
+                        # chart refresh either (no restart needed to reintroduce it).
+                        new_tracks = filter_blocklisted(new_tracks, state.blocklist)
+                        if new_tracks:
+                            state.playlist.extend(new_tracks)
+                            refresh_source_readiness.observe_tracks(new_tracks)
+                            logger.info(
+                                "Chart refresh: merged %d new track(s) into playlist (%d total)",
+                                len(new_tracks),
+                                len(state.playlist),
+                            )
+                except Exception:
+                    logger.warning("Chart refresh failed; keeping the current playlist", exc_info=True)
             await asyncio.sleep(0.5)
             continue
 
@@ -6143,6 +6693,7 @@ async def _run_producer_inner(
         # its request-owned handoff. Promote the oldest retry before arming the
         # next music cycle so a newer request cannot strand the earlier promise.
         state.promote_listener_request_retry_handoff()
+        _drop_unmakeable_forced_ad(state, config)
         # A failed promised-song render retains its request-owned handoff. Arm
         # the retry at the cycle boundary, where consuming the force and later
         # queue admission cannot erase a newer operator directive mid-render.
@@ -6190,8 +6741,11 @@ async def _run_producer_inner(
         elif _release_campaign_should_force_first_banter(state):
             seg_type = SegmentType.BANTER
             logger.info("Release campaign first airing: forcing a safe banter slot")
+        elif _defer_natural_ad_until_music:
+            seg_type = SegmentType.MUSIC
+            logger.info("Deferring failed ad retry until real music lands")
         else:
-            seg_type = next_segment_type(state, config.pacing)
+            seg_type = next_segment_type_for(state, config)
             natural_banter_candidate = seg_type == SegmentType.BANTER
             if seg_type in _RUNWAY_GOVERNED_TYPES:
                 should_defer, buffered = _should_defer_for_runway(queue, config.pacing.lookahead_segments)
@@ -6412,22 +6966,24 @@ async def _run_producer_inner(
                         cache_dir=config.cache_dir,
                         config=config,
                         score_by_entity={entity.entity_id: entity.score for entity in ha_cache.scored},
+                        bindings=home_authorization.bindings,
                     )
                 except Exception:
                     logger.warning("HA label generation scheduling failed (non-fatal)", exc_info=True)
             timestamp = getattr(ha_cache, "timestamp", 0.0)
             state.ha_context_last_updated = timestamp if isinstance(timestamp, int | float) else 0.0
             # Dashboard HA moments: pick the most notable recent non-person event.
-            # Restrict listener-visible events to the curated set: pre-Phase-A only
-            # vetted entities could surface here, and Phase A's full-snapshot ingest
-            # would otherwise leak any HA entity's friendly_name (e.g.
-            # binary_sensor.bedroom_motion, lock.gun_safe) to /public-status.
+            # Restrict listener-visible events to the curated set: the full-snapshot
+            # ingest would otherwise leak any HA entity's friendly_name (e.g.
+            # binary_sensor.example_bedroom_motion, lock.example_front_door) to /public-status.
             state.ha_recent_event_count = len(ha_cache.events)
             _public_events = [
-                e for e in ha_cache.events if not e.entity_id.startswith("person.") and e.entity_id in ENTITY_LABELS
+                e
+                for e in ha_cache.events
+                if not e.entity_id.startswith("person.") and e.entity_id in home_authorization.bindings.labels_it
             ]
             if _public_events:
-                _gold_set = set(GOLD_ENTITIES)
+                _gold_set = set(home_authorization.bindings.tier("gold"))
                 best = max(
                     _public_events,
                     key=lambda e: (
@@ -6445,7 +7001,7 @@ async def _run_producer_inner(
                 state.ha_last_event_label = ""
                 state.ha_last_event_ts = 0.0
                 state.ha_last_event_label_en = ""
-            # Phase 4: reactive triggers — interrupt takes priority over ambient
+            # Reactive triggers — interrupt takes priority over ambient
             # directives.  A cached prompt view can retain recent events for
             # display, so only a just-adopted fresh handoff may consume them.
             if fresh_one_shot_handoff and not state.ha_pending_directive:
@@ -6453,6 +7009,7 @@ async def _run_producer_inner(
                     ha_cache.events,
                     ha_cache.raw_states,
                     config.homeassistant.timer_interrupts or None,
+                    bindings=home_authorization.bindings,
                 )
                 if isinstance(result, InterruptSpec):
                     await _fire_interrupt(
@@ -6475,15 +7032,19 @@ async def _run_producer_inner(
                 radio_gag_events = _apply_radio_event_matches(state, list(getattr(ha_cache, "radio_events", []) or []))
                 ritual_gag_events, ritual_interrupt = _apply_ritual_recipe_matches(state, ritual_matches)
             if ritual_interrupt is not None:
-                fired = await _fire_interrupt(
-                    state,
-                    ritual_interrupt.spec,
-                    queue,
-                    skip_event,
-                    enforce_global_cooldown=True,
-                    bridge_tmp_dir=config.tmp_dir,
+                interrupt_outcome = cast(
+                    InterruptFireOutcome,
+                    await _fire_interrupt(
+                        state,
+                        ritual_interrupt.spec,
+                        queue,
+                        skip_event,
+                        enforce_global_cooldown=True,
+                        bridge_tmp_dir=config.tmp_dir,
+                        return_outcome=True,
+                    ),
                 )
-                if fired:
+                if interrupt_outcome == "fired":
                     commit_ritual_recipe_match(ritual_interrupt.match)
                     # _fire_interrupt planted the directive (and blanked the
                     # receipt id); attach this moment's row so the urgent
@@ -6497,7 +7058,11 @@ async def _run_producer_inner(
                         ritual_interrupt.match,
                         lane="interrupt",
                         status="dropped",
-                        drop_reason="interrupt_cooldown",
+                        drop_reason={
+                            "cooldown": "interrupt_cooldown",
+                            "bridge_unavailable": "interrupt_bridge_unavailable",
+                            "queue_drain_failed": "interrupt_queue_drain_failed",
+                        }[interrupt_outcome],
                     )
             if home_authorization.mode is not HomeAuthorizationMode.NARROW:
                 _maybe_arm_first_home_context_moment(
@@ -6507,9 +7072,9 @@ async def _run_producer_inner(
                     can_generate_banter=_sw.has_script_llm(config),
                 )
 
-            # Impossible Moments v2 (A): fold new events into the evening ledger
+            # Fold new events into the evening ledger
             # (watermark-deduped) and, for banter only, surface one eligible
-            # running-gag. Ads stay gag-free in v0. The ledger persists across
+            # running-gag. Ads stay gag-free. The ledger persists across
             # the addon's frequent restarts.
             if (
                 state.evening_ledger is not None
@@ -8011,16 +8576,16 @@ async def _run_producer_inner(
 
             elif seg_type == SegmentType.TIME_CHECK:
                 logger.info("Producing TIME CHECK")
-                dt_now = datetime.datetime.now()
-                hour = dt_now.hour
-                minute = dt_now.minute
-                station_name = config.display_station_name
-                # Italian grammar: "È l'una" for 1:00/13:00, "Sono le N" otherwise
-                hour_str = "È l'una" if hour in (1, 13) else f"Sono le {hour}"
-                if minute == 0:
-                    time_text = f"{hour_str} su {station_name}."
-                else:
-                    time_text = f"{hour_str} e {minute} su {station_name}."
+                # The line is frozen into audio now but heard only after the
+                # segment on air and the audio queued ahead of it, so announce
+                # the minute it airs, not the minute it was rendered.
+                time_text = _time_check_text(
+                    _projected_air_time(
+                        datetime.datetime.now(),
+                        _time_check_lead_seconds(queue, state, air_next=is_operator_forced, now_ts=time.time()),
+                    ),
+                    config.display_station_name,
+                )
 
                 voice_path = config.tmp_dir / f"time_voice_{uuid4().hex[:8]}.mp3"
                 chime_path = config.tmp_dir / f"time_chime_{uuid4().hex[:8]}.mp3"
@@ -8093,6 +8658,18 @@ async def _run_producer_inner(
                 )
                 success_callback = state.after_time_check
 
+            elif seg_type == SegmentType.AD and _live_ad_programme_block(config, state) is not None:
+                segment = await _packaged_ad_segment(config, state)
+                if segment is None:
+                    state.ad_programme_available = ad_programme_available(config, state)
+                    _defer_natural_ad_until_music = True
+                    if is_operator_forced:
+                        state.operator_force_pending = None
+                    state.finish_render_timing("discarded", reason="packaged_ad_unavailable")
+                    continue
+                success_callback = _packaged_ad_aired_callback(state, segment)
+                logger.info("Using approved packaged ad: %s", segment.metadata["title"])
+
             elif seg_type == SegmentType.AD:
                 if not config.ads.brands:
                     logger.warning("No brands configured — skipping ad, resetting ad pacing counter")
@@ -8107,6 +8684,7 @@ async def _run_producer_inner(
                 break_summaries: list[str] = []
                 break_texts: list[str] = []
                 break_sonic_worlds: list[str] = []
+                break_history: list[dict[str, str]] = []
                 loop = asyncio.get_running_loop()
                 imaging_lib = _make_imaging_lib(config)
                 reserved_recipe_foreground_sources = set(imaging_lib.core_break_foreground_source_ids())
@@ -8176,10 +8754,7 @@ async def _run_producer_inner(
                     spot_params.append((brand, ad_format, render_sonic, voice_map, recipe))
 
                 if not spot_params:
-                    logger.warning("No safe ad campaigns configured — skipping ad break")
-                    state.songs_since_ad = 0
-                    state.finish_render_timing("discarded", reason="no_safe_ad_campaigns")
-                    continue
+                    raise _sw.AdGenerationUnavailableError("No safe ad campaigns configured")
                 # A single invalid direct campaign must not kill the preceding
                 # safe spots in this break. Downstream fan-out and metadata
                 # reflect the actual number of slots we will air.
@@ -8372,6 +8947,7 @@ async def _run_producer_inner(
                                     spot_index=i,
                                     callback_gag=(_callback_gag_text if i == 0 else None),
                                     submission_guard=_home_submission_guard,
+                                    require_generated=True,
                                 )
                                 for i, (brand, af, sn, vm, _recipe) in enumerate(_spot_params)
                             )
@@ -8472,14 +9048,16 @@ async def _run_producer_inner(
                     break_roles.append(script.roles_used or [])
                     full_text = " ".join(p.text for p in script.parts if p.type == "voice" and p.text)
                     break_texts.append(full_text)
-                    state.record_ad_spot(
-                        brand=brand.name,
-                        summary=script.summary,
-                        format=script.format,
-                        sonic_signature=brand.campaign.sonic_signature if brand.campaign else "",
-                        environment=script.sonic.environment if script.sonic else "",
-                        music_bed=script.mood or (script.sonic.music_bed if script.sonic else ""),
-                        transition_motif=script.sonic.transition_motif if script.sonic else "",
+                    break_history.append(
+                        {
+                            "brand": brand.name,
+                            "summary": script.summary,
+                            "format": script.format,
+                            "sonic_signature": brand.campaign.sonic_signature if brand.campaign else "",
+                            "environment": script.sonic.environment if script.sonic else "",
+                            "music_bed": script.mood or (script.sonic.music_bed if script.sonic else ""),
+                            "transition_motif": script.sonic.transition_motif if script.sonic else "",
+                        }
                     )
                     if spot_idx < num_spots - 1 and spot_idx < len(mid_bumpers):
                         common_break_parts.append(mid_bumpers[spot_idx])
@@ -8623,10 +9201,7 @@ async def _run_producer_inner(
                             _discard_prepared_handoff(prepared_handoff)
                             prepared_handoff = None
                         rendered_handoff_tail = False
-                        # Prevent scheduler lock on AD if we reject a full break.
-                        state.songs_since_ad = 0
-                        state.finish_render_timing("discarded", reason=GenerationWasteReason.QUALITY_GATE_REJECT)
-                        continue
+                        raise
 
                 # Dashboard display: show all brands in the break
                 state.last_ad_script = {
@@ -8658,11 +9233,19 @@ async def _run_producer_inner(
                     fallback_segment = replace(segment, path=fallback_audio_path, ephemeral=True)
                 _bound_brands = break_brands
 
-                def _ad_callback(_b=_bound_brands, _gag=_cb_gag, _vledger=state.verbal_gag_ledger) -> None:
+                def _ad_callback(
+                    _b=_bound_brands,
+                    _history=tuple(break_history),
+                    _gag=_cb_gag,
+                    _vledger=state.verbal_gag_ledger,
+                    _landed=state.pending_callback_landed,
+                ) -> None:
                     state.after_ad(brands=_b)
+                    for history_entry in _history:
+                        state.record_ad_spot(**history_entry)
                     # Retire the verbal gag ONLY if the model reported it landed
-                    # (queue-time != used) — a discarded break never reaches here.
-                    if _gag is not None and _vledger is not None and state.pending_callback_landed:
+                    # — a discarded or unheard break never reaches here.
+                    if _gag is not None and _vledger is not None and _landed:
                         _vledger.mark_spoken(_gag[0], now=time.time())
 
                 success_callback = _ad_callback
@@ -8673,8 +9256,6 @@ async def _run_producer_inner(
             continue
         except Exception as e:
             # Recoverable: network/ffmpeg/disk/httpx errors — use non-silent continuity audio.
-            if isinstance(e, TTSUnavailableError):
-                _reset_due_counters_after_tts_failure(state, seg_type)
             _unlink_render_scratch(render_failure_scratch)
             logger.error("Failed to produce %s segment: %s", seg_type.value, e)
             # A recovery segment must not inherit queue/playback accounting from
@@ -8690,29 +9271,43 @@ async def _run_producer_inner(
             )
             _discard_uncommitted_handoff_artifacts()
             attempt_owner.discard()
-            state.finish_render_timing("failed", reason="render_failure")
             # Commit-free: banter_commit may still be None here (e.g. a sibling
             # task raised inside the transition+banter gather before the tuple
             # unpacked), so restore any begun-but-unqueued beat by ledger status.
             _release_campaign_abandon_in_flight(state)
-            state.failed_segments += 1
-            # Backoff on persistent failures to avoid CPU-burning tight loop
-            consecutive = state.failed_segments
-            if consecutive > 1:
-                post_failure_backoff = min(30.0, 2.0 ** min(consecutive, 5))
-                logger.warning(
-                    "Consecutive failures: %d — backing off %.0fs after recovery audio queues",
-                    consecutive,
-                    post_failure_backoff,
-                )
-            segment = await _producer_error_recovery_segment(state, config)
-            if segment is None:
-                state.take_runtime_provider_observations(generation_provider_token)
-                await asyncio.sleep(0.5)
-                await _sleep_post_failure_backoff(post_failure_backoff)
-                continue
-            attempt_owner.begin()
-            # Do NOT advance state counters — failed segment doesn't count
+            packaged_fallback = await _packaged_ad_segment(config, state) if seg_type is SegmentType.AD else None
+            if packaged_fallback is not None:
+                segment = packaged_fallback
+                success_callback = _packaged_ad_aired_callback(state, segment)
+                attempt_owner.begin()
+                logger.info("Live ad generation failed; using approved packaged ad: %s", segment.metadata["title"])
+            else:
+                if isinstance(e, TTSUnavailableError):
+                    _reset_due_counters_after_tts_failure(state, seg_type)
+                if seg_type is SegmentType.AD:
+                    _defer_natural_ad_until_music = True
+                state.finish_render_timing("failed", reason="render_failure")
+                state.failed_segments += 1
+                # Backoff on persistent failures to avoid CPU-burning tight loop
+                consecutive = state.failed_segments
+                if consecutive > 1:
+                    post_failure_backoff = min(30.0, 2.0 ** min(consecutive, 5))
+                    logger.warning(
+                        "Consecutive failures: %d — backing off %.0fs after recovery audio queues",
+                        consecutive,
+                        post_failure_backoff,
+                    )
+                if isinstance(e, _UnverifiedMusicCacheError):
+                    segment = await _producer_error_recovery_segment(state, config, excluded_paths=(e.path,))
+                else:
+                    segment = await _producer_error_recovery_segment(state, config)
+                if segment is None:
+                    state.take_runtime_provider_observations(generation_provider_token)
+                    await asyncio.sleep(0.5)
+                    await _sleep_post_failure_backoff(post_failure_backoff)
+                    continue
+                attempt_owner.begin()
+                # Do NOT advance state counters — failed segment doesn't count
         except BaseException:
             # Cancellation is not recoverable audio work, but all-settled
             # fan-outs have finished their executor-backed siblings by here.
@@ -8739,15 +9334,9 @@ async def _run_producer_inner(
                 segment.metadata["home_context_generation"] = generation_home_context
             _attach_runtime_provider_observations(segment, state, generation_provider_token)
             attempt_owner.own_segment(segment)
-            if not _is_direct_attributed_music(segment):
-                segment = await _maybe_add_transition_sting(
-                    segment,
-                    prev_seg_type,
-                    config,
-                    state,
-                    suppress_for_handoff=rendered_handoff_tail and prepared_handoff is not None,
-                )
-                attempt_owner.own_segment(segment)
+            if not _is_direct_attributed_music(segment) and not _is_packaged_ad_segment(segment):
+                # Boundary stings belong to playback so the live dial also
+                # applies to audio already waiting in the queue.
                 segment.duration_sec = await asyncio.to_thread(_probe_segment_duration, segment.path)
             elif segment.duration_sec <= 0:
                 raise RuntimeError("direct attributed music is missing a validated duration")
@@ -8773,6 +9362,9 @@ async def _run_producer_inner(
                     (segment.metadata or {}).get("title") or "the song",
                 )
                 stale_reason = GenerationWasteReason.STALE_PLAYLIST
+            elif not _packaged_ad_mode_is_current(config, segment):
+                logger.info("Discarding packaged ad after spoken mode changed")
+                stale_reason = GenerationWasteReason.EGRESS_STALE
             if stale_reason is not None:
                 state.record_discard(segment, reason=stale_reason)
                 _drop_segment_moment_receipts(state, segment, str(stale_reason), "stale-discard")
@@ -8856,6 +9448,8 @@ async def _run_producer_inner(
                     return listener_request_stale
                 if not _home_context_generation_is_current(state, config, captured_segment):
                     return GenerationWasteReason.OPERATOR_PURGE
+                if not _packaged_ad_mode_is_current(config, captured_segment):
+                    return GenerationWasteReason.EGRESS_STALE
                 return _companionship_admission_stale_reason(state, captured_segment)
 
             # Stable per-segment id: the shared queue publication helper stamps
@@ -8896,8 +9490,14 @@ async def _run_producer_inner(
             _music_track_for_admission = music_admission_track
             _companionship_admission = segment.metadata.get("listener_session_cue") == "companionship"
             _listener_handoff_admission = bool(segment.metadata.get(LISTENER_REQUEST_HANDOFF_TOKEN_KEY))
+            _ad_air_callback = success_callback if segment.type is SegmentType.AD else None
             _segment_admission_callback: Callable[[Segment], None] | None = None
-            if _music_track_for_admission is not None or _companionship_admission or _listener_handoff_admission:
+            if (
+                _music_track_for_admission is not None
+                or _companionship_admission
+                or _listener_handoff_admission
+                or _ad_air_callback is not None
+            ):
 
                 def _admit_queued_segment(
                     queued_segment: Segment,
@@ -8905,6 +9505,7 @@ async def _run_producer_inner(
                     _track: Track | None = _music_track_for_admission,
                     _companionship: bool = _companionship_admission,
                     _listener_handoff: bool = _listener_handoff_admission,
+                    _ad_commit: Callable[[], None] | None = _ad_air_callback,
                 ) -> None:
                     if _track is not None:
                         _reserve_music_segment(state, _track, queued_segment)
@@ -8915,6 +9516,43 @@ async def _run_producer_inner(
                         state.admit_listener_request_handoff(queued_segment)
                     if _companionship:
                         _mark_companionship_segment_queued(state, queued_segment)
+                    if _ad_commit is not None:
+                        metadata = queued_segment.metadata
+                        reservation_id = str(metadata.get("queue_id") or "")
+                        identity = str(metadata.get("packaged_ad_id") or "")
+                        if not state.reserve_ad_break(reservation_id, identity):
+                            raise RuntimeError("ad break reservation rejected")
+                        prior_release = queued_segment.release_callback
+
+                        def _release_ad_reservation(
+                            _reservation_id: str = reservation_id,
+                            _prior_release: Callable[[], None] | None = prior_release,
+                        ) -> None:
+                            state.release_ad_break(_reservation_id)
+                            if _prior_release is not None:
+                                _prior_release()
+
+                        def _commit_ad_on_air(
+                            _reservation_id: str = reservation_id,
+                            _callback: Callable[[], None] = _ad_commit,
+                        ) -> None:
+                            if state.commit_ad_break(_reservation_id) is not None:
+                                _callback()
+                                # Music queued behind this ad already advanced pacing.
+                                state.songs_since_ad = sum(
+                                    item.type is SegmentType.MUSIC
+                                    and not item.released
+                                    and "error" not in item.metadata
+                                    and (
+                                        not item.metadata.get("rescue")
+                                        or item.metadata.get("music_reservation_id")
+                                        in state.music_admission_reservations
+                                    )
+                                    for item in list(getattr(queue, "_queue", ()))
+                                )
+
+                        queued_segment.release_callback = _release_ad_reservation
+                        queued_segment.audible_callback = _commit_ad_on_air
 
                 _segment_admission_callback = _admit_queued_segment
 
@@ -8948,19 +9586,16 @@ async def _run_producer_inner(
                     prepared_handoff = None
                     handoff_committed = True
                     prev_seg_type = _adjacency_type_for(segment)
-                    # The pair commit bypasses _queue_segment's admission
-                    # callback, so a companionship cue must record its QUEUED
-                    # transition here or the loop-top settle would abandon it.
-                    if _companionship_admission:
-                        _mark_companionship_segment_queued(state, segment)
+                    # Pair admission has the same no-await bookkeeping boundary.
+                    if _segment_admission_callback is not None:
+                        _segment_admission_callback(segment)
                 else:
                     # The song remained whole; queue the pre-rendered dry path
-                    # with the ordinary sting rather than emitting a stale tail.
+                    # for playback rather than emitting a stale tail.
                     segment = fallback_segment
                     fallback_segment = None
                     prepared_handoff = None
                     rendered_handoff_tail = False
-                    segment = await _maybe_add_transition_sting(segment, prev_seg_type, config, state)
                     attempt_owner.own_segment(segment)
                     segment.duration_sec = await asyncio.to_thread(_probe_segment_duration, segment.path)
                     shadow_entry = _queue_shadow_entry(segment)
@@ -8988,7 +9623,6 @@ async def _run_producer_inner(
                         _unlink_if_tmp_render(segment, config.tmp_dir)
                         segment = fallback_segment
                         fallback_segment = None
-                        segment = await _maybe_add_transition_sting(segment, prev_seg_type, config, state)
                         attempt_owner.own_segment(segment)
                         segment.duration_sec = await asyncio.to_thread(_probe_segment_duration, segment.path)
                         shadow_entry = _queue_shadow_entry(segment)
@@ -9097,7 +9731,9 @@ async def _run_producer_inner(
             # ``changed_at`` need to see this even without a segment transition.
             state.last_state_change_at = time.time()
             if "error" not in segment.metadata and not segment.metadata.get("rescue"):
-                if success_callback:
+                if segment.type is SegmentType.MUSIC:
+                    _defer_natural_ad_until_music = False
+                if success_callback and segment.type is not SegmentType.AD:
                     success_callback()
                 if (
                     segment.type == SegmentType.BANTER

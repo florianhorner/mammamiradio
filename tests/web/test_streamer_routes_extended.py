@@ -95,6 +95,21 @@ def _no_real_dotenv_writes():
         yield
 
 
+def _reset_ha_publish_state() -> None:
+    import mammamiradio.home.ha_context as ha
+
+    ha._last_ha_push = ha._last_ha_stop_push = 0.0
+    with ha._ha_publish_health_lock:
+        ha._ha_publish_health = ha._HaPublishHealth()
+
+
+@pytest.fixture(autouse=True)
+def _reset_ha_publish_globals():
+    _reset_ha_publish_state()
+    yield
+    _reset_ha_publish_state()
+
+
 def _make_test_app(*, admin_password: str = "", admin_token: str = "", is_addon: bool = False) -> FastAPI:
     app = FastAPI()
     app.include_router(router)
@@ -182,6 +197,22 @@ async def test_healthz_returns_ok():
     assert "uptime_s" in body
     assert "runtime" in body
     assert "shadow_queue_in_sync" in body["runtime"]
+
+
+@pytest.mark.asyncio
+async def test_selected_playback_publishes_state_to_ha(tmp_path):
+    from mammamiradio.web import streamer as streamer_mod
+
+    app = _make_test_app()
+    config = app.state.config
+    config.homeassistant.enabled, config.homeassistant.url, config.ha_token = True, "http://ha.local:8123", "test-token"
+    segment = Segment(type=SegmentType.MUSIC, path=tmp_path / "selected.mp3", metadata={"title": "Selected song"})
+    tasks: set[asyncio.Task] = set()
+    with patch.object(streamer_mod, "push_state_to_ha", new_callable=AsyncMock) as push:
+        streamer_mod._start_stream_segment(app, app.state.station_state, config, segment, tasks)
+        await asyncio.gather(*tuple(tasks))
+    push.assert_awaited_once()
+    assert push.await_args.kwargs["now_streaming"]["label"] == "Selected song"
 
 
 @pytest.mark.asyncio
@@ -1264,15 +1295,16 @@ async def test_commit_external_download_holds_lied_actual_duration_and_purges(tm
     app.state.config.cache_dir = tmp_path
     app.state.config.allow_ytdlp = True
     state = app.state.station_state
+    app.state.config.pacing.songs_between_banter = 5
+    state.playlist[:] = [Track(title="Epic", artist="Band", duration_ms=500_000, youtube_id="epic0000001")]
     original_len = len(state.playlist)
     track = Track(title="Looks Short", artist="Artist", duration_ms=180_000, youtube_id="dQw4w9WgXcQ")
     raw_path = tmp_path / f"{track.cache_key}.mp3"
     raw_path.write_bytes(b"long audio placeholder")
 
+    download_mock = AsyncMock(return_value=raw_path)
     with (
-        patch(
-            "mammamiradio.playlist.downloader.download_external_track", new_callable=AsyncMock, return_value=raw_path
-        ),
+        patch("mammamiradio.playlist.downloader.download_external_track", download_mock),
         patch("mammamiradio.web.streamer.probe_duration_sec", return_value=7_200.0),
     ):
         status = await streamer._commit_external_download(
@@ -1287,6 +1319,163 @@ async def test_commit_external_download_holds_lied_actual_duration_and_purges(tm
     assert len(state.playlist) == original_len
     assert state.pinned_track is None
     assert raw_path.exists() is False
+    # The window follows the rotation and the pacing: 5 songs x the 500 s median.
+    assert download_mock.await_args.kwargs["longform_threshold_sec"] == 2500.0
+
+
+_TOO_LONG = "refused a result running 8:20 before download (limit 7:00)"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("still_wanted", "expected"), [(True, "held"), (False, "dropped")], ids=["held", "dropped"])
+async def test_commit_external_download_reports_a_length_refusal(tmp_path, still_wanted, expected):
+    """A length refusal judges the result, so it reads as too long, not as a failure worth retrying."""
+    from mammamiradio.playlist.downloader import ExternalMediaTooLongError
+    from mammamiradio.web import streamer
+
+    app = _make_test_app()
+    app.state.config.cache_dir = tmp_path
+    state = app.state.station_state
+    original_len = len(state.playlist)
+    track = Track(title="Looks Short", artist="Artist", duration_ms=180_000, youtube_id="dQw4w9WgXcQ")
+
+    with patch(
+        "mammamiradio.playlist.downloader.download_external_track",
+        new_callable=AsyncMock,
+        side_effect=ExternalMediaTooLongError(_TOO_LONG),
+    ):
+        status = await streamer._commit_external_download(
+            track,
+            app.state,
+            state.source_revision,
+            should_commit=lambda: still_wanted,
+            should_pin=lambda: True,
+        )
+
+    assert status == expected
+    assert len(state.playlist) == original_len
+    assert state.pinned_track is None
+    assert state.force_next is None
+
+
+@pytest.mark.asyncio
+async def test_commit_external_download_keeps_a_rotation_twin_out_of_its_own_window(tmp_path):
+    """A re-request of a long track already in rotation is judged without its own stored length."""
+    from mammamiradio.web import streamer
+
+    app = _make_test_app()
+    app.state.config.cache_dir = tmp_path
+    app.state.config.pacing.songs_between_banter = 2
+    state = app.state.station_state
+    twin = Track(title="Long Mix", artist="DJ", duration_ms=7_200_000, youtube_id="dQw4w9WgXcQ")
+    state.playlist[:] = [twin]
+    track = Track(title="Long Mix", artist="DJ", duration_ms=7_200_000, youtube_id="dQw4w9WgXcQ")
+    raw_path = tmp_path / f"{track.cache_key}.mp3"
+    raw_path.write_bytes(b"long audio placeholder")
+    download = AsyncMock(return_value=raw_path)
+
+    with (
+        patch("mammamiradio.playlist.downloader.download_external_track", download),
+        patch("mammamiradio.web.streamer.probe_duration_sec", return_value=7_200.0),
+    ):
+        status = await streamer._commit_external_download(
+            track,
+            app.state,
+            state.source_revision,
+            should_commit=lambda: True,
+            should_pin=lambda: True,
+        )
+
+    # Without its twin the rotation is empty, so both checks use the 7-minute floor.
+    assert download.await_args.kwargs["longform_threshold_sec"] == 420.0
+    assert status == "held"
+    assert state.playlist == [twin]
+    assert state.pinned_track is None
+
+
+@pytest.mark.asyncio
+async def test_admin_external_add_drops_a_refusal_after_a_source_switch(tmp_path):
+    """A refusal for a pick from the old source says the music changed, not that it was too long."""
+    from mammamiradio.playlist.downloader import ExternalMediaTooLongError
+    from mammamiradio.web.streamer import _download_admin_external_track
+
+    app = _make_test_app()
+    app.state.config.cache_dir = tmp_path
+    state = app.state.station_state
+    track = Track(title="Brano", artist="Artista", duration_ms=180_000, youtube_id="dQw4w9WgXcQ")
+
+    async def _switch_then_refuse(*_args, **_kwargs):
+        state.source_revision += 1
+        raise ExternalMediaTooLongError(_TOO_LONG)
+
+    with patch("mammamiradio.playlist.downloader.download_external_track", new=_switch_then_refuse):
+        await _download_admin_external_track(track, app.state, state.source_revision)
+
+    notice = list(state.external_add_notices)[-1]
+    assert notice["reason"] == "source_changed"
+    assert track not in state.playlist
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("live", "expected_reason"),
+    [(False, "longform_audio"), (True, "download_failed")],
+    ids=["too-long", "live"],
+)
+async def test_admin_external_add_reports_a_refused_pick(tmp_path, live, expected_reason):
+    """Too long asks for one song; a live or scheduled stream can become a normal video later."""
+    from mammamiradio.playlist.downloader import ExternalMediaRefusedError, ExternalMediaTooLongError
+    from mammamiradio.web.streamer import _download_admin_external_track
+
+    app = _make_test_app()
+    app.state.config.cache_dir = tmp_path
+    state = app.state.station_state
+    original_len = len(state.playlist)
+    track = Track(title="Brano", artist="Artista", duration_ms=180_000, youtube_id="dQw4w9WgXcQ")
+    refusal = (
+        ExternalMediaRefusedError("refused a live stream before download")
+        if live
+        else ExternalMediaTooLongError(_TOO_LONG)
+    )
+
+    with patch(
+        "mammamiradio.playlist.downloader.download_external_track",
+        new_callable=AsyncMock,
+        side_effect=refusal,
+    ):
+        await _download_admin_external_track(track, app.state, state.source_revision)
+
+    notice = list(state.external_add_notices)[-1]
+    assert notice["ok"] is False
+    assert notice["reason"] == expected_reason
+    assert len(state.playlist) == original_len
+    assert state.pinned_track is None
+
+
+@pytest.mark.asyncio
+async def test_direction_pick_reports_a_refused_result_as_too_long(tmp_path):
+    from mammamiradio.core.models import Heading
+    from mammamiradio.playlist.downloader import ExternalMediaTooLongError
+    from mammamiradio.web.streamer import _download_direction_track
+
+    app = _make_test_app()
+    app.state.config.cache_dir = tmp_path
+    state = app.state.station_state
+    state.heading = Heading("h-refused", "direction://sunday", "Sunday", 1.0, "operator")
+    track = Track(title="Brano", artist="Artista", duration_ms=180_000, youtube_id="dQw4w9WgXcQ")
+
+    with patch(
+        "mammamiradio.playlist.downloader.download_external_track",
+        new_callable=AsyncMock,
+        side_effect=ExternalMediaTooLongError(_TOO_LONG),
+    ):
+        status = await _download_direction_track(track, app.state, state.source_revision, "h-refused")
+
+    assert status == "held"
+    notice = list(state.external_add_notices)[-1]
+    assert notice["ok"] is False
+    assert notice["reason"] == "longform_audio"
+    assert track not in state.playlist
 
 
 @pytest.mark.asyncio
@@ -3961,11 +4150,14 @@ async def test_add_external_track_queued_behind_existing_pin(tmp_path, external_
 
 
 @pytest.mark.asyncio
-async def test_commit_external_waits_out_in_flight_source_switch(tmp_path):
+@pytest.mark.parametrize("refused", [False, True], ids=["downloaded", "refused-too-long"])
+async def test_commit_external_waits_out_in_flight_source_switch(tmp_path, refused):
     """A source switch in progress (source_switch_lock held) when the download
     finishes makes the commit wait, then drop against the bumped revision — no
-    track leaks into the new source, and the admin gets a source_changed notice."""
+    track leaks into the new source, and the admin gets a source_changed notice.
+    A result refused for its length waits the same way."""
     from mammamiradio.core.models import Track
+    from mammamiradio.playlist.downloader import ExternalMediaTooLongError
     from mammamiradio.web.streamer import _download_admin_external_track
 
     app = _make_test_app()
@@ -3975,13 +4167,12 @@ async def test_commit_external_waits_out_in_flight_source_switch(tmp_path):
     track = Track(title="Brano", artist="A", duration_ms=1000, youtube_id="dQw4w9WgXcQ")
     original_len = len(state.playlist)
 
+    outcome = (
+        {"side_effect": ExternalMediaTooLongError(_TOO_LONG)} if refused else {"return_value": tmp_path / "dl.mp3"}
+    )
     # Simulate an in-flight /api/playlist/load holding the lock.
     await app.state.source_switch_lock.acquire()
-    with patch(
-        "mammamiradio.playlist.downloader.download_external_track",
-        new_callable=AsyncMock,
-        return_value=tmp_path / "dl.mp3",
-    ):
+    with patch("mammamiradio.playlist.downloader.download_external_track", new_callable=AsyncMock, **outcome):
         task = asyncio.create_task(_download_admin_external_track(track, app.state, rev))
         await asyncio.sleep(0.05)  # download completes, commit blocks on the lock
         # The switch completes: bump source_revision, then release the lock.
@@ -5097,6 +5288,38 @@ async def test_download_listener_song_download_exception_marks_error(tmp_path):
     assert req["song_found"] is False
     assert req["song_error"] is True
     assert req["song_error_reason"] == "download_failed"
+    assert len(state.playlist) == original_len
+    assert state.pinned_track is None
+
+
+@pytest.mark.asyncio
+async def test_download_listener_song_refused_result_reads_as_too_long(tmp_path):
+    """A refused result asks the listener for another song instead of telling them to retry."""
+    from mammamiradio.playlist.downloader import ExternalMediaTooLongError
+
+    app = _make_test_app()
+    app.state.config.cache_dir = tmp_path
+    state = app.state.station_state
+    original_len = len(state.playlist)
+    req = {"message": "play track", "song_found": False, "song_error": False}
+    state.pending_requests.append(req)
+    with (
+        patch(
+            "mammamiradio.playlist.downloader.search_ytdlp_metadata_outcome",
+            return_value=_listener_search_ok(
+                [{"title": "Track", "artist": "Artist", "duration_ms": 120000, "youtube_id": "yt987"}]
+            ),
+        ),
+        patch(
+            "mammamiradio.playlist.downloader.download_external_track",
+            new_callable=AsyncMock,
+            side_effect=ExternalMediaTooLongError(_TOO_LONG),
+        ),
+    ):
+        await _download_listener_song(req, app.state, state.source_revision)
+    assert req["song_found"] is False
+    assert req["song_error"] is True
+    assert req["song_error_reason"] == "longform_audio"
     assert len(state.playlist) == original_len
     assert state.pinned_track is None
 
@@ -6718,6 +6941,51 @@ async def test_credentials_no_recognised_fields():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("path", "payload", "headers"),
+    [
+        ("/api/credentials", {"openai_api_key": "$(touch pwned)"}, {}),
+        (
+            "/api/setup/save-keys",
+            {"OPENAI_API_KEY": "$(touch pwned)"},
+            {"Origin": "http://testserver", "Host": "127.0.0.1", "X-Radio-CSRF-Token": "csrf-for-this-test"},
+        ),
+    ],
+)
+async def test_credential_routes_refuse_shell_active_values(tmp_path, monkeypatch, path, payload, headers):
+    """A value bash would expand when start.sh sources .env is refused, not stored or applied."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-before")
+    app = _make_test_app()
+    app.state.config.openai_api_key = "sk-before"
+    app.state.csrf_token = "csrf-for-this-test"
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    from mammamiradio.web import persistence
+
+    with (
+        # Shadow the module-wide no-op: this test needs the real writer, in tmp_path.
+        patch("mammamiradio.web.streamer._save_dotenv", persistence._save_dotenv),
+        patch(
+            "mammamiradio.web.provider_verdict.check_provider_keys",
+            new=AsyncMock(return_value={"ok": True, "providers": {}}),
+        ),
+    ):
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            resp = await client.post(path, json=payload, headers=headers)
+
+    assert resp.status_code == 422, resp.text
+    body = resp.json()
+    assert body["ok"] is False
+    # Human copy with a way out, never the raw exception.
+    assert "nothing was saved" in body["error"]
+    assert "paste it in" in body["error"]
+    assert "pwned" not in body["error"]
+    assert not (tmp_path / ".env").exists()
+    assert app.state.config.openai_api_key == "sk-before"
+    assert os.environ["OPENAI_API_KEY"] == "sk-before"
+
+
+@pytest.mark.asyncio
 async def test_credentials_saves_valid_key(tmp_path):
     """Valid anthropic_api_key updates config and triggers file write."""
     app = _make_test_app()
@@ -8276,6 +8544,86 @@ async def test_admin_status_ha_details_absent_when_no_ha_context():
 
 
 @pytest.mark.asyncio
+async def test_admin_status_ha_publish_is_private_and_settings_driven():
+    # client=("127.0.0.1", ...) is loopback, which require_admin_access trusts
+    # unconditionally before any credential check runs — no auth header is
+    # actually exercised here. This test is about ha_publish's presence and
+    # privacy, not the auth mechanism.
+    app = _make_test_app(admin_token="secret-tok")
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        disabled = (await client.get("/status")).json()
+        public = (await client.get("/public-status")).json()
+        healthz = (await client.get("/healthz")).json()
+        readyz = (await client.get("/readyz")).json()
+        app.state.config.homeassistant.enabled = True
+        app.state.config.homeassistant.url = ""
+        app.state.config.ha_token = ""
+        unconfigured = (await client.get("/status")).json()
+        app.state.config.homeassistant.url = "http://ha.local:8123"
+        app.state.config.ha_token = "test-token"
+        idle = (await client.get("/status")).json()
+
+    assert disabled["runtime_health"]["ha_publish"]["status"] == "disabled"
+    assert unconfigured["runtime_health"]["ha_publish"]["status"] == "unconfigured"
+    assert idle["runtime_health"]["ha_publish"]["status"] == "idle"
+    assert idle["ha_details"] is None
+    assert "ha_publish" not in public["runtime_health"]
+    assert "ha_publish" not in healthz.get("runtime", {})
+    assert "ha_publish" not in (readyz.get("runtime") or {})
+    assert "test-token" not in json.dumps(idle["runtime_health"]["ha_publish"])
+    assert "http://ha.local" not in json.dumps(idle["runtime_health"]["ha_publish"])
+
+
+@pytest.mark.asyncio
+async def test_admin_status_ha_publish_failure_and_recovery():
+    import mammamiradio.home.ha_context as ha
+
+    fail = MagicMock(status_code=502, text="gateway secret")
+    ok = MagicMock(status_code=200)
+    mock_client = AsyncMock()
+    mock_client.post.return_value = fail
+    with patch("mammamiradio.home.ha_context._get_ha_client", return_value=mock_client):
+        await ha.push_state_to_ha(
+            "http://ha.local:8123",
+            "test-token",
+            {"type": "music", "metadata": {"title": "X"}},
+            None,
+            1,
+            False,
+        )
+        app = _make_test_app(admin_token="secret-tok")
+        app.state.config.homeassistant.enabled = True
+        app.state.config.homeassistant.url = "http://ha.local:8123"
+        app.state.config.ha_token = "test-token"
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+        headers = {"Authorization": "Bearer secret-tok"}
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            failing = (await client.get("/status", headers=headers)).json()["runtime_health"]["ha_publish"]
+            mock_client.post.return_value = ok
+            ha._last_ha_push = 0.0
+            await ha.push_state_to_ha(
+                "http://ha.local:8123",
+                "test-token",
+                {"type": "music", "metadata": {"title": "X"}},
+                None,
+                1,
+                False,
+            )
+            recovered = (await client.get("/status", headers=headers)).json()["runtime_health"]["ha_publish"]
+            app.state.config.homeassistant.enabled = False
+            later_off = (await client.get("/status", headers=headers)).json()["runtime_health"]["ha_publish"]
+
+    assert failing["status"] == "degraded"
+    assert failing["reason"] == "http_error"
+    assert "gateway secret" not in json.dumps(failing)
+    assert recovered["status"] == "ok"
+    assert recovered["message"].endswith("recovered.")
+    assert later_off["status"] == "disabled"
+    assert later_off["failure_streak"] == 0
+
+
+@pytest.mark.asyncio
 async def test_admin_status_ha_details_present_with_full_context():
     """ha_details carries mood, weather_arc, events_summary, and event counts."""
     app = _make_test_app(admin_token="secret-tok")
@@ -8288,7 +8636,7 @@ async def test_admin_status_ha_details_present_with_full_context():
     state.ha_last_event_label = "Lavatrice (consumo)"
     state.ha_scored_entities = [
         {
-            "entity_id": "switch.bar_kaffeemaschine_steckdose",
+            "entity_id": "switch.example_coffee_switch",
             "label": "Coffee machine",
             "score": 1.4,
             "state": "on",

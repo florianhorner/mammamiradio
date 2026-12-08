@@ -32,7 +32,7 @@ Every step must succeed. A break at ANY point means the addon doesn't work.
 
 **The cut window.** Between the cut merge and the second `promote` job, `main` advertises a version whose image is not published yet. A fresh install of the stable add-on fails and rolls back, and an update fails to download. A station already playing keeps playing, because the Supervisor pulls the new image before it stops the old container.
 
-The window is normally under an hour. Leaving it open for longer is how this repo spent 74 of 76 days advertising an uninstallable version (`../release-process.md`). For recovery, prepare `git revert --no-commit <cut-sha>`, restore the cut's review receipt directory, then commit and land the complete revert before debugging. See "Cutting a stable release" below for the commands.
+Keep the cut window short. For recovery, prepare `git revert --no-commit <cut-sha>`, then commit and land the complete revert before debugging. See "Cutting a stable release" below for the commands.
 
 To check whether the window is open right now, run `scripts/check-advertised-version.sh`. `advertised-version.yml` runs it daily. `dependabot-automerge.yml` reads current `main` on Dependabot PR events, config.yaml pushes to main, hourly, and on demand. A missing image disables auto-merge on eligible Dependabot PRs and adds `cut-window-hold`; a failed label write fails the run. An unreachable registry leaves auto-merge unchanged. Arming requires verified patch/minor metadata, a matching PR head, a current `main` check, and an active workflow. The sweep only disarms. After publication, request `@dependabot rebase` from a maintainer account to trigger a fresh PR event, or use the landing workflow. Major updates need manual landing. Label events can re-arm a PR you disarmed by hand.
 
@@ -80,19 +80,48 @@ A successful thaw enables future PR events; it does not re-arm held PRs itself.
 
 ## First-listen operator check
 
-Open the add-on Web UI. A fresh unfinished install opens **First Listen** with an
-authored 27-second mini-show on deck: an original music bed and a privacy-aware
-Marco/Giulia opening, then a source-aware handoff to the live stream. It needs
-no AI key or Home context. Source readiness is supporting detail under that
-opening; verify that charts, Jamendo, local music, bundled demo music, and
-recovery cover are described honestly. The listening cue must distinguish a
-primary rotation, recovery cover, and music that still needs repair; bundled
-demo music must not be presented as a promised song library.
+Open the add-on Web UI. A fresh unfinished install shows one active moment:
+**Your seat's ready**. **Start my station** opens the actual
+`/stream?first_listen=1`; its Marco/Giulia opening flows into live radio on the
+same player, with no separate demo or second start. The real media `playing`
+event reveals the sound check inside the same studio frame; an expanded
+opening transcript remains available. Choose **I can hear it** only after sound
+reaches this device, or use **I can’t hear you** and the [this-device repair
+steps](../troubleshooting.md#first-listen-does-not-play-on-this-device). Arrival,
+sound confirmation, and **Make it yours** appear one at a time; completed choices
+become compact Setup review rows, not a checklist.
 
-Required First Listen proof is hearing the station on this device in the add-on
-Web UI. Select **Start sound check**, then **Yes, I hear it** only after you hear
-the opening, or use the [this-device repair
-steps](../troubleshooting.md#first-listen-does-not-play-on-this-device).
+Music readiness is nested under **Music details** in the arrival. It must
+distinguish a primary rotation, recovery cover, and music that still needs
+repair; bundled demo music must not be presented as a promised song library.
+Recovery audio alone must say **Music needs attention**, never **Music is
+ready**. After the listener has completed their choices, an unavailable
+continuity source must make the music-repair route reachable without reopening
+the onboarding ritual. A failed station check must show a connection/reload
+action, preserve saved choices, and clear its warning when polling succeeds.
+During the final privacy save, a background completion check must keep First
+Listen open, retain keyboard focus, and leave its station audio connected.
+
+Music continues beneath the recorded hosts at a lower level, then returns to
+normal. The same player stays available through Make it yours, completion,
+music-source setup and station controls. **Pause music** pauses this device;
+**Continue music** resumes it without changing saved choices. If the browser
+is reloaded after sound confirmation, **Resume station** is available without
+autoplay or repeating the sound check. If the browser
+cannot mix the hosts over music, use the transcript or pause music explicitly
+before playing the recording. **Listen elsewhere** offers Music Assistant and
+AirPlay/Bluetooth guidance. Copying a stream address is offered outside
+localhost and Home Assistant ingress; the other player must be able to reach
+the station. Completion plays the existing host celebration once, unless music
+was deliberately paused. **Listen to the station** opens the existing `/listen`
+page; **Open station controls** opens `/admin`. Both keep the same stream.
+In **Motore**, **Restart First Listen** reopens the arrival and all three moments.
+It preserves music and saved settings; existing Home sharing stays active until
+the operator explicitly changes it. Old receipts do not skip the repeated steps.
+The listener page uses its own familiar controls; no second player starts.
+Choosing **Start sound check** makes a new playback attempt. It joins the live
+station on completed or existing installations; the server does not replay its
+fresh-install opening after durable hearing proof.
 
 Home Assistant speakers remain optional and are no longer part of First Listen.
 The add-on has no speaker picker; the route is Home Assistant's own media
@@ -103,16 +132,41 @@ An accepted Home Assistant service call is not audible proof; confirm the room
 yourself. See [Optional: play it on a Home Assistant
 speaker](../integrations/ha-integration.md#optional-play-it-on-a-home-assistant-speaker).
 
-First audio does not require an AI key. On a fresh add-on install,
-`ha_context_enabled` is omitted and effective Home context stays off. After
-audible verification, First Listen offers **Keep Home private** without reading
-Home state, or a fresh filtered preview before **Let Marco and Giulia use these
-details**. If only generic daylight is available, verify that it is disclosed as
-ambient-only and not meaningful personalization, with the private path
-recommended. AI-host setup comes later.
+First audio needs no AI key; fresh installs keep Home context off. After sound
+confirmation, **Hear the evening** is explicitly staged, uses only weather and
+daylight, and says no Home details were read. The station ducks for the scene
+and resumes; the listener may hear it, skip it, or finish with Home private.
+
+When the scene ends, Replay and its transcript remain available; **Set up AI and Home**
+appears without moving keyboard focus. **Skip this example** goes directly to
+writing. **Let them surprise you** compares recorded moments with fresh
+conversations, alongside one provider selector and one key field. Included
+radio keeps playing without a key. A saved but unverified key is not presented
+as connected; **Check connection again** actively checks the existing providers
+and refreshes the result, with bounded failure recovery. Unfinished key input
+must remain visible through background checks. **Skip AI, choose Home details** skips
+writing and opens the same exact Home choice. Missing, stale, or daylight-only
+previews must not claim meaningful household personalization.
+
+`FIRST_LISTEN_HOME_PROOF_KEY` selects the opening day-one `quiet` recording from
+the hash-bound four-scene pack. Completion offers laundry, arrival, then coffee
+as optional recorded examples; each waits for a click, and **Set up AI and Home**
+remains available. Their disclosure states that these household features are
+unavailable on new installations. Playing an example grants no household
+details; `scripts/validate-spoken-assets.py` preserves the manifest's day-one
+versus Home-grant boundary.
+
+**Free vs studio voices · listen** is an optional drawer, not another required
+step. Both samples are recordings. New conversations use free voices with the
+default setup; a writing key alone does not buy the recorded studio voices.
+**Connect a voice service** opens existing voice settings and returns to writing.
+Writing and voice services bill separately. **Done with setup** and **Back to
+setup** stay on the same station, including after an early private completion.
+The English Admin opening is a bundled recording of the studio voices; it needs
+no key to play. The existing Italian opening for ordinary listeners is unchanged. The optional example never counts toward required progress.
 
 If saving the privacy-review receipt fails, verify that the live choice remains
-truthful and AI setup stays locked: the private path retries without a preview;
+truthful and completion stays blocked: the private path retries without a preview;
 the enabled path requires a fresh preview before saving the review again.
 
 ## Version: three files, must match
@@ -144,7 +198,7 @@ sed -i '' 's/"version": *"[^"]*"/"version": "X.Y.Z"/' custom_components/mammamir
 ## Cutting a stable release (the cadence model)
 
 You develop continuously and never freeze a snapshot — so stable is not "stop and tag
-HEAD." It is "promote a build that has already soaked on the edge Pi." The infra is built
+HEAD." It is "promote a build that has already soaked on the edge channel." The infra is built
 for exactly this: `addon-release.yml` does not rebuild on a tag, it promotes the prebuilt
 `:sha` image. The edge channel is your continuous soak track.
 
@@ -183,10 +237,7 @@ Prolonged-silence detection cannot catch this either, because listeners fail bef
 they are ever counted as listeners.
 
 **The cut: 4 steps, after edge validation.** Land the cut PR only when you can
-finish the tag and the QA in the same sitting: the window opens at the merge, and every
-hour it stays open leaves new installs broken. The 3.0.0 cut of 2026-09-02 merged in
-the evening with QA deferred to "the stable image", which cannot exist before the tag; it
-had to be reverted the same night.
+finish the tag and the QA in the same sitting: the window opens at the merge.
 
 1. **Land one `chore(release): cut X.Y.Z` PR** via `/ship`:
    - `pyproject.toml`, `ha-addon/mammamiradio/config.yaml`,
@@ -281,17 +332,13 @@ had to be reverted the same night.
 
 **If the release fails, revert first, debug second.** Any failure in `addon-release.yml`
 leaves the window open indefinitely. Prepare the complete revert with
-`git revert --no-commit <cut-sha>`, restore its review receipt as described below,
-then commit and land it before investigating. A stuck window breaks new installs.
+`git revert --no-commit <cut-sha>`, then commit and land it before investigating. A stuck window breaks new installs.
 
 Revert the whole cut commit, not just the version files. The cut also folded both
 changelogs, so a version-only revert leaves the ha-addon CHANGELOG head at the unreleased
 number: `check-changelog-sync.sh` then refuses the commit locally, and `pre-release-check.sh`
-fails the PR in CI. The cut's receipt directory must survive the revert: the cut committed a review receipt
-under `proof/preship-reviews/v2/<hash>/`, and the evidence checker refuses a PR that deletes
-a base receipt. After `git revert --no-commit <cut-sha>`, run
-`git checkout <cut-sha> -- proof/preship-reviews/v2/<hash>/`, then commit. The 3.0.0 revert
-(#1088) is the worked example.
+fails the PR in CI. Review-receipt admission is retired; receipt restoration is no longer required.
+The 3.0.0 revert (#1088) records the former receipt-preserving process.
 
 **Never tag the `chore(edge)` metadata commit** — `addon-build.yml` skips those, so it has
 no `:sha` image and pre-flight will reject the tag.
@@ -308,6 +355,30 @@ no `:sha` image and pre-flight will reject the tag.
 ## Addon stage
 
 `ha-addon/mammamiradio/config.yaml` declares `stage: stable` for the release channel. The Edge channel stays `stage: experimental` in `ha-addon/mammamiradio-edge/config.yaml` so testers still see the orange Experimental badge on main-branch builds.
+
+## Store listing: which file paints which pixel
+
+The Apps page is drawn from files in the app folder, not from the repo root and not from HACS. Each channel needs its own copy — nothing is inherited from the sibling folder. Edge is metadata-only and ships everything below **except `DOCS.md`**, so its Documentation tab is empty; stable is the complete set.
+
+| What the operator sees | Source file |
+|---|---|
+| Title, version, the one-line blurb under it, "Visit … for more details" | `config.yaml` — `name`, `version`, `description`, `url` |
+| The longer intro body on the app's page | `README.md` **in the app folder** |
+| Documentation tab | `DOCS.md` |
+| Changelog link | `CHANGELOG.md` |
+| Square catalog icon / header logo | `icon.png` (1:1, shipped at 256px) / `logo.png` (shipped at 512px); nothing checks the dimensions |
+| Experimental badge | `stage:` |
+| Sidebar entry and its icon | `ingress` + `panel_title` / `panel_icon` (defaults to `mdi:puzzle`; we set `mdi:radio`) |
+
+Three things that are easy to get wrong:
+
+- **The per-app `README.md` is not `ha-addon/README.md`.** Supervisor reads `README.md` from inside the app folder and returns it as the listing's long description; when the file is absent the field is simply null and the page shows nothing. `ha-addon/README.md` is the *repository* landing page and is never read for this. Both per-app READMEs, stable and Edge, are required by `scripts/validate-addon.sh`.
+- **Links and images in those READMEs must be absolute URLs.** They render inside the Home Assistant frontend, which has no repo-relative base, so `../../docs/...` resolves to nothing. Use `https://raw.githubusercontent.com/...` for images and full `https://github.com/...` links.
+- **Nothing copies anything between channels.** `cut-edge-release.sh` only rewrites `version:`. `validate-addon.sh` therefore compares `icon.png` and `logo.png` byte-for-byte, and compares the two `README.md` files from the `<!-- shared-listing-body -->` marker to end of file. The listings read the same; only the Edge warning, which sits *above* that marker, may differ. Edit the shared text in both files or the check fails.
+
+`description` copy is additionally pinned by `tests/addon/test_addon_metadata_contract.py`, which asserts the stable blurb still names the music sources that actually ship. Changing which sources are advertised is a product decision, not a copy edit — update the test in the same commit and say why.
+
+Listing copy is **not** part of a release cut. It ships on its own, independent of `chore(release): cut X.Y.Z`.
 
 ## Config options: the contract
 
@@ -343,6 +414,7 @@ Current config options:
 | `songs_between_ads` | `int(1,60)?` | `MAMMAMIRADIO_PACING_SONGS_BETWEEN_ADS` |
 | `ad_spots_per_break` | `int(1,5)?` | `MAMMAMIRADIO_PACING_AD_SPOTS_PER_BREAK` |
 | `norm_cache_mb` | `int(200,8000)?` | `MAMMAMIRADIO_MAX_CACHE_MB` (Music cache size; add-on default 1500, standalone 500. Startup computes an effective limit from available disk space. See `docs/operations.md`, "Music cache sizing".) |
+| `music_folder` | `str?` | `MAMMAMIRADIO_MUSIC_FOLDER` (validated relative folder inside mounted Media; `run.sh` exports the selected `MAMMAMIRADIO_MUSIC_DIR`) |
 
 Jamendo is not a Supervisor option. The authenticated **Motore → Setup → Music
 sources** flow persists the client ID, enabled intent, current non-commercial
@@ -352,8 +424,11 @@ Supervisor client ID when possible, but keeps the source disabled until the
 operator reviews and acknowledges the current boundary. Additional candidate
 tuning can be set in `radio.toml` or container env without exposing Supervisor
 UI options: `JAMENDO_COUNTRY`, `JAMENDO_ORDER`, and `JAMENDO_LIMIT` (`1`-`200`).
-Add-on local music lives at `/data/music`; `run.sh` exports that path as
-`MAMMAMIRADIO_MUSIC_DIR`.
+Add-on local music is the Music folder option (default `mammamiradio`) under
+Home Assistant Media when `/media` is mounted. `run.sh` exports that path as
+`MAMMAMIRADIO_MUSIC_DIR`. When Media is not mounted, or the chosen folder is a
+symlink, the export is `/data/music`. A name that leaves Media is ignored and
+the default folder is used. The control room names the path actually in use.
 
 **Admin option durability.** Supervisor's stored app options are the sole
 durable authority for Super Italian, Chaos, Festival, AI Quality, On-Air Sound,
@@ -391,9 +466,10 @@ migration marker and remains disabled after migration. `ADMIN_TOKEN` remains a S
 storage, not Home Assistant `/config/secrets.yaml`; anyone with host/add-on config access can read it.
 
 Setup treats AI-host and premium-voice readiness separately. Anthropic or
-OpenAI completes the AI-host step; OpenAI can also supply voices. Azure Speech
-and ElevenLabs are voice-only and do not unlock generated host writing. Azure
-is ready only with both its key and region; a partial pair is shown as
+OpenAI completes the AI-host step. `ELEVENLABS_API_KEY` is the one premium-voice
+key the shipped cast uses, and setup asks only for the voice keys the configured
+voices need. Voice keys do not unlock generated host writing. Azure, for custom
+voices, is ready only with both its key and region; a partial pair is shown as
 incomplete.
 
 `secrets.env` grammar is intentionally small: `KEY=VALUE` lines, optional `export KEY=VALUE`,
@@ -404,19 +480,22 @@ not special for unquoted values, so `OPENAI_API_KEY=sk#abc` means the value cont
 **AI quality / model selection.** `quality_profile` (premium | balanced | economy)
 replaced the old `claude_model` dropdown. The operator picks *intent*, not a model
 snapshot, and `run.sh` maps it to `MAMMAMIRADIO_QUALITY` (a missing/blank value
-defaults to `balanced`). Creative work uses Opus/large in `premium`, Sonnet/small
-in `balanced`, and Haiku/small in `economy`; latency-sensitive `fast` work stays
-on Haiku/small in every profile. If the Supervisor-generated, read-only
+defaults to `balanced`). Creative work uses Opus/Sol in `premium`, Sonnet/Terra
+in `balanced`, and Haiku/Luna in `economy`; latency-sensitive `fast` work stays
+on Haiku/Luna in every profile. Opus and Sonnet creative calls use the registry's
+`medium` Anthropic effort; fast routes and Haiku omit effort. If the
+Supervisor-generated, read-only
 `/data/options.json` startup projection still contains the removed
 `claude_model` key, `run.sh` also
 exports it as the legacy `CLAUDE_MODEL` fast-role override while no
 `quality_profile` exists. A successful Supervisor-backed admin save removes the
 legacy field once `quality_profile` is present. The canonical model IDs, OpenAI
 TTS selection, and script-token prices live in the root `model_registry.toml`
-(see "Dynamic LLM routing" in the root `CLAUDE.md`).
+(see "Dynamic LLM routing" in `docs/architecture.md`).
 **To add or swap a model:** update the relevant registry catalog entry and its
 matching `[pricing.catalog.<provider>]` key in the same change—no code or schema
-change. The add-on image copies this canonical root file; do not create an
+change. Restamp `last_reviewed` in the same change and say why in the comment
+beside it; the weekly watch and the cut gate both read it. The add-on image copies this canonical root file; do not create an
 add-on-specific registry copy. An unknown experimental `--models` candidate in
 the evaluator uses the registry's conservative fallback price and is marked
 unpriced in its JSONL output.
@@ -554,13 +633,13 @@ validator before its first registry write.
 | `version:` | hand-bumped `X.Y.Z` on deliberate releases | the short SHA of the newest `main` commit with a built image (may trail HEAD), cut with `make edge-release` |
 | Updates when | you push a matching `v*` tag after merging the version-bump commit | you cut an edge release (the version string changes, so HA shows an Update) |
 | Image tag pulled | `:X.Y.Z` (published by `addon-release.yml`) | `:<short-sha>` (published by `addon-build.yml` on every `main` build) |
-| Audience | everyone | the maintainer's soak Pi |
+| Audience | everyone | the Edge test installation |
 
-Both add-ons pull the **same image repo** (`ghcr.io/florianhorner/mammamiradio-addon-{arch}`) — they just resolve to different tags. The edge folder holds only metadata (`config.yaml`, `translations/`, `CHANGELOG.md`, icons); it has no `Dockerfile` because HA pulls the prebuilt image.
+Both add-ons pull the **same image repo** (`ghcr.io/florianhorner/mammamiradio-addon-{arch}`) — they just resolve to different tags. The edge folder holds only metadata (`config.yaml`, `README.md`, `translations/`, `CHANGELOG.md`, icons); it has no `Dockerfile` because HA pulls the prebuilt image.
 
-**Cutting an edge release.** Edge releases are **manual and deliberate** — there is no CI bot. The HA Supervisor pulls `{image}:{version}` (the `version:` field *is* the Docker tag) and decides "update available" by a version-string compare, so advancing the edge `version:` to a new value surfaces an in-place Update on the soak Pi. To cut one:
+**Cutting an edge release.** Edge releases are **manual and deliberate** — there is no CI bot. The HA Supervisor pulls `{image}:{version}` (the `version:` field *is* the Docker tag) and decides "update available" by a version-string compare, so advancing the edge `version:` to a new value surfaces an in-place Update on the Edge test installation. To cut one:
 
-1. Run `make edge-release` (`scripts/cut-edge-release.sh`). It selects the **newest `main` commit with a green `Build HA Addon` run** (that success is the proof both per-arch `:<short-sha>` images were pushed), validates the release-beat manifest against that target SHA (`scripts/validate-release-beat.py --channel edge --target-sha "$SHA"` — a no-op if the manifest is absent/disabled), sets the edge `version:` to that commit's short SHA, and opens a normal PR you merge via `/ship`. You no longer pre-check the build by hand — the script does it via `gh run list`.
+1. Run `make edge-release` (`scripts/cut-edge-release.sh`). It selects the **newest `main` commit with a green `Build HA Addon` run** (that success is the proof both per-arch `:<short-sha>` images were pushed), validates the release-beat manifest against that target SHA (`scripts/validate-release-beat.py --channel edge --target-sha "$SHA"` — a no-op if the manifest is absent/disabled), sets the edge `version:` to that commit's short SHA (quoted, because an all-digit SHA would otherwise parse as a YAML integer), and opens a normal PR you merge via `/ship`. You no longer pre-check the build by hand — the script does it via `gh run list`.
 
 The pin **may trail `origin/main` HEAD**. Commits outside the push build trigger paths do not automatically get an image tag, so the script selects the newest main commit with a successful `Build HA Addon` run. It refuses to open a PR when that proof cannot be read or newer image content differs.
 
@@ -588,7 +667,7 @@ measurement. A cold start must open on approved packaged recovery speech; the
 technical emergency tone is a last-resort continuity rung and does not count as
 a healthy cold open.
 
-**Switching the soak Pi to edge.** Edge and stable both use `host_network: true` and port 8000 — they cannot run at the same time. Uninstall stable, install "Mamma Mi Radio (Edge)" from the same Apps catalog entry, re-enter API keys. Reverse it to go back.
+**Switching the Edge test installation to edge.** Edge and stable both use `host_network: true` and port 8000 — they cannot run at the same time. Uninstall stable, install "Mamma Mi Radio (Edge)" from the same Apps catalog entry, re-enter API keys. Reverse it to go back.
 
 **Editing the edge add-on.** Its `options`/`schema` MUST stay identical to stable — edge runs the same image and the same `run.sh` reads the options. `scripts/validate-addon.sh` fails CI on any drift. When you add a config option to stable (the THREE-files contract above), the edge `config.yaml` and `translations/en.yaml` are a fourth and fifth file to update in the same commit. The edge `version:` line is the only field that changes to cut a release, and `make edge-release` does that for you.
 
@@ -612,7 +691,12 @@ Generated downloads, normalization outputs, renders, and clips warm again after
 restore.
 
 `/data/music` stays in the add-on backup. The scanner reads it in place and
-never moves or deletes operator files.
+never moves or deletes operator files. Songs in the Media panel are outside this
+app backup. A Home Assistant backup includes local Media songs when that backup
+includes Media; back up a NAS library separately. The station does not copy
+them into `/data/music`.
+If Media is not mounted and `/data` cannot be written, the fallback
+`/tmp/mammamiradio-data/music` is not persisted in either backup.
 
 This is a live, file-level copy, **not a copy taken from one single exact
 moment** of the retained state. SQLite may commit while Supervisor is
@@ -675,8 +759,8 @@ half — that a valid archive actually brings a station back up, settings and
 provider keys and station memory intact, generated audio rebuilding. Run it when
 a disposable instance is available. It needs Supervisor, so the plain container
 image cannot stand in. Absent that instance, the round trip is unverified and
-the release carries that gap knowingly; record it in
-`../stabilization-log.md` rather than letting it pass silently.
+the release carries that gap knowingly; record it with the release acceptance
+evidence rather than letting it pass silently.
 
 **Retired from this gate, and why.** Archive member inspection and the
 `secrets.env` digest comparison were per-release steps until 2026-08-04. Both
@@ -687,20 +771,40 @@ rather than pared to what only a live host can show.
 
 ## Landing a PR (merge gate)
 
-Landing is mechanized — see the **Landing contract** in `CLAUDE.md` "Quality
-gates" (single source of truth). The short version:
+This section is the single source of truth; the root agent guide points here.
 
-- `/ship` opens the PR and never arms auto-merge; the PR soaks (CodeRabbit,
-  review time) until Florian gives the merge signal.
-- On the signal, run `scripts/land-pr.sh <PR#>`. It verifies committed v2
-  pre-ship evidence on the PR head (portable — works from cloud agents once
-  the receipt is on the branch); a current local gstack ledger supplements that
-  proof and is required if the evidence check is explicitly skipped. It blocks
+Human and feature PRs merge through `scripts/land-pr.sh <PR#>` after the
+maintainer authorizes the merge. The wrapper accepts only PRs with a verified
+main target; it refuses missing or other targets before fetching the PR commit
+or querying review threads. It rejects behind/conflicted branches, blocks
+unresolved current Major/Critical/P0/P1 bot threads, and stops when thread data
+cannot be read. After checking release-cut restrictions, it re-reads the PR
+immediately before arming: the PR must remain open, target main, and retain
+the checked head and base commits. Changed or unreadable state requires
+rerunning the checks; this read is not an atomic target lock. It then requests
+squash auto-merge for the exact verified head and checks the target again. If
+the target changed or cannot be read, it attempts to disable auto-merge and
+stops. Cancellation cannot undo an immediate merge or prevent later retargeting.
+GitHub still requires an up-to-date
+branch and successful required checks. A later push requires checking the new
+head again. Confirm that GitHub reports MERGED; enabling auto-merge does not
+establish that a merge occurred.
+
+Eligible Dependabot patch/minor updates use their separate workflow. During a
+release cut, verified freeze state is required for stable-version changes.
+Keep merging paused through both architecture promotions; see "The cut window"
+for freeze, resume and recovery commands. The local merge hook is a guard,
+not a security boundary, and matching the head does not eliminate non-conflicting
+staleness.
+
+The short version:
+
+- `/ship` opens the PR. The maintainer authorizes merging after review.
+- On the signal, run `scripts/land-pr.sh <PR#>`. No review receipt or local review ledger is required. It blocks
   unresolved current Major/Critical/P0/P1 bot threads and fails closed when
-  thread data cannot be read. A behind branch is not changed from the landing
-  seat: return to its feature workspace, merge `origin/main` and push, then
-  retry after CI. A clean integrate keeps the existing receipt valid, so no
-  reattest or receipt-swap commit is needed. For an up-to-date head it arms
+  thread data cannot be read. For a behind branch, return to the source checkout, integrate the current
+  main branch and push, then
+  retry after CI and re-review of changed code. For an up-to-date head it arms
   `gh pr merge --squash --auto --match-head-commit <head>` so the merge only
   fires on the exact head it verified. Stable-version changes also require the
   read-only Dependabot freeze admission described in "The cut window".
@@ -716,8 +820,8 @@ gates" (single source of truth). The short version:
   authenticated maintainer handles that specific PR. If Dependabot still owns
   the branch, request its rebase as the maintainer; if the branch was edited,
   use `@dependabot recreate` and re-review the new head. Human-authored PRs land
-  through `scripts/land-pr.sh <PR#>`; a behind branch returns to its feature
-  workspace to integrate and push.
+  through `scripts/land-pr.sh <PR#>`; a behind branch returns to its source
+  checkout to integrate and push.
 - Settings drift tripwire: `bash scripts/check-merge-gate.sh` (also part of
   `make pre-release`) asserts strict checks, `allow_update_branch`,
   `allow_auto_merge`, required contexts, and that the main-branch ruleset
@@ -735,12 +839,14 @@ Before merging ANY change that touches addon files:
       output, and the 20-run Home Assistant Green cold-listen receipt when the
       opt-in gate is armed (`MMR_REQUIRE_HA_RECEIPTS=1`)
 - [ ] If new config option: added to config.yaml + run.sh + translations
+- [ ] If store listing touched (`description`, `README.md`, `icon.png`, `logo.png`,
+      `url`, `panel_*`): see "Store listing" above — both channels, absolute URLs
 - [ ] If path changed: grep all files for the old path
 - [ ] If renamed anything: `grep -r "old_name" .` returns zero hits
 - [ ] Landing goes through `scripts/land-pr.sh` (see "Landing a PR" above) —
       `scripts/check-merge-gate.sh` passes if anything about merging looks off
 
-**After merging a cut commit**, follow "Cutting a stable release" above. Tag the cut commit itself. If the release workflow fails, prepare `git revert --no-commit <cut-sha>`, restore its review receipt directory, then commit and land the whole revert using the commands above.
+**After merging a cut commit**, follow "Cutting a stable release" above. Tag the cut commit itself. If the release workflow fails, prepare `git revert --no-commit <cut-sha>`, then commit and land the whole revert using the commands above.
 
 ## Release invariants gate (2026-04-27 onward)
 
@@ -751,7 +857,15 @@ Before merging ANY change that touches addon files:
    `emergency_tone.mp3` must ship under
    `mammamiradio/assets/demo/recovery/`, exceed 1 KiB, match their approved
    `spoken_assets.json` hashes, and contain an FFprobe-readable audio stream.
-   `producer.py` must not call `generate_silence` in recovery paths.
+   Each asset is checked independently, so validation never stops at the first
+   playable asset. The manifest/hash boundary is no longer a per-asset call in
+   this script: one Python-3.9-compatible `scripts/validate-spoken-assets.py`
+   run with no arguments covers both the packaged demo inventory and the
+   browser narration pack before the per-asset reachability check;
+   `--browser-assets-root` is a separate mode that checks only the browser
+   pack under the full First Listen contract, which the release check runs
+   as its own step. `producer.py` must not mention `generate_silence`
+   anywhere; the check greps the whole file, not only recovery paths.
 3. **`_pick_canned_clip=None` test mock**: at least one test file must mock this to `None`. Tests that return a real file hide the empty-container / missing-packaged-clip scenario that can happen in a broken image.
 4. **`session_stopped` test**: at least one test file must reference `session_stopped`. Covers the post-restart scenario where the HA watchdog restarts the addon with the flag still set.
 5. **HA Green fallback performance gates**: `QUEUE_FALLBACK_WAIT_SECONDS` stays <= 5s, the norm-cache rescue avoids deterministic first-file selection, and the HA Green perf/launch smoke scripts + Make targets exist. The perf smoke skips its stream-byte probe only for a persisted operator stop confirmed independently by `503 stopped` from `/readyz` and `session_stopped: true` from `/public-status`; every other starting or ready state must still produce bytes.
@@ -760,23 +874,23 @@ Before merging ANY change that touches addon files:
 
 **Version sync check**: also wired into every PR. If `pyproject.toml` or `ha-addon/mammamiradio/config.yaml` appears in the PR diff, CI runs the full `scripts/pre-release-check.sh` (version consistency + CHANGELOG head + all invariants). No-ops on non-version PRs. This closes the version-drift class of bug that caused the stale 2.10.7→2.10.9 CHANGELOG incident.
 
-Local pre-release: `make pre-release` (runs the full eight-check
+Local pre-release: `make pre-release` (runs every section of
 `pre-release-check.sh`, including independent validation of both packaged
 recovery assets and a target-scoped release-beat check:
 `--channel stable --semver "$ADDON_VER"`, which additionally confirms the
 manifest's channel/semver match the release being cut when the manifest is
 enabled).
 
-## Release cooldown (stabilization run, 2026-04-17 onward)
+## Release cooldown
 
 A 24-hour minimum gap is enforced between consecutive published releases. The gate is `.github/workflows/release-cooldown.yml`; it runs on every `v*` tag push and queries GitHub Releases for the prior published (non-draft, non-prerelease) release's `publishedAt`.
 
 - Block rule: `prior_release_time + 24h > now` => status check fails, release surfaces red.
 - Bypass: the PR that introduced the tagged commit carries the `hotfix` label. The workflow skips the cooldown check entirely. Intended for P0/P1 regressions the existing release just introduced.
 - Override: `MIN_COOLDOWN_HOURS=<n>` at workflow level (not set by default) tightens or relaxes the window.
-- Self-test: `bash tests/workflows/test_cooldown_gate.sh` runs 9 scenarios (1h / 24h boundary / 25h / MIN_COOLDOWN_HOURS override / malformed ISO / clock skew / no-prior). Wired into `quality.yml` — runs on PRs that touch `.github/`, `scripts/`, or `tests/workflows/`, and on every push to `main`.
+- Self-test: `bash tests/workflows/test_cooldown_gate.sh` runs 9 scenarios (1h / 24h boundary / 25h / MIN_COOLDOWN_HOURS override / malformed ISO / clock skew / no-prior). Wired into `quality.yml` — runs on the changed-lanes `workflows` lane (`scripts/ci-changed-lanes.sh`), and on every push to `main`, where every lane runs.
 
-**Trust model:** the `hotfix` label is not access-controlled beyond the repo's default label permissions. Anyone with triage rights can apply it. Acceptable for the current single-maintainer team; revisit if PR volume grows. Day 8 Go/No-Go uses `../stabilization-log.md` to evaluate whether the gate is working.
+**Trust model:** the `hotfix` label is not access-controlled beyond the repo's default label permissions. Anyone with triage rights can apply it. Review label permissions when changing the release access model.
 
 ## Post-merge verification
 
@@ -812,7 +926,7 @@ Use these to tell intentional degradation from a real regression during post-mer
 
 **Healthy startup**: boot summary line, one `Producing MUSIC:` within a few seconds, no repeated `queue empty` warnings.
 
-**Anthropic auth suspended (intentional)**: one `Anthropic auth failed — suspending for 10 minutes` followed by OpenAI script generation. If you see this line repeating every few seconds, the WS3-A cooldown broke.
+**Anthropic auth suspended (intentional)**: one `Anthropic auth failed — suspending for 10 minutes` followed by OpenAI script generation. If you see this line repeating every few seconds, the provider cooldown broke.
 
 **TTS voice substituted (intentional)**: one `Invalid voice 'X' for backend edge; falling back to it-IT-DiegoNeural` at boot. Zero per-segment `Invalid voice` lines. Engine Room → Voices shows the engine state.
 
@@ -893,13 +1007,10 @@ rolls back; an update fails to download but leaves a playing station alone.
 - Or by hand: `docker pull ghcr.io/florianhorner/mammamiradio-addon-aarch64:VERSION`
 - **Release mid-flight?** Wait for `addon-release.yml` to finish promoting *both*
   architectures, then re-check.
-- **Release failed or abandoned?** Prepare `git revert --no-commit <cut-sha>`, restore
-  its review receipt, then commit and land the revert before debugging.
+- **Release failed or abandoned?** Prepare `git revert --no-commit <cut-sha>`, then commit and land the revert before debugging.
   Revert the commit rather than the version files alone: the cut folded both changelogs
   too, and a partial revert is refused by `check-changelog-sync.sh` and `pre-release-check.sh`.
-  Keep the cut's review receipt directory in the revert (`git revert --no-commit <cut-sha>`,
-  then `git checkout <cut-sha> -- proof/preship-reviews/v2/<hash>/`, then commit; see
-  "If the release fails" above); the evidence checker refuses a PR that deletes a base receipt.
+  No review-receipt restore step is required; see "If the release fails" above.
 - `advertised-version.yml` raises a flag daily if this state persists.
 
 ## Hardcoded values that must stay in sync

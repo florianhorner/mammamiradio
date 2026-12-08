@@ -44,6 +44,7 @@ from mammamiradio.scheduling.producer import (
     _queue_drain_recovery_bridge,
     _set_last_music_file,
 )
+from tests.home_fixtures import SYNTHETIC_BINDINGS
 
 PRODUCER_MODULE = "mammamiradio.scheduling.producer"
 SCRIPTWRITER_MODULE = "mammamiradio.hosts.scriptwriter"
@@ -746,7 +747,7 @@ async def test_banter_home_fact_reservation_rejected_is_discarded_before_air(tmp
 
     state = _make_run_state()
     state.force_next = SegmentType.BANTER
-    state.home_context_director = HomeContextDirector()  # empty: this fact was never issued
+    state.home_context_director = HomeContextDirector(bindings=SYNTHETIC_BINDINGS)  # empty: this fact was never issued
     config = _make_run_config()
     config.tmp_dir = tmp_path
     config.cache_dir = tmp_path
@@ -759,7 +760,7 @@ async def test_banter_home_fact_reservation_rejected_is_discarded_before_air(tmp
 
     # policy_revision 0 + an unmuted entity so the policy gate passes and the
     # discard is driven purely by the rejected reservation.
-    fact = PromptFact("orphan-fact-1", "weather.forecast_home", "ambient.temperature", "fp", "Sole e 24 gradi.", 0)
+    fact = PromptFact("orphan-fact-1", "weather.example_weather", "ambient.temperature", "fp", "Sole e 24 gradi.", 0)
     calls = 0
 
     async def _banter(state_arg, config_arg, **_kwargs):
@@ -810,9 +811,9 @@ async def test_no_llm_banter_does_not_advance_home_fact_rotation(tmp_path):
     state = _make_run_state()
     state.force_next = SegmentType.BANTER
     state.canned_clips_streamed = producer.SHAREWARE_CANNED_LIMIT  # shareware exhausted -> generated closer
-    director = HomeContextDirector()
+    director = HomeContextDirector(bindings=SYNTHETIC_BINDINGS)
     director.observe(
-        [DirectorObservation("weather.forecast_home", "weather", "sunny", score=9.0, temperature_c=22.0)],
+        [DirectorObservation("weather.example_weather", "weather", "sunny", score=9.0, temperature_c=22.0)],
         policy_revision=0,
     )
     state.home_context_director = director
@@ -852,7 +853,7 @@ async def test_pending_directive_keeps_legacy_home_context_in_prompt(tmp_path):
 
     state = _make_run_state()
     state.force_next = SegmentType.BANTER
-    state.home_context_director = HomeContextDirector()
+    state.home_context_director = HomeContextDirector(bindings=SYNTHETIC_BINDINGS)
     state.ha_context = "- Coffee machine: on"
     state.ha_pending_directive = "FIRST CONNECTED HOME MOMENT: use one or two concrete home details."
     config = _make_run_config()
@@ -1019,17 +1020,18 @@ async def test_humanity_event_fires_only_once(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Gap 4 — Ad break quality reject resets songs_since_ad
+# Gap 4 — An unavailable or rejected ad leaves its break owed
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
 async def test_ad_break_without_safe_campaigns_skips_before_rendering(tmp_path):
-    """An all-unsafe cast resets pacing without rendering or queuing an ad."""
+    """An all-unsafe cast leaves pacing owed without rendering or queuing an ad."""
     state = _make_run_state()
     state.force_next = SegmentType.AD
     state.songs_since_ad = 5
     config = _make_run_config()
+    config.anthropic_api_key = "test-key"
     config.tmp_dir = tmp_path
     queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=8)
 
@@ -1040,6 +1042,8 @@ async def test_ad_break_without_safe_campaigns_skips_before_rendering(tmp_path):
         return None
 
     with (
+        patch(f"{PRODUCER_MODULE}._packaged_ad_segment", AsyncMock(return_value=None)),
+        patch(f"{PRODUCER_MODULE}._producer_error_recovery_segment", AsyncMock(return_value=None)),
         patch(f"{PRODUCER_MODULE}._select_safe_ad_spot", side_effect=_no_safe_campaign) as select_spot,
         patch(f"{SCRIPTWRITER_MODULE}.write_ad", new_callable=AsyncMock) as write_ad,
         patch(f"{PRODUCER_MODULE}.synthesize_ad", new_callable=AsyncMock) as synthesize_ad,
@@ -1065,22 +1069,23 @@ async def test_ad_break_without_safe_campaigns_skips_before_rendering(tmp_path):
     synthesize_ad.assert_not_called()
     assert queue.empty()
     assert state.queued_segments == []
-    assert state.songs_since_ad == 0
+    assert state.songs_since_ad == 5
     timing = state.render_timings[0]
     assert timing["kind"] == SegmentType.AD.value
-    assert timing["outcome"] == "discarded"
-    assert timing["reason"] == "no_safe_ad_campaigns"
+    assert timing["outcome"] == "failed"
+    assert timing["reason"] == "render_failure"
 
 
 @pytest.mark.asyncio
-async def test_ad_break_quality_reject_resets_songs_since_ad(tmp_path):
-    """When quality gate rejects an ad break, songs_since_ad is reset to 0."""
+async def test_ad_break_quality_reject_preserves_songs_since_ad(tmp_path):
+    """A quality-rejected ad is not credited as heard."""
     import os
 
     state = _make_run_state()
     state.force_next = SegmentType.AD
     state.songs_since_ad = 5  # high value so scheduler wants an AD
     config = _make_run_config()
+    config.anthropic_api_key = "test-key"
     config.tmp_dir = tmp_path
     queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=8)
 
@@ -1098,6 +1103,7 @@ async def test_ad_break_quality_reject_resets_songs_since_ad(tmp_path):
 
     def _validate_side_effect(path, seg_type):
         if seg_type == SegmentType.AD:
+            state.listeners_active = 0
             raise AudioQualityError("ad break too short")
 
     def _slow_bumper(*_args, **_kwargs):
@@ -1112,6 +1118,8 @@ async def test_ad_break_quality_reject_resets_songs_since_ad(tmp_path):
     os.environ.pop("MAMMAMIRADIO_SKIP_QUALITY_GATE", None)
 
     with (
+        patch(f"{PRODUCER_MODULE}._packaged_ad_segment", AsyncMock(return_value=None)),
+        patch(f"{PRODUCER_MODULE}._producer_error_recovery_segment", AsyncMock(return_value=None)),
         patch(
             f"{SCRIPTWRITER_MODULE}.write_transition",
             new_callable=AsyncMock,
@@ -1133,7 +1141,7 @@ async def test_ad_break_quality_reject_resets_songs_since_ad(tmp_path):
         try:
             # Give enough time for one full AD production cycle to complete and be rejected
             deadline = asyncio.get_event_loop().time() + 15.0
-            while state.songs_since_ad != 0 and asyncio.get_event_loop().time() < deadline:
+            while not state.render_timings and asyncio.get_event_loop().time() < deadline:
                 await asyncio.sleep(0.05)
         finally:
             task.cancel()
@@ -1142,8 +1150,7 @@ async def test_ad_break_quality_reject_resets_songs_since_ad(tmp_path):
             except asyncio.CancelledError:
                 pass
 
-    # songs_since_ad must have been reset to 0 to prevent scheduler lock on AD
-    assert state.songs_since_ad == 0
+    assert state.songs_since_ad == 5
     # The rejected ad break is recorded as generation waste (#397).
     assert state.discard_by_reason.get("quality_gate_reject", 0) >= 1
     assert state.discard_by_type.get("ad", 0) >= 1

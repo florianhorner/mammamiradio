@@ -16,13 +16,14 @@ import json
 import logging
 import os
 import re
+import tempfile
 import time
-import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from mammamiradio.core.config import StationConfig, resolve_model
+from mammamiradio.home.bindings import EMPTY_HOME_BINDINGS, HomeBindings
 
 logger = logging.getLogger(__name__)
 
@@ -50,92 +51,8 @@ _PROMPT_INJECTION_RE = re.compile(r"(ignore previous|disregard|system override|f
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
-# Italian-friendly labels for entity states
-ENTITY_LABELS = {
-    # Synthetic, privacy-safe R0 ambient projections. These IDs never identify
-    # the operator's real HA source entity.
-    "weather.ambient": "Meteo",
-    "sun.ambient": "Luce del giorno",
-    "switch.bar_kaffeemaschine_steckdose": "La macchina del caffè",
-    "input_select.kaffee_dad_jokes": "Dad joke del caffè",
-    "vacuum.goldstaubsucher": "Robot aspirapolvere Goldstaubsucher",
-    "vacuum.matrix10_ultra": "Robot aspirapolvere Matrix10 Ultra",
-    "weather.forecast_home": "Meteo di casa",
-    "person.florian_horner": "Residente uno",
-    "person.sabrina": "Residente due",
-    "person.schnuffi": "Cane di casa",
-    "lock.lock_ultra_8d3c": "Serratura porta d'ingresso",
-    "input_button.foyer_fahrstuhl_fingerbot_push_button": "Ascensore (ultimo utilizzo)",
-    "binary_sensor.8_stockwerk_group_sensor_wohnzimmer_esszimmer_bar": (
-        "Presenza nel soggiorno/sala da pranzo/bar/cucina"
-    ),
-    "input_select.bedroom_occupancy_state": "Camera da letto",
-    "switch.bad_gross_waschmaschine_steckdose": "Lavatrice",
-    "media_player.samsung_s95ca_65": "Televisore Samsung",
-    "media_player.wohnzimmer_sonos_arc_lautsprecher": "Sonos Arc soggiorno",
-    "media_player.esszimmer": "Sonos sala da pranzo",
-    "climate.wohnzimmer_tado_heizung": "Riscaldamento soggiorno",
-    "climate.schlafzimmer": "Riscaldamento camera da letto",
-    "sun.sun": "Sole",
-    "fan.bad_gross_lufter_shelly": "Ventilatore bagno grande",
-    "fan.bad_klein_lufter": "Ventilatore bagno piccolo",
-    "fan.kuche_lufter": "Ventilatore cucina",
-    "input_datetime.last_sleep_time": "Ultimo orario di sonno",
-    "input_datetime.last_wake_time": "Ultimo orario di sveglia",
-    "binary_sensor.buro_9_ring_intercom_klingelt": "Citofono",
-    "light.magic_areas_light_groups_wohnzimmer_all_lights": "Luci soggiorno",
-    "light.magic_areas_light_groups_schlafzimmer_all_lights": "Luci camera da letto",
-    "light.magic_areas_light_groups_kuche_all_lights": "Luci cucina",
-    "light.magic_areas_light_groups_esszimmer_all_lights": "Luci sala da pranzo",
-    "sensor.bar_bali_boot_steckdose_power": "Lavatrice (consumo)",
-    "sensor.kuche_kaffeemaschine_steckdose_power": "Caffettiera (consumo)",
-    "light.schlafzimmer_sternenlicht_projektor_2": "Proiettore stelle camera",
-    "light.kleiderschrank_sternenlicht_projektor": "Proiettore stelle guardaroba",
-    "light.terrasse_9_outdoor_lichtschlauch": "Luci terrazza",
-    "sensor.haushalt_stromverbrauch_gesamt": "Consumo elettrico totale",
-}
-
-
-# English entity labels for admin UI display (parallel to ENTITY_LABELS)
-ENTITY_LABELS_EN: dict[str, str] = {
-    "weather.ambient": "Weather",
-    "sun.ambient": "Daylight",
-    "switch.bar_kaffeemaschine_steckdose": "Coffee machine",
-    "input_select.kaffee_dad_jokes": "Coffee dad joke",
-    "vacuum.goldstaubsucher": "Robot vacuum Goldstaubsucher",
-    "vacuum.matrix10_ultra": "Robot vacuum Matrix10 Ultra",
-    "weather.forecast_home": "Home weather",
-    "person.florian_horner": "Resident one",
-    "person.sabrina": "Resident two",
-    "person.schnuffi": "Household pet",
-    "lock.lock_ultra_8d3c": "Front door lock",
-    "input_button.foyer_fahrstuhl_fingerbot_push_button": "Elevator (last used)",
-    "binary_sensor.8_stockwerk_group_sensor_wohnzimmer_esszimmer_bar": "Living room/dining/bar presence",
-    "input_select.bedroom_occupancy_state": "Bedroom",
-    "switch.bad_gross_waschmaschine_steckdose": "Washing machine",
-    "media_player.samsung_s95ca_65": "Samsung TV",
-    "media_player.wohnzimmer_sonos_arc_lautsprecher": "Sonos Arc living room",
-    "media_player.esszimmer": "Sonos dining room",
-    "climate.wohnzimmer_tado_heizung": "Heating (living room)",
-    "climate.schlafzimmer": "Heating (bedroom)",
-    "sun.sun": "Sun",
-    "fan.bad_gross_lufter_shelly": "Large bathroom fan",
-    "fan.bad_klein_lufter": "Small bathroom fan",
-    "fan.kuche_lufter": "Kitchen fan",
-    "input_datetime.last_sleep_time": "Last sleep time",
-    "input_datetime.last_wake_time": "Last wake time",
-    "binary_sensor.buro_9_ring_intercom_klingelt": "Intercom",
-    "light.magic_areas_light_groups_wohnzimmer_all_lights": "Living room lights",
-    "light.magic_areas_light_groups_schlafzimmer_all_lights": "Bedroom lights",
-    "light.magic_areas_light_groups_kuche_all_lights": "Kitchen lights",
-    "light.magic_areas_light_groups_esszimmer_all_lights": "Dining room lights",
-    "sensor.bar_bali_boot_steckdose_power": "Washing machine (power)",
-    "sensor.kuche_kaffeemaschine_steckdose_power": "Coffee machine (power)",
-    "light.schlafzimmer_sternenlicht_projektor_2": "Star projector (bedroom)",
-    "light.kleiderschrank_sternenlicht_projektor": "Star projector (wardrobe)",
-    "light.terrasse_9_outdoor_lichtschlauch": "Terrace lights",
-    "sensor.haushalt_stromverbrauch_gesamt": "Total household power",
-}
+ENTITY_LABELS = EMPTY_HOME_BINDINGS.labels_it
+ENTITY_LABELS_EN = EMPTY_HOME_BINDINGS.labels_en
 
 
 @dataclass(frozen=True)
@@ -332,22 +249,37 @@ def load_catalog(cache_dir: Path | None) -> dict:
 
 
 def _atomic_write_json(path: Path, payload: dict) -> bool:
-    """Write JSON to a unique temp file then atomically replace; owner-only perms. Returns success."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    """Write JSON to a unique temp file then atomically replace; owner-only perms. Returns success.
+
+    The temp file is opened by :func:`tempfile.mkstemp`, which creates it 0600 before
+    any household label reaches the disk. Creating it under the process umask and
+    chmod-ing afterwards left the catalog readable by other local users for the
+    length of the write. Same pattern as ``home/migration.py``.
+    """
+    tmp_path: Path | None = None
     try:
-        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2), encoding="utf-8")
+        # Serialize before the temp file exists. A payload that cannot be encoded
+        # raises TypeError, not OSError, so doing this after mkstemp would escape
+        # the "returns success" contract and strand scratch nothing prunes.
+        body = json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+        tmp_path = Path(tmp_name)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(body)
         os.chmod(tmp_path, 0o600)
         os.replace(tmp_path, path)
-        os.chmod(path, 0o600)
         return True
-    except OSError as exc:
-        logger.warning("Failed to write HA label catalog %s: %s", path, exc)
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+    except (OSError, TypeError, ValueError) as exc:
+        # Type only: an encode failure must never put household text in the log.
+        logger.warning("Failed to write HA label catalog (%s); preserving existing data", type(exc).__name__)
         return False
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
 
 
 def save_catalog(cache_dir: Path, catalog: dict) -> bool:
@@ -366,12 +298,14 @@ def save_catalog(cache_dir: Path, catalog: dict) -> bool:
     return True
 
 
-def resolve_label(entity_id: str, state_data: dict, *, cache_dir: Path | None = None) -> LabelResolution | None:
+def resolve_label(
+    entity_id: str, state_data: dict, *, cache_dir: Path | None = None, bindings: HomeBindings = EMPTY_HOME_BINDINGS
+) -> LabelResolution | None:
     """Resolve a safe Italian/English display label for an HA entity."""
-    if entity_id in ENTITY_LABELS:
+    if entity_id in bindings.labels_it:
         return LabelResolution(
-            ENTITY_LABELS[entity_id],
-            ENTITY_LABELS_EN.get(entity_id, ENTITY_LABELS[entity_id]),
+            bindings.labels_it[entity_id],
+            bindings.labels_en.get(entity_id, bindings.labels_it[entity_id]),
             "curated",
         )
 
@@ -424,6 +358,7 @@ def select_label_candidates(
     force: bool = False,
     max_entities: int = MAX_BATCH_ENTITIES,
     max_input_tokens: int = MAX_INPUT_TOKENS,
+    bindings: HomeBindings = EMPTY_HOME_BINDINGS,
 ) -> list[LabelCandidate]:
     """Return salience-sorted generation candidates within entity/token caps."""
     scores = score_by_entity or {}
@@ -431,7 +366,7 @@ def select_label_candidates(
     entries = catalog.get("entries") or {}
     candidates: list[LabelCandidate] = []
     for entity_id, state_data in states.items():
-        if entity_id in ENTITY_LABELS:
+        if entity_id in bindings.labels_it:
             continue
         state = str(state_data.get("state", "unknown"))
         if state in {"unknown", "unavailable"}:
@@ -509,6 +444,7 @@ def schedule_label_generation(
     config: StationConfig,
     score_by_entity: dict[str, float] | None = None,
     force: bool = False,
+    bindings: HomeBindings = EMPTY_HOME_BINDINGS,
 ) -> bool:
     """Schedule one background label refresh. Returns False when not scheduled."""
     global _generation_scheduled
@@ -516,7 +452,9 @@ def schedule_label_generation(
         return False
     if _generation_scheduled or _generation_tasks or _CATALOG_LOCK.locked():
         return False
-    candidates = select_label_candidates(states, cache_dir=cache_dir, score_by_entity=score_by_entity, force=force)
+    candidates = select_label_candidates(
+        states, cache_dir=cache_dir, score_by_entity=score_by_entity, force=force, bindings=bindings
+    )
     if not candidates:
         return False
     _generation_scheduled = True
@@ -529,6 +467,7 @@ def schedule_label_generation(
             score_by_entity=score_by_entity,
             force=force,
             policy_epoch=policy_epoch,
+            bindings=bindings,
         )
     )
     _generation_tasks.add(task)
@@ -544,6 +483,7 @@ async def _run_scheduled_generation(
     score_by_entity: dict[str, float] | None,
     force: bool,
     policy_epoch: int,
+    bindings: HomeBindings = EMPTY_HOME_BINDINGS,
 ) -> None:
     """Run one catalog refresh and always clear the scheduled flag when done."""
     global _generation_scheduled
@@ -555,6 +495,7 @@ async def _run_scheduled_generation(
             score_by_entity=score_by_entity,
             force=force,
             _expected_policy_epoch=policy_epoch,
+            bindings=bindings,
         )
     finally:
         _generation_scheduled = False
@@ -568,28 +509,27 @@ async def generate_label_catalog(
     score_by_entity: dict[str, float] | None = None,
     force: bool = False,
     _expected_policy_epoch: int | None = None,
+    bindings: HomeBindings = EMPTY_HOME_BINDINGS,
 ) -> dict:
     """Refresh generated labels, preserving the old catalog on any LLM failure."""
+    policy_epoch = _generation_policy_epoch if _expected_policy_epoch is None else _expected_policy_epoch
     if _CATALOG_LOCK.locked():
         return load_catalog(cache_dir)
     async with _CATALOG_LOCK:
         catalog = load_catalog(cache_dir)
         candidates = select_label_candidates(
-            states,
-            cache_dir=cache_dir,
-            score_by_entity=score_by_entity,
-            force=force,
+            states, cache_dir=cache_dir, score_by_entity=score_by_entity, force=force, bindings=bindings
         )
         if not candidates or not config.anthropic_api_key:
             return catalog
-        if _expected_policy_epoch is not None and _expected_policy_epoch != _generation_policy_epoch:
+        if policy_epoch != _generation_policy_epoch:
             return catalog
         try:
-            generated = await _call_anthropic_labels(candidates, config, role="fast")
-        except Exception as exc:
-            logger.warning("HA label generation failed; preserving existing catalog: %s", exc)
+            generated = await _call_anthropic_labels(candidates, config, role="fast", policy_epoch=policy_epoch)
+        except Exception:
+            logger.warning("HA label provider request failed; preserving existing catalog")
             return catalog
-        if _expected_policy_epoch is not None and _expected_policy_epoch != _generation_policy_epoch:
+        if policy_epoch != _generation_policy_epoch:
             return catalog
 
         by_entity = {candidate.entity_id: candidate for candidate in candidates}
@@ -626,11 +566,33 @@ async def generate_label_catalog(
         return updated
 
 
+def _label_output_budget(candidate_count: int) -> int:
+    return max(1200, min(4000, 200 + 80 * max(1, candidate_count)))
+
+
+def _label_attempt_timeout(max_tokens: int) -> float:
+    """Per-attempt wall clock scaled to that attempt's token budget.
+
+    Same shape and reasoning as ``hosts/scriptwriter.py::_attempt_timeout``: at the
+    observed generation rate 1,200 tokens fits 45s, so a 4,000-token label request
+    needs proportionally longer or it dies by timeout before the model finishes.
+
+    One fixed ceiling shared by both attempts is the wrong shape here. It made the
+    half-batch retry dead on arrival whenever the first attempt spent most of the
+    budget: the retry would issue its request, succeed, and have its labels thrown
+    away by the expiring shared deadline. Bounding each attempt separately keeps
+    the whole call bounded too, because ``max_retries=0`` means one HTTP attempt
+    per request and the loop makes at most two.
+    """
+    return max(45.0, min(120.0, 45.0 * max_tokens / 1200))
+
+
 async def _call_anthropic_labels(
     candidates: list[LabelCandidate],
     config: StationConfig,
     *,
     role: str,
+    policy_epoch: int,
 ) -> list[dict]:
     """Ask the fast Anthropic model for Italian/English labels."""
     from anthropic import AsyncAnthropic
@@ -638,24 +600,51 @@ async def _call_anthropic_labels(
     model = _resolve_anthropic_fast_model(config)
     if not model:
         return []
-    client = AsyncAnthropic(api_key=config.anthropic_api_key)
-    prompt_payload = [candidate.metadata for candidate in candidates]
-    prompt = (
-        "Generate concise home-automation labels for an Italian radio host prompt. "
-        "Return only JSON with a labels array. Each item must contain entity_id, "
-        "label_it, and label_en. Do not include raw entity IDs in labels.\n\n"
-        + json.dumps({"entities": prompt_payload}, ensure_ascii=False, sort_keys=True)
-    )
-    # Cap the request: this is a background labeling call that should finish in
-    # seconds. The SDK default is 10 minutes, which would hold _CATALOG_LOCK and
-    # block future refreshes if the API stalls.
-    response = await client.with_options(timeout=45.0).messages.create(
-        model=model,
-        max_tokens=1200,
-        system="You label Home Assistant entities safely and concisely.",
-        messages=[{"role": "user", "content": prompt}],
-    )
-    return _parse_label_payload(_response_text(response))
+    # SDK retries would multiply the per-request timeout below, and this call runs
+    # while _CATALOG_LOCK is held: anthropic's default max_retries=2 lets one
+    # messages.create run about three timeouts long. With retries off each request
+    # is a single HTTP attempt under its own deadline, and the loop makes at most
+    # two, so the whole call stays bounded. A transient provider failure costs one
+    # poll interval, because the caller keeps the existing catalog. The client is
+    # closed on every path, so a cancelled attempt cannot abandon a live socket in
+    # a pool nothing reaps.
+    batch = candidates
+    async with AsyncAnthropic(api_key=config.anthropic_api_key, max_retries=0) as client:
+        for attempt in range(2):
+            prompt = (
+                "Generate concise home-automation labels for an Italian radio host prompt. "
+                "Return only JSON with a labels array. Each item must contain entity_id, "
+                "label_it, and label_en. Do not include raw entity IDs in labels.\n\n"
+                + json.dumps({"entities": [c.metadata for c in batch]}, ensure_ascii=False, sort_keys=True)
+            )
+            # Every submission, including a smaller retry, belongs to the original
+            # privacy generation. A late result must never restore permission.
+            if policy_epoch != _generation_policy_epoch:
+                return []
+            output_budget = _label_output_budget(len(batch))
+            attempt_deadline = _label_attempt_timeout(output_budget)
+            # Per attempt, not shared: a shared deadline let a slow first attempt
+            # expire while the half-batch retry was mid-flight, throwing away labels
+            # the retry had already produced. The SDK timeout is the same value; the
+            # asyncio one is the in-process guarantee that _CATALOG_LOCK is released
+            # even if the transport never returns.
+            async with asyncio.timeout(attempt_deadline):
+                response = await client.with_options(timeout=attempt_deadline).messages.create(
+                    model=model,
+                    max_tokens=output_budget,
+                    system="You label Home Assistant entities safely and concisely.",
+                    messages=[{"role": "user", "content": prompt}],
+                )
+            if policy_epoch != _generation_policy_epoch:
+                return []
+            if getattr(response, "stop_reason", None) != "max_tokens":
+                return _parse_label_payload(_response_text(response))
+            logger.warning("HA label output truncated: attempt=%d candidates=%d", attempt + 1, len(batch))
+            if attempt == 0 and len(batch) > 1:
+                batch = batch[: len(batch) // 2]
+            else:
+                return []
+    return []
 
 
 def _parse_label_payload(text: str) -> list[dict]:

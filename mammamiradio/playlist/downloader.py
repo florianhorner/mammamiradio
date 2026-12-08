@@ -6,23 +6,28 @@ import asyncio
 import importlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from functools import partial
 from itertools import islice
 from pathlib import Path
 from types import ModuleType
-from typing import Literal
+from typing import Any, Literal
 
 from mammamiradio.audio.admission import ffmpeg_slot
 from mammamiradio.core.models import Track
 from mammamiradio.core.path_safety import safe_path_within
+from mammamiradio.playlist.music_admission import REFERENCE_SINGLE_TRACK_SEC
 
 logger = logging.getLogger(__name__)
+
+VALIDATION_PROBE_TIMEOUT_REASON = "ffprobe timed out"
+VALIDATION_PROBE_START_FAILURE_PREFIX = "ffprobe failed to start:"
 
 # Files that must never be evicted from the cache directory
 _CACHE_PROTECTED = {
@@ -39,9 +44,23 @@ _EXTERNAL_MEDIA_SOURCES = frozenset({"youtube", "classic"})
 # Per-socket-operation timeout for yt-dlp network reads. Python's urllib has no
 # default socket timeout — without this a stalled YouTube socket blocks a
 # download thread forever, leaking a slot from the shared run_in_executor pool
-# the audio pipeline also uses. Pairs with the `throttled_rate` opt, which
-# already bounds slow-but-alive transfers.
+# the audio pipeline also uses. yt-dlp ignores unknown option keys, so the old
+# `throttled_rate` key never bounded slow transfers. Do not add
+# `throttledratelimit`: yt-dlp then re-extracts in an uncapped loop whenever a
+# download is slow.
 _YTDLP_SOCKET_TIMEOUT_SEC = 30
+
+# yt-dlp `live_status` values that are not a finished recording: live now,
+# scheduled, or just ended and not yet processed into a normal video. None of
+# them downloads as a song; a live one can run until the station restarts.
+_LIVE_STATUSES = frozenset({"is_live", "is_upcoming", "post_live"})
+
+# An extract more than this many times the track's own length is plainly not
+# the song the track describes (an hour-long compilation, a mix). Generous on
+# purpose: callers that know the station's music window pass it as
+# ``longform_threshold_sec``, which tightens this cap, and the admission
+# envelope still judges the finished file.
+_EXTRACT_DURATION_MAX_MULTIPLE = 4
 
 # Canonical YouTube video-id shape (11 chars, base64url alphabet). Single source
 # of truth for both the search-result filter (below) and the add-external payload
@@ -143,9 +162,14 @@ def clear_rejected_cache_keys() -> None:
     _REJECTED_CACHE_KEYS.clear()
 
 
-def validate_download(filepath: Path, *, background: bool = False) -> tuple[bool, str]:
-    """Quickly reject partial/corrupt downloads before expensive normalization."""
-    min_size_bytes = 500 * 1024
+def validate_download(
+    filepath: Path, *, background: bool = False, min_size_bytes: int = 500 * 1024
+) -> tuple[bool, str]:
+    """Reject corrupt or short audio before normalization.
+
+    Originals retain the acquisition-size floor. Processed callers may lower
+    that floor for a different bitrate; probing and the duration floor remain.
+    """
     try:
         size = filepath.stat().st_size
     except OSError as exc:
@@ -159,9 +183,9 @@ def validate_download(filepath: Path, *, background: bool = False) -> tuple[bool
         with ffmpeg_slot(background=background):
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired:
-        return False, "ffprobe timed out"
+        return False, VALIDATION_PROBE_TIMEOUT_REASON
     except OSError as exc:
-        return False, f"ffprobe failed to start: {exc}"
+        return False, f"{VALIDATION_PROBE_START_FAILURE_PREFIX} {exc}"
     if result.returncode != 0:
         return False, "ffprobe failed"
 
@@ -245,33 +269,43 @@ def evict_cache_lru(
     # Within each group, oldest-by-atime first, so a cold or stale-chain-version bake goes
     # before a hot one and a file that is about to play is the least likely to be removed
     # mid-stream (matching the long-standing norm_ safety baseline).
-    regular = []
-    processed = []
+    # Each candidate is stat'ed exactly once, here. Other tasks rename and remove
+    # cache files while this runs in a worker thread, so a file listed by the glob
+    # may be gone a moment later: skip it instead of failing the whole pass.
+    regular: list[tuple[float, int, Path]] = []
+    processed: list[tuple[float, int, Path]] = []
     for f in cache_dir.glob("*.mp3"):
         if f.name in _CACHE_PROTECTED:
             continue
         if f.name in protected_names:
             continue
+        try:
+            st = f.stat()
+        except OSError:
+            continue
+        entry = (st.st_atime, st.st_size, f)
         if f.name.startswith(("norm_", "fm_")):
-            processed.append(f)
+            processed.append(entry)
         else:
-            regular.append(f)
-    regular.sort(key=lambda f: f.stat().st_atime)
-    processed.sort(key=lambda f: f.stat().st_atime)
+            regular.append(entry)
+    regular.sort(key=lambda entry: entry[0])
+    processed.sort(key=lambda entry: entry[0])
     mp3_files = regular + processed
 
-    total_bytes = sum(f.stat().st_size for f in mp3_files)
+    total_bytes = sum(size for _atime, size, _f in mp3_files)
     max_bytes = max_size_mb * 1024 * 1024
     evicted = 0
 
-    for f in mp3_files:
+    for _atime, size, f in mp3_files:
         if total_bytes <= max_bytes:
             break
-        size = f.stat().st_size
         try:
             f.unlink()
             total_bytes -= size
             evicted += 1
+        except FileNotFoundError:
+            # Already gone: its bytes no longer count against the cache.
+            total_bytes -= size
         except OSError as exc:
             logger.warning("Cache eviction failed for %s: %s", f.name, exc)
 
@@ -382,7 +416,77 @@ def _find_local(track: Track, music_dir: Path) -> Path | None:
     return None
 
 
-def _download_ytdlp(track: Track, cache_dir: Path) -> Path:
+class ExternalMediaRefusedError(RuntimeError):
+    """The extract was live or too long for one song; no audio was downloaded."""
+
+
+class ExternalMediaTooLongError(ExternalMediaRefusedError):
+    """The extract runs longer than the station's music window or far longer than its track."""
+
+
+def _refuse_live_or_overlong(
+    track: Track,
+    refusals: list[ExternalMediaRefusedError],
+    *,
+    longform_threshold_sec: float | None = None,
+) -> Callable[..., str | None]:
+    """Build the yt-dlp ``match_filter`` that turns down a live or wildly longer extract.
+
+    yt-dlp runs it on the extracted info before format selection, so a refusal
+    transfers no audio. Each refusal is also appended to ``refusals`` as the error
+    the caller raises: a live stream stays the base class, because it can become a
+    normal video later, while a long result is final. A station window, when the
+    caller has one, can only tighten the 4x cap.
+    """
+    reference_sec = max(_claimed_track_sec(track), REFERENCE_SINGLE_TRACK_SEC)
+    limit_sec = reference_sec * _EXTRACT_DURATION_MAX_MULTIPLE
+    if longform_threshold_sec is not None and longform_threshold_sec > 0:
+        limit_sec = min(limit_sec, longform_threshold_sec)
+
+    # yt-dlp also passes ``incomplete=``; the verdict does not depend on it.
+    def match_filter(info: dict[str, Any], **_: Any) -> str | None:
+        refusal: ExternalMediaRefusedError
+        if info.get("is_live") or info.get("live_status") in _LIVE_STATUSES:
+            refusal = ExternalMediaRefusedError("refused a live stream before download")
+        else:
+            duration = info.get("duration")
+            if isinstance(duration, float) and not math.isfinite(duration):
+                return None
+            if not isinstance(duration, int | float) or duration <= limit_sec:
+                return None
+            refusal = ExternalMediaTooLongError(
+                f"refused a result running {_clock(duration)} before download (limit {_clock(limit_sec)})"
+            )
+        refusals.append(refusal)
+        return str(refusal)
+
+    return match_filter
+
+
+def _claimed_track_sec(track: Track) -> float:
+    """The track's recorded length in seconds, or 0 when missing or malformed.
+
+    ``/api/playlist/add`` stores the posted ``duration_ms`` unchecked, so a
+    string, NaN, huge, or negative value must not break the refusal limit.
+    """
+    try:
+        seconds = float(track.duration_ms) / 1000
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return seconds if math.isfinite(seconds) and seconds > 0 else 0.0
+
+
+def _clock(seconds: float) -> str:
+    whole = int(seconds)
+    return f"{whole // 60}:{whole % 60:02d}"
+
+
+def _download_ytdlp(
+    track: Track,
+    cache_dir: Path,
+    *,
+    longform_threshold_sec: float | None = None,
+) -> Path:
     """Download the best-effort public audio match for a track via yt-dlp."""
     yt_dlp = _load_external_media_module()
 
@@ -392,11 +496,15 @@ def _download_ytdlp(track: Track, cache_dir: Path) -> Path:
         query = f"https://www.youtube.com/watch?v={track.youtube_id}"
     else:
         query = f"ytsearch1:{track.artist} {track.title} official audio"
+    refusals: list[ExternalMediaRefusedError] = []
+    match_filter = _refuse_live_or_overlong(track, refusals, longform_threshold_sec=longform_threshold_sec)
     ytdlp_tmp = cache_dir / ".ytdlp_tmp" / track.cache_key
     ytdlp_tmp.mkdir(parents=True, exist_ok=True)
     opts = {
         "format": "bestaudio/best",
-        "outtmpl": str(cache_dir / f"{track.cache_key}.%(ext)s"),
+        # Relative to `paths`: an absolute template makes yt-dlp ignore both
+        # paths, and a failed download then strands `.part` files in the cache.
+        "outtmpl": f"{track.cache_key}.%(ext)s",
         "postprocessors": [
             {
                 "key": "FFmpegExtractAudio",
@@ -407,12 +515,29 @@ def _download_ytdlp(track: Track, cache_dir: Path) -> Path:
         "quiet": True,
         "no_warnings": True,
         "noprogress": True,
-        "abort_on_unavailable_fragments": True,
+        # Fail on a missing HLS/DASH fragment instead of skipping it: a skipped
+        # fragment still passes the duration and silence checks and airs as a
+        # jump, while a failed download only makes the producer pick another
+        # track. `abort_on_unavailable_fragments` is only a CLI flag name;
+        # yt-dlp never reads it as an option key. The fragment retry only covers
+        # a 4xx answer; a 5xx, a dropped connection, or a cut-off response fails
+        # at once, because `retries` is unset.
+        "skip_unavailable_fragments": False,
+        "fragment_retries": 1,
         "socket_timeout": _YTDLP_SOCKET_TIMEOUT_SEC,  # fail a stalled socket, never hang
-        "throttled_rate": 100_000,  # re-extract URLs if speed drops below 100 KB/s
-        "check_formats": True,  # verify formats are downloadable before selecting
+        # Test only the format being downloaded. True test-downloads every
+        # format (175 for one video).
+        "check_formats": "selected",
         "concurrent_fragment_downloads": 2,  # parallel fragment downloads
-        "paths": {"temp": str(ytdlp_tmp)},  # atomic: fragments in temp, move on completion
+        # Atomic: work files stay in temp (removed below), and only the
+        # finished file moves into the cache. yt-dlp joins a relative temp
+        # path onto home, so temp is given relative to it; that also holds when
+        # the cache directory itself is relative (the standalone default).
+        "paths": {"home": str(cache_dir), "temp": str(Path(".ytdlp_tmp") / track.cache_key)},
+        # One video per query: a multi-camera video would otherwise expand into
+        # sibling feeds that all write the same cache file.
+        "noplaylist": True,
+        "match_filter": match_filter,
     }
 
     try:
@@ -422,9 +547,11 @@ def _download_ytdlp(track: Track, cache_dir: Path) -> Path:
         shutil.rmtree(ytdlp_tmp, ignore_errors=True)
 
     out_path = cache_dir / f"{track.cache_key}.mp3"
-    if not out_path.exists():
-        raise FileNotFoundError(f"Download failed for {track.display}")
-    return out_path
+    if out_path.exists():
+        return out_path
+    if refusals:
+        raise refusals[0]
+    raise FileNotFoundError(f"Download failed for {track.display}")
 
 
 def _load_external_media_module() -> ModuleType:
@@ -555,7 +682,14 @@ def has_fresh_concrete_track_source(track: Track, cache_dir: Path, music_dir: Pa
         return False
 
 
-def _download_sync(track: Track, cache_dir: Path, music_dir: Path, *, background: bool = False) -> Path:
+def _download_sync(
+    track: Track,
+    cache_dir: Path,
+    music_dir: Path,
+    *,
+    background: bool = False,
+    longform_threshold_sec: float | None = None,
+) -> Path:
     """Resolve a track from cache, local files, yt-dlp, or an unavailable marker."""
     if track.source == "jamendo":
         raise RuntimeError("persistent Jamendo track acquisition is retired")
@@ -566,7 +700,7 @@ def _download_sync(track: Track, cache_dir: Path, music_dir: Path, *, background
     # 3. Try yt-dlp (opt-in only, disabled by default for copyright safety)
     if _ytdlp_enabled():
         try:
-            return _download_ytdlp(track, cache_dir)
+            return _download_ytdlp(track, cache_dir, longform_threshold_sec=longform_threshold_sec)
         except Exception as e:
             reason = f"yt-dlp failed: {e}"
             logger.warning("yt-dlp failed for %s: %s — marking track unavailable", track.display, e)
@@ -577,7 +711,13 @@ def _download_sync(track: Track, cache_dir: Path, music_dir: Path, *, background
         return _failed_download_path(track, cache_dir, reason)
 
 
-def _download_external_sync(track: Track, cache_dir: Path, music_dir: Path) -> Path:
+def _download_external_sync(
+    track: Track,
+    cache_dir: Path,
+    music_dir: Path,
+    *,
+    longform_threshold_sec: float | None = None,
+) -> Path:
     """Resolve an explicit external request without a silent fallback."""
     if track.local_path is not None:
         attached = (
@@ -605,7 +745,7 @@ def _download_external_sync(track: Track, cache_dir: Path, music_dir: Path) -> P
         logger.info("Cache hit: %s", track.display)
         return out_path
 
-    return _download_ytdlp(track, cache_dir)
+    return _download_ytdlp(track, cache_dir, longform_threshold_sec=longform_threshold_sec)
 
 
 YtdlpSearchStatus = Literal["ok", "disabled", "unavailable", "failed"]
@@ -711,17 +851,34 @@ def search_ytdlp_metadata(query: str, max_results: int = 5) -> list[dict]:
 
 
 async def download_track(
-    track: Track, cache_dir: Path, music_dir: Path | None = None, *, background: bool = False
+    track: Track,
+    cache_dir: Path,
+    music_dir: Path | None = None,
+    *,
+    background: bool = False,
+    longform_threshold_sec: float | None = None,
 ) -> Path:
     """Run the synchronous download fallback chain off the event loop."""
-    loop = asyncio.get_running_loop()
     _music_dir = music_dir or Path(os.getenv("MAMMAMIRADIO_MUSIC_DIR", "music"))
-    download_fn = partial(_download_sync, track, cache_dir, _music_dir, background=background)
-    return await loop.run_in_executor(None, download_fn)
+    return await asyncio.to_thread(
+        _download_sync,
+        track,
+        cache_dir,
+        _music_dir,
+        background=background,
+        longform_threshold_sec=longform_threshold_sec,
+    )
 
 
-async def download_external_track(track: Track, cache_dir: Path, music_dir: Path | None = None) -> Path:
+async def download_external_track(
+    track: Track,
+    cache_dir: Path,
+    music_dir: Path | None = None,
+    *,
+    longform_threshold_sec: float | None = None,
+) -> Path:
     """Download an explicit external request, raising on failure instead of returning silence."""
-    loop = asyncio.get_running_loop()
     _music_dir = music_dir or Path(os.getenv("MAMMAMIRADIO_MUSIC_DIR", "music"))
-    return await loop.run_in_executor(None, _download_external_sync, track, cache_dir, _music_dir)
+    return await asyncio.to_thread(
+        _download_external_sync, track, cache_dir, _music_dir, longform_threshold_sec=longform_threshold_sec
+    )

@@ -22,6 +22,13 @@ def test_admin_browser_smoke_contract_is_bounded() -> None:
     runner = RUNNER.read_text(encoding="utf-8")
     for needle in (
         "page.setDefaultTimeout(5000)",
+        "leaving replay did not restore saved completion",
+        "Jamendo setup escaped Rotazione",
+        "repeated Undo sent deletion requests",
+        "missing Undo helper deleted a segment",
+        "toast overflow committed a cancelled removal",
+        "expired removal did not commit exactly one stable ID",
+        "Mac admin flow lost its responsive hierarchy",
         "building ahead · station paused",
         "building ahead · waiting for listeners",
         "healthy Resume sent anything other than one normal /api/resume request",
@@ -127,10 +134,12 @@ def test_admin_browser_smoke_contract_is_bounded() -> None:
         "same-page privacy save failure disappeared",
         "forced colors hid setup status glyphs",
         "local library row did not report active tracks",
-        "local library row did not show the configured music folder",
+        "local library row did not lead with the music place",
+        "local library place and state did not render on separate lines",
         "local library row hid scan counts",
         "local library row lost its explicit scan action",
         "local library row rebuilt upload/delete controls",
+        "an unreadable music folder was mislabeled missing",
         "incomplete scan lost its recovery",
         "incomplete scan toast lost its recovery",
     ):

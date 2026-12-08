@@ -31,6 +31,8 @@ NoDerivatives or ShareAlike term can enter the bundle, and NoDerivatives is the
 clause that disqualifies otherwise-suitable tracks: every bundled derivative is
 normalized to a fixed loudness and re-encoded, which ND forbids distributing.
 
+That boundary is enforced by name in three places: `_require_attribution_only_license` in `mammamiradio/media/starter.py`, `_require_jamendo_attribution_license` in the acquire tool (`scripts/starter-catalog.py acquire`), and the manifest gate in `scripts/starter-catalog.py check`. A catalog row's `provider` field selects the acquisition path (`jamendo`, or Incompetech when absent); Incompetech is keyless, while Jamendo needs a client ID because its API is the only place the licence is published. Maintainers change the manifest, source evidence, human audition record, and media proof together and never substitute unverified demo or fallback music. The exact crate is additionally pinned by `LOCKED_TRACKS` in `tests/media/test_starter.py`, so swapping a track is a deliberate test change and can never happen silently.
+
 The single authority is
 `mammamiradio/assets/starter/catalog.json`. It records the source page, exact
 source and derivative hashes, ISRC, duration, license, attribution, acquisition
@@ -70,7 +72,8 @@ before tagging has moved.
 
 The ordinary pull-request gate runs one cold aarch64 launch in
 `.github/workflows/pi-smoke.yml`; it does not require physical-device receipts.
-Finalize version, changelogs, and the V2 preship receipt before recording.
+Finalize version, changelogs, and all other cut content before recording.
+Review-receipt admission is retired; historical files do not need refreshing.
 For a stable release, start from the exact clean commit running on Home
 Assistant Green and record twenty cold runs locally on that device:
 
@@ -102,9 +105,16 @@ Files in the configured local directory are labelled "Provided by the station
 operator" in listener credits. They receive no clearance badge or implied
 license, and upgrades never delete them.
 
-The supplied Home Assistant and Docker containers use `/data/music`; source
-checkouts use `./music`. The scanner runs every minute; use **Rotazione → Local
-music → Scan now** for an immediate refresh.
+The Home Assistant app reads the Media panel folder named by Music folder
+(default `mammamiradio`) when Home Assistant mounts Media, and `/data/music`
+otherwise. Songs in the Media panel are outside the app backup. A Home Assistant
+backup includes local Media songs when that backup includes Media; back up a
+NAS library separately. `/data/music` stays in the app backup. The supplied
+Docker container uses `/data/music`. Source checkouts use `./music`. The
+scanner runs every minute; use **Rotazione → Local music → Scan now** for an
+immediate refresh.
+If Media is not mounted and `/data` cannot be written, the app's
+`/tmp/mammamiradio-data/music` fallback is not persisted in either backup.
 
 Discovery recursively accepts MP3, M4A, MP4 audio, AAC, FLAC, OGG, Opus, and WAV.
 
@@ -168,7 +178,7 @@ opens the visible chart controls in **Rotazione**. Saving applies live and does
 not restart or interrupt the station. A client ID saved by an older version is
 imported to owner-only secrets where possible, remains disabled, and requires a
 fresh acknowledgement before use. The admin UI never echoes the ID. Bundled
-users see **Use own ID**; **Replace** and **Clear** appear only after an operator
+users see **Use my Jamendo ID**; **Replace my Jamendo ID** and **Remove my Jamendo ID** appear only after an operator
 ID is saved.
 
 The transient boundary is deliberately narrow:

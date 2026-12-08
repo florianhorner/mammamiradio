@@ -66,11 +66,14 @@ def _stub_provider_verdict():
 )
 def test_http_dependency_loggers_default_to_warning_with_env_override(monkeypatch, env_value, expected_level):
     """Dependency logs never expose query-string credentials at INFO or DEBUG."""
-    original_levels = {logger_name: logging.getLogger(logger_name).level for logger_name in ("httpx", "httpcore")}
+    original_levels = {
+        logger_name: logging.getLogger(logger_name).level
+        for logger_name in ("httpx", "httpcore", "httpx2", "httpcore2")
+    }
     try:
         from mammamiradio.main import _configure_http_logging
 
-        for logger_name in ("httpx", "httpcore"):
+        for logger_name in ("httpx", "httpcore", "httpx2", "httpcore2"):
             logging.getLogger(logger_name).setLevel(logging.NOTSET)
 
         if env_value is None:
@@ -80,8 +83,8 @@ def test_http_dependency_loggers_default_to_warning_with_env_override(monkeypatc
 
         _configure_http_logging()
 
-        assert logging.getLogger("httpx").level == expected_level
-        assert logging.getLogger("httpcore").level == expected_level
+        for logger_name in ("httpx", "httpcore", "httpx2", "httpcore2"):
+            assert logging.getLogger(logger_name).level == expected_level
     finally:
         for logger_name, level in original_levels.items():
             logging.getLogger(logger_name).setLevel(level)
@@ -93,16 +96,19 @@ def test_module_import_applies_http_logging_configuration(monkeypatch):
 
     import mammamiradio.main
 
-    original_levels = {logger_name: logging.getLogger(logger_name).level for logger_name in ("httpx", "httpcore")}
+    original_levels = {
+        logger_name: logging.getLogger(logger_name).level
+        for logger_name in ("httpx", "httpcore", "httpx2", "httpcore2")
+    }
     try:
-        for logger_name in ("httpx", "httpcore"):
+        for logger_name in ("httpx", "httpcore", "httpx2", "httpcore2"):
             logging.getLogger(logger_name).setLevel(logging.NOTSET)
         monkeypatch.setenv("MAMMAMIRADIO_HTTP_LOG_LEVEL", "DEBUG")
 
         importlib.reload(mammamiradio.main)
 
-        assert logging.getLogger("httpx").level == logging.WARNING
-        assert logging.getLogger("httpcore").level == logging.WARNING
+        for logger_name in ("httpx", "httpcore", "httpx2", "httpcore2"):
+            assert logging.getLogger(logger_name).level == logging.WARNING
     finally:
         for logger_name, level in original_levels.items():
             logging.getLogger(logger_name).setLevel(level)
@@ -253,7 +259,7 @@ async def test_startup_cold_install_stays_narrow_after_database_created_and_rest
     assert preflight.database_preexisted is False
     assert load_legacy_home_database_preflight_v1(config.cache_dir / "mammamiradio.db") == preflight
     assert app.state.station_state.home_authorization.mode is HomeAuthorizationMode.NARROW
-    assert app.state.station_state.home_entity_ids_observer is None
+    assert not hasattr(app.state.station_state, "home_entity_ids_observer")
 
 
 @pytest.mark.asyncio
@@ -291,10 +297,10 @@ async def test_startup_contains_legacy_external_media_reconciliation_failure(tmp
 
 
 @pytest.mark.asyncio
-async def test_startup_preexisting_database_gets_legacy_bridge_and_metadata_only_provenance(tmp_path):
+async def test_startup_existing_database_without_profile_keeps_home_off(tmp_path):
     from mammamiradio.core.models import Track
     from mammamiradio.home.authorization import HomeAuthorizationMode
-    from mammamiradio.home.migration import LEGACY_HOME_MANIFEST_V1, load_legacy_home_provenance_v1
+    from mammamiradio.home.migration import load_legacy_home_provenance_v1
 
     config = _privacy_startup_config(tmp_path)
     config.cache_dir.mkdir(parents=True)
@@ -311,17 +317,12 @@ async def test_startup_preexisting_database_gets_legacy_bridge_and_metadata_only
 
         await startup()
 
+    await _adopt_private_home()
     state = app.state.station_state
-    assert state.home_authorization.mode is HomeAuthorizationMode.LEGACY
-    assert state.home_entity_ids_observer is not None
-    state.home_entity_ids_observer(LEGACY_HOME_MANIFEST_V1.entity_ids)
-    await app.state.legacy_home_provenance_task
-    provenance = load_legacy_home_provenance_v1(
-        config.cache_dir / "state",
-        config.cache_dir / "mammamiradio.db",
-    )
-    assert provenance is not None
-    assert provenance.manifest_digest == LEGACY_HOME_MANIFEST_V1.entity_id_digest
+    assert state.home_authorization.mode is HomeAuthorizationMode.NARROW
+    assert state.home_compatibility_status == "needs_consent"
+    assert config.homeassistant.context_enabled is False
+    assert load_legacy_home_provenance_v1(config.cache_dir / "state", config.cache_dir / "mammamiradio.db") is None
 
 
 @pytest.mark.asyncio
@@ -381,7 +382,7 @@ async def test_first_listen_existing_addon_omission_restores_legacy_on_only_afte
     config.is_addon = True
     config.homeassistant.context_enabled = True
     config.cache_dir.mkdir(parents=True)
-    (config.cache_dir / "mammamiradio.db").touch()
+    _seed_private_home(config, monkeypatch)
     tracks = [Track(title="Song", artist="Art", duration_ms=1000, spotify_id="t1")]
     coordinator = MagicMock()
     producer_ready = asyncio.Event()
@@ -408,6 +409,7 @@ async def test_first_listen_existing_addon_omission_restores_legacy_on_only_afte
         from mammamiradio.main import app, startup
 
         await startup()
+        await _adopt_private_home()
         await app.state.first_listen_origin_task
 
     assert app.state.first_listen_install_origin.status is FirstListenInstallOriginStatus.EXISTING
@@ -441,7 +443,7 @@ async def test_existing_install_omitted_context_choice_preserves_evening_ledger(
     (config.cache_dir / "mammamiradio.db").touch()
     seed = EveningLedger()
     seed.buckets["legacy-home-event"] = GagBucket(
-        "switch.kitchen",
+        "switch.example_kitchen",
         "Kitchen",
         "off",
         "on",
@@ -471,7 +473,7 @@ async def test_existing_install_omitted_context_choice_preserves_evening_ledger(
 
     assert app.state.first_listen_install_origin.status is FirstListenInstallOriginStatus.EXISTING
     assert app.state.first_listen_receipt_load_status is FirstListenReceiptLoadStatus.MISSING
-    assert config.homeassistant.context_enabled is True
+    assert config.homeassistant.context_enabled is False
     assert app.state.home_context_off_ledger_persist_task is None
     assert "legacy-home-event" in app.state.station_state.evening_ledger.buckets
     assert "legacy-home-event" in EveningLedger.load(config.cache_dir).buckets
@@ -493,7 +495,7 @@ async def test_explicit_context_off_purges_evening_ledger_after_audio_tasks(tmp_
     (config.cache_dir / "mammamiradio.db").touch()
     seed = EveningLedger()
     seed.buckets["private-home-event"] = GagBucket(
-        "switch.kitchen",
+        "switch.example_kitchen",
         "Kitchen",
         "off",
         "on",
@@ -558,7 +560,7 @@ async def test_explicit_context_off_ledger_save_failure_stays_fail_closed(tmp_pa
     config.cache_dir.mkdir(parents=True)
     seed = EveningLedger()
     seed.buckets["private-home-event"] = GagBucket(
-        "switch.kitchen",
+        "switch.example_kitchen",
         "Kitchen",
         "off",
         "on",
@@ -611,7 +613,7 @@ async def test_explicit_context_off_ledger_save_is_drained_when_shutdown_cancels
     config.cache_dir.mkdir(parents=True)
     seed = EveningLedger()
     seed.buckets["private-home-event"] = GagBucket(
-        "switch.kitchen",
+        "switch.example_kitchen",
         "Kitchen",
         "off",
         "on",
@@ -869,16 +871,17 @@ async def test_first_listen_explicit_keep_off_wins_over_late_existing_install_mi
     from mammamiradio.core.first_listen import FirstListenInstallOriginStatus
     from mammamiradio.core.models import Track
     from mammamiradio.main import migrate_first_listen_install_origin as real_migrate
+    from mammamiradio.web import streamer
 
     config = _privacy_startup_config(tmp_path)
     config.is_addon = True
     config.homeassistant.context_enabled = True
-    config.cache_dir.mkdir(parents=True)
-    (config.cache_dir / "mammamiradio.db").touch()
+    _seed_private_home(config, monkeypatch)
     tracks = [Track(title="Song", artist="Art", duration_ms=1000, spotify_id="t1")]
     migration_entered = asyncio.Event()
     allow_migration = asyncio.Event()
     monkeypatch.delenv("MAMMAMIRADIO_HA_CONTEXT_ENABLED", raising=False)
+    monkeypatch.setattr(streamer, "_persist_home_context_choice", AsyncMock())
 
     async def migrate(*args, **kwargs):
         migration_entered.set()
@@ -897,13 +900,15 @@ async def test_first_listen_explicit_keep_off_wins_over_late_existing_install_mi
 
         await startup()
         await migration_entered.wait()
-        app.state.home_context_choice_explicit = True
-        config.homeassistant.context_enabled = False
+        await streamer._apply_home_context_choice(app.state, enabled=False)
         allow_migration.set()
         await app.state.first_listen_origin_task
+        assert app.state.station_state.home_context_requested is False
+        await _adopt_private_home()
 
     assert app.state.first_listen_install_origin.status is FirstListenInstallOriginStatus.EXISTING
     assert config.homeassistant.context_enabled is False
+    assert app.state.station_state.home_context_requested is False
     assert app.state.home_context_choice_explicit is True
 
 
@@ -928,6 +933,7 @@ async def test_first_listen_explicit_context_choice_wins_on_fresh_addon(tmp_path
         from mammamiradio.main import app, startup
 
         await startup()
+        await _adopt_private_home()
         await app.state.first_listen_origin_task
 
     assert app.state.first_listen_install_origin.status is FirstListenInstallOriginStatus.FRESH
@@ -936,7 +942,7 @@ async def test_first_listen_explicit_context_choice_wins_on_fresh_addon(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_startup_legacy_with_ha_and_anthropic_logs_label_generation_notice(tmp_path, caplog):
+async def test_startup_legacy_with_ha_and_anthropic_logs_label_generation_notice(tmp_path, caplog, monkeypatch):
     """A legacy install with HA + Anthropic configured logs the label-generation
     metadata notice; narrow installs never reach that gated line."""
     from mammamiradio.core.models import Track
@@ -944,7 +950,7 @@ async def test_startup_legacy_with_ha_and_anthropic_logs_label_generation_notice
 
     config = _privacy_startup_config(tmp_path)
     config.cache_dir.mkdir(parents=True)
-    (config.cache_dir / "mammamiradio.db").touch()  # pre-existing DB => legacy bridge
+    _seed_private_home(config, monkeypatch)
     config.homeassistant.enabled = True
     config.ha_token = "ha-token"
     config.anthropic_api_key = "sk-test"
@@ -960,6 +966,7 @@ async def test_startup_legacy_with_ha_and_anthropic_logs_label_generation_notice
         from mammamiradio.main import app, startup
 
         await startup()
+        await _adopt_private_home()
 
     assert app.state.station_state.home_authorization.mode is HomeAuthorizationMode.LEGACY
     assert "Label generation sends entity metadata" in caplog.text
@@ -1211,67 +1218,8 @@ async def test_startup_invalid_database_origin_fails_narrow_without_repairing_si
         await startup()
 
     assert app.state.station_state.home_authorization.mode is HomeAuthorizationMode.NARROW
-    assert app.state.station_state.home_entity_ids_observer is None
+    assert not hasattr(app.state.station_state, "home_entity_ids_observer")
     assert not preflight_path(config.cache_dir / "state").exists()
-
-
-@pytest.mark.asyncio
-async def test_startup_provenance_observer_runs_fsync_work_off_event_loop(tmp_path):
-    import threading
-
-    from mammamiradio.core.models import Track
-    from mammamiradio.home.migration import LEGACY_HOME_MANIFEST_V1
-
-    config = _privacy_startup_config(tmp_path)
-    config.cache_dir.mkdir(parents=True)
-    (config.cache_dir / "mammamiradio.db").touch()
-    tracks = [Track(title="Song", artist="Art", duration_ms=1000, spotify_id="t1")]
-    started = threading.Event()
-    release = threading.Event()
-    seal_calls = 0
-
-    def _slow_seal(*_args, **_kwargs):
-        nonlocal seal_calls
-        seal_calls += 1
-        if seal_calls > 1:
-            return None
-        started.set()
-        release.wait(timeout=2.0)
-        raise RuntimeError("disk fault")
-
-    with (
-        patch(f"{MODULE}.load_config", return_value=config),
-        patch(f"{MODULE}.read_persisted_source", return_value=None),
-        patch(f"{MODULE}.fetch_startup_playlist", return_value=(tracks, None, "")),
-        patch(f"{MODULE}.run_producer", new_callable=AsyncMock),
-        patch(f"{MODULE}.run_playback_loop", new_callable=AsyncMock),
-        patch(f"{MODULE}.seal_legacy_home_provenance_v1", side_effect=_slow_seal) as seal,
-    ):
-        from mammamiradio.main import app, startup
-
-        await startup()
-        observer = app.state.station_state.home_entity_ids_observer
-        assert observer is not None
-        observer(LEGACY_HOME_MANIFEST_V1.entity_ids)
-
-        assert await asyncio.to_thread(started.wait, 1.0)
-        task = app.state.legacy_home_provenance_task
-        observer(LEGACY_HOME_MANIFEST_V1.entity_ids)
-        assert app.state.legacy_home_provenance_task is task
-        assert not task.done()
-        assert task in app.state.background_tasks
-        # Event-loop work continues while the durability call is blocked in its thread.
-        await asyncio.sleep(0)
-        release.set()
-        await task
-        observer(LEGACY_HOME_MANIFEST_V1.entity_ids)
-        retry_task = app.state.legacy_home_provenance_task
-        assert retry_task is not task
-        await retry_task
-
-    assert task not in app.state.background_tasks
-    assert retry_task not in app.state.background_tasks
-    assert seal.call_count == 2
 
 
 @pytest.mark.asyncio
@@ -1663,7 +1611,7 @@ async def test_startup_wires_running_gag_policy_from_config():
     # Real lists (not Mock attrs) so the `... or None` translation is exercised.
     mock_config.running_gags.domain_allowlist = ["light"]
     mock_config.running_gags.entity_allowlist = []  # empty → None
-    mock_config.running_gags.entity_denylist = ["binary_sensor.flappy"]
+    mock_config.running_gags.entity_denylist = ["binary_sensor.example_flappy"]
 
     demo_tracks = [Track(title="Song", artist="Art", duration_ms=1000, spotify_id="t1")]
 
@@ -1687,7 +1635,7 @@ async def test_startup_wires_running_gag_policy_from_config():
         TEST_CACHE,
         domain_allowlist=["light"],
         entity_allowlist=None,
-        entity_denylist={"binary_sensor.flappy"},
+        entity_denylist={"binary_sensor.example_flappy"},
     )
 
 
@@ -1695,18 +1643,18 @@ async def test_startup_wires_running_gag_policy_from_config():
 async def test_startup_purges_running_gag_buckets_for_entities_muted_in_a_prior_session(tmp_path):
     """A bucket persisted before a mute (or from a session whose purge-on-mute
     save_if_dirty() failed) must not survive a restart and still be offerable
-    as a running gag (codex adversarial review)."""
+    as a running gag."""
     from mammamiradio.core.models import Track
     from mammamiradio.home.entity_policy import set_entity_muted
     from mammamiradio.home.evening_memory import EveningLedger, GagBucket
 
-    muted_id = "switch.bar_kaffeemaschine_steckdose"
+    muted_id = "switch.example_coffee_switch"
     set_entity_muted(tmp_path, muted_id, True, label="Coffee machine")
 
     seed_ledger = EveningLedger()
     seed_ledger.buckets["k"] = GagBucket(muted_id, "Coffee machine", "off", "on", count=3, last_ts=time.time())
     seed_ledger.buckets["other"] = GagBucket(
-        "switch.bad_gross_waschmaschine_steckdose", "Washer", "off", "on", count=3, last_ts=time.time()
+        "switch.example_laundry_switch", "Washer", "off", "on", count=3, last_ts=time.time()
     )
     seed_ledger._dirty = True
     seed_ledger.save_if_dirty(tmp_path)
@@ -1745,7 +1693,8 @@ async def test_startup_purges_running_gag_buckets_for_entities_muted_in_a_prior_
 
 
 @pytest.mark.asyncio
-async def test_startup_context_off_cannot_revive_latent_gags_when_resave_fails(tmp_path):
+@pytest.mark.parametrize("env_choice", [None, False])
+async def test_startup_context_off_cannot_revive_latent_gags_when_resave_fails(tmp_path, env_choice):
     """An off boot clears stale disk buckets in memory even when disk remains
     unwritable, so a later in-process enable cannot resurrect private events."""
     from mammamiradio.core.models import Track
@@ -1761,7 +1710,7 @@ async def test_startup_context_off_cannot_revive_latent_gags_when_resave_fails(t
 
     seed = EveningLedger()
     seed.buckets["private"] = GagBucket(
-        "switch.private_kitchen",
+        "switch.example_private_kitchen",
         "Private kitchen",
         "off",
         "on",
@@ -1774,7 +1723,7 @@ async def test_startup_context_off_cannot_revive_latent_gags_when_resave_fails(t
 
     with (
         patch(f"{MODULE}.load_config", return_value=config),
-        patch(f"{MODULE}._explicit_bool_env", return_value=False),
+        patch(f"{MODULE}._explicit_bool_env", return_value=env_choice),
         patch(f"{MODULE}.read_persisted_source", return_value=None),
         patch(f"{MODULE}.fetch_startup_playlist", return_value=(tracks, None, "")),
         patch(f"{MODULE}.run_producer", new_callable=AsyncMock),
@@ -1786,6 +1735,7 @@ async def test_startup_context_off_cannot_revive_latent_gags_when_resave_fails(t
         await startup()
         await app.state.home_context_off_ledger_persist_task
 
+    assert app.state.home_context_choice_explicit is True
     ledger = app.state.station_state.evening_ledger
     assert ledger.buckets == {}
     # The no-op save models the prior persistence failure: stale data really
@@ -1974,6 +1924,153 @@ async def test_startup_prewarm_is_capped_to_two_on_addon(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "fresh",
+        "failed",
+        "raised",
+        "existing",
+        "stopped",
+        "handoff",
+        "keyed",
+        "italian",
+        "timeout",
+        "source_revision",
+        "chaos_cutover_epoch",
+        "continuity_epoch",
+        "stop_during_start",
+        "stop_resume",
+        "new_key",
+        "banter_rejected",
+        "revoked_during_banter",
+    ],
+)
+async def test_first_install_orders_the_recorded_show_without_blocking_other_starts(tmp_path, scenario):
+    from mammamiradio.core.models import Segment, SegmentType, Track
+    from mammamiradio.main import app, startup
+
+    config = _privacy_startup_config(tmp_path)
+    config.super_italian_mode = scenario == "italian"
+    config.pacing.lookahead_segments = 1
+    config.audio.bitrate = 192
+    config.cache_dir.mkdir(parents=True)
+    if scenario == "existing":
+        (config.cache_dir / "mammamiradio.db").touch()
+    if scenario == "stopped":
+        (config.cache_dir / "session_stopped.flag").touch()
+    gate, entered, producing = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    prepared = []
+    observed = []
+    admitted_late = []
+    keyed = scenario == "keyed"
+    bypass = scenario in {"existing", "stopped", "handoff", "keyed", "italian"}
+
+    async def music(queue, state, config, *, stale_check=None):
+        prepared.append("music")
+        entered.set()
+        await gate.wait()
+        if scenario == "failed":
+            return False
+        if scenario == "raised":
+            raise RuntimeError("prewarm failed")
+        # Model the real admission boundary: the fence is re-read AFTER the
+        # awaited render, not only before it. A late opening track must not
+        # land once ownership is revoked.
+        if stale_check is not None and stale_check() is not None:
+            admitted_late.append("music")
+            return False
+        await queue.put(Segment(type=SegmentType.MUSIC, path=tmp_path / "song.mp3"))
+        return True
+
+    async def speech(queue, state, config, *, stale_check):
+        if stale_check() is not None:
+            return False
+        if scenario == "banter_rejected":
+            # The break could not be rendered at all. The fence is clean, so
+            # this is the leg's own verdict rather than a revocation, and it
+            # still has to end the opening.
+            return False
+        prepared.append("banter")
+        if scenario == "revoked_during_banter":
+            # Ownership moved while the break rendered. The break itself is
+            # real and belongs on air; only what would follow it is revoked.
+            state.source_revision += 1
+        await queue.put(Segment(type=SegmentType.BANTER, path=tmp_path / "chair.mp3"))
+        return True
+
+    async def produce(queue, *_args, **_kwargs):
+        observed.extend(segment.type.value for segment in queue._queue)
+        producing.set()
+
+    def handoff(queue, *_):
+        if scenario == "handoff":
+            queue.put_nowait(Segment(type=SegmentType.MUSIC, path=tmp_path / "resume.mp3"))
+
+    with (
+        patch(f"{MODULE}.load_config", return_value=config),
+        patch(f"{MODULE}.has_script_llm", side_effect=lambda _: keyed),
+        patch(f"{MODULE}.read_persisted_source", return_value=None),
+        patch(
+            f"{MODULE}.fetch_startup_playlist",
+            return_value=([Track(title="Song", artist="A", duration_ms=180000)], None, ""),
+        ),
+        patch(f"{MODULE}._admit_restart_handoff", side_effect=handoff),
+        patch(f"{MODULE}.prewarm_first_segment", side_effect=music),
+        patch(f"{MODULE}.queue_first_listen_banter", side_effect=speech),
+        patch(f"{MODULE}.run_producer", side_effect=produce),
+        patch(f"{MODULE}.run_playback_loop", new_callable=AsyncMock),
+        patch(f"{MODULE}._FIRST_LISTEN_OPENING_WAIT_SECONDS", 0.02 if scenario == "timeout" else 15),
+    ):
+        await startup()
+        await asyncio.wait_for(entered.wait(), 2)
+        if bypass or scenario == "timeout":
+            await asyncio.wait_for(producing.wait(), 2)
+        else:
+            assert not producing.is_set(), "producer overtook the opening song"
+        if scenario in {"source_revision", "chaos_cutover_epoch", "continuity_epoch"}:
+            setattr(app.state.station_state, scenario, 1)
+        if scenario == "stop_resume":
+            app.state.station_state.session_stopped = True
+            app.state.station_state.continuity_epoch += 1
+            app.state.station_state.session_stopped = False
+        if scenario == "stop_during_start":
+            app.state.station_state.session_stopped = True
+        if scenario == "new_key":
+            keyed = True
+        gate.set()
+        await asyncio.wait_for(producing.wait(), 2)
+        await asyncio.gather(app.state.prewarm_task, app.state.producer_task, return_exceptions=True)
+
+    if scenario in {"fresh", "revoked_during_banter"}:
+        assert "banter" in prepared, prepared
+    else:
+        assert "banter" not in prepared, prepared
+    if scenario == "fresh":
+        assert observed == ["music", "banter", "music"]
+        assert app.state.queue.maxsize == 3
+        assert app.state.station_state.listeners_active == 0
+    if scenario in {"failed", "raised"}:
+        assert prepared == ["music"]
+    if scenario == "timeout":
+        # The wait revokes opening_pending before releasing the producer, so the
+        # sequence must stop there. Running the trailing prewarm anyway would
+        # contradict "do not retry the opening" and take a Pi FFmpeg admission
+        # slot the producer is already competing for.
+        assert prepared == ["music"], prepared
+    if scenario == "banter_rejected":
+        # No host break means no third chair to introduce. Producing a second
+        # opening track here would air two songs back to back and call it the
+        # recorded show.
+        assert prepared == ["music"], prepared
+    if scenario == "revoked_during_banter":
+        # The break aired; the track behind it did not. The fence is re-read
+        # after the break returns, which is the only place this revocation is
+        # visible — the break's own check ran before the source moved.
+        assert prepared == ["music", "banter"], prepared
+
+
+@pytest.mark.asyncio
 async def test_startup_reads_persisted_source_before_fetching():
     from mammamiradio.core.models import PlaylistSource, Track
 
@@ -2079,6 +2176,15 @@ async def test_startup_boot_summary_and_purge(tmp_path: Path):
 
     ps = PlaylistSource(kind="charts", source_id="it", label="Italian charts")
     tracks = [Track(title="S", artist="A", duration_ms=1, spotify_id="x")]
+    startup_home_order: list[str] = []
+
+    def record_household_prune(*_args: object) -> int:
+        startup_home_order.append("prune")
+        return 2
+
+    def record_first_home_load(*_args: object) -> set[str]:
+        startup_home_order.append("first_home_load")
+        return set()
 
     with (
         patch(f"{MODULE}.load_config", return_value=mock_config),
@@ -2087,6 +2193,14 @@ async def test_startup_boot_summary_and_purge(tmp_path: Path):
         patch(f"{MODULE}.run_producer", new_callable=AsyncMock),
         patch(f"{MODULE}.run_playback_loop", new_callable=AsyncMock),
         patch(f"{MODULE}.purge_suspect_cache_files", return_value=3) as mock_purge,
+        patch(
+            f"{MODULE}.prune_stale_atomic_json_tmp_files",
+            side_effect=record_household_prune,
+        ) as mock_prune_household_json,
+        patch(
+            f"{MODULE}.muted_entity_ids",
+            side_effect=record_first_home_load,
+        ),
         patch(f"{MODULE}.prune_stale_tmp_files", return_value=2) as mock_prune_tmp,
         patch(f"{MODULE}.prune_stale_handoff_tmp_files", return_value=4) as mock_prune_handoff_tmp,
         patch(f"{MODULE}.prune_stale_keepsake_tmp_files", return_value=1) as mock_prune_keepsake_tmp,
@@ -2096,6 +2210,16 @@ async def test_startup_boot_summary_and_purge(tmp_path: Path):
 
         await startup()
         mock_purge.assert_called_once()
+        mock_prune_household_json.assert_called_once_with(
+            mock_config.cache_dir,
+            (
+                mock_config.cache_dir / "ha_registry.json",
+                mock_config.cache_dir / "state" / "ha_entity_policy.json",
+                mock_config.cache_dir / "moments.json",
+                mock_config.cache_dir / "evening_ledger.json",
+            ),
+        )
+        assert startup_home_order == ["prune", "first_home_load"]
         # Stale temp render scratch is pruned once at startup (#407).
         mock_prune_tmp.assert_called_once_with(mock_config.tmp_dir)
         mock_prune_handoff_tmp.assert_called_once_with(mock_config.cache_dir)
@@ -2293,7 +2417,14 @@ async def test_shutdown_cancels_background_tasks():
     # must cancel it too.
     verdict_task = AsyncMock()
     verdict_task.cancel = MagicMock()
+    verdict_task.done = MagicMock(return_value=False)
+    recheck_task, probe_task = AsyncMock(), AsyncMock()
+    for task in (recheck_task, probe_task):
+        task.cancel = MagicMock()
+        task.done = MagicMock(return_value=False)
     main_mod.app.state.provider_verdict_task = verdict_task
+    main_mod.app.state._setup_recheck_provider_task = recheck_task
+    main_mod.app.state._provider_check_task = probe_task
     main_mod.app.state.background_tasks = {bg_task}
     main_mod.app.state.stream_hub = MagicMock()
     if hasattr(main_mod.app.state, "local_library_task"):
@@ -2307,11 +2438,16 @@ async def test_shutdown_cancels_background_tasks():
     _args, _kwargs = mock_gather.call_args
     assert bg_task in _args
     assert verdict_task in _args
+    for task in (recheck_task, probe_task):
+        task.cancel.assert_called_once()
+        assert task in _args
     assert _kwargs.get("return_exceptions") is True
 
     # Cleanup
     main_mod.app.state.background_tasks = set()
     main_mod.app.state.provider_verdict_task = None
+    main_mod.app.state._setup_recheck_provider_task = None
+    main_mod.app.state._provider_check_task = None
 
 
 @pytest.mark.asyncio
@@ -2456,6 +2592,8 @@ async def test_startup_fails_closed_on_playlist_fetch_exception(tmp_path: Path):
     # The compatibility list is deliberately empty while starter approval is pending.
     assert app.state.station_state.playlist == list(DEMO_TRACKS)
     assert app.state.station_state.startup_source_error == "network down"
+    assert app.state.station_state.source_readiness.entries["recovery"].bundled is True
+    assert app.state.runtime_identity.startswith("Version ")
     assert app.state.station_state.playlist_source.kind == "starter"
 
 
@@ -3894,3 +4032,347 @@ async def test_startup_trim_leaves_a_norm_cache_rescue_candidate(tmp_path, caplo
     # deep rung where a recently-heard song still beats the emergency tone. The
     # policy itself is unit-tested both ways in tests/audio/test_norm_cache.py.
     assert select_norm_cache_rescue(cache_dir, state, allow_recent_repeat=True) is not None
+
+
+@pytest.mark.parametrize("revision", ["abc123456789", "abc123456789-dirty", ""])
+def test_runtime_build_label(revision):
+    from mammamiradio.main import _runtime_build_label
+
+    with patch(f"{MODULE}.subprocess.run", return_value=SimpleNamespace(stdout=revision)) as run:
+        label = _runtime_build_label()
+    assert label == (revision.replace("-dirty", " · development changes") or "build unavailable")
+    assert run.call_args.kwargs["timeout"] == 0.5
+
+
+def test_runtime_build_label_without_git():
+    from mammamiradio.main import _runtime_build_label
+
+    with patch(f"{MODULE}.subprocess.run", side_effect=OSError("git unavailable")):
+        assert _runtime_build_label() == "build unavailable"
+    with patch(f"{MODULE}.Path.exists", return_value=False):
+        assert _runtime_build_label() == "build unavailable"
+
+
+@pytest.mark.asyncio
+async def test_shutdown_cancels_a_pending_resume_starter_verification():
+    """Resume leaves a slow verification running; teardown must be the one to cancel it,
+    so its late result cannot run eligibility bookkeeping after shutdown begins."""
+    import mammamiradio.main as main_mod
+    from mammamiradio.core.models import StationState
+
+    main_mod._prewarm_task = None
+    main_mod._producer_task = None
+    main_mod._playback_task = None
+    main_mod.app.state.provider_verdict_task = None
+    main_mod.app.state.background_tasks = set()
+    main_mod.app.state.stream_hub = MagicMock()
+    main_mod.app.state.station_state = StationState()
+    verify_task = MagicMock()
+    verify_task.done.return_value = False
+    main_mod.app.state.resume_starter_prepare_task = verify_task
+
+    with patch("asyncio.gather", new_callable=AsyncMock) as mock_gather:
+        await main_mod.shutdown()
+
+    verify_task.cancel.assert_called_once()
+    _args, _kwargs = mock_gather.call_args
+    assert verify_task in _args
+
+    main_mod.app.state.resume_starter_prepare_task = None
+
+
+@pytest.mark.asyncio
+async def test_shutdown_leaves_a_finished_resume_starter_verification_alone():
+    import mammamiradio.main as main_mod
+    from mammamiradio.core.models import StationState
+
+    main_mod._prewarm_task = None
+    main_mod._producer_task = None
+    main_mod._playback_task = None
+    main_mod.app.state.provider_verdict_task = None
+    main_mod.app.state.background_tasks = set()
+    main_mod.app.state.stream_hub = MagicMock()
+    main_mod.app.state.station_state = StationState()
+    finished = MagicMock()
+    finished.done.return_value = True
+    main_mod.app.state.resume_starter_prepare_task = finished
+
+    with patch("asyncio.gather", new_callable=AsyncMock):
+        await main_mod.shutdown()
+
+    finished.cancel.assert_not_called()
+    main_mod.app.state.resume_starter_prepare_task = None
+
+
+def _seed_private_home(config, monkeypatch, *, binding="complete"):
+    from tests.home_fixtures import allow_synthetic_snapshot, synthetic_home_document, write_compatibility_install
+
+    document = synthetic_home_document()
+    allow_synthetic_snapshot(monkeypatch, document)
+    return write_compatibility_install(
+        config.cache_dir / "state", config.cache_dir / "mammamiradio.db", document, binding=binding
+    )
+
+
+async def _adopt_private_home():
+    from mammamiradio.main import app
+
+    await app.state.first_listen_origin_task
+    await app.state.legacy_home_provenance_task
+    app.state.station_state.home_bindings_adopter()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ("complete", "pending", "failed", "cancelled"))
+async def test_private_home_verification_is_background_and_adopted_at_boundary(tmp_path, monkeypatch, caplog, scenario):
+    from mammamiradio.core.models import Track
+    from mammamiradio.home.authorization import HomeAuthorizationMode
+    from mammamiradio.home.compatibility import read_home_compatibility
+
+    config = _privacy_startup_config(tmp_path)
+    _seed_private_home(config, monkeypatch, binding="pending" if scenario == "pending" else "complete")
+    tracks = [Track(title="Song", artist="Art", duration_ms=1000, spotify_id="t1")]
+    started, release = threading.Event(), threading.Event()
+    event_loop_thread = threading.get_ident()
+    calls = 0
+
+    def slow_read(*args):
+        nonlocal calls
+        assert threading.get_ident() != event_loop_thread
+        calls += 1
+        started.set()
+        assert release.wait(timeout=5)
+        if scenario == "failed":
+            raise OSError("PRIVATE-COMPATIBILITY-CANARY")
+        return read_home_compatibility(*args)
+
+    with (
+        patch(f"{MODULE}.load_config", return_value=config),
+        patch(f"{MODULE}.read_persisted_source", return_value=None),
+        patch(f"{MODULE}.fetch_startup_playlist", return_value=(tracks, None, "")),
+        patch(f"{MODULE}.run_producer", new_callable=AsyncMock) as produce,
+        patch(f"{MODULE}.run_playback_loop", new_callable=AsyncMock) as play,
+        patch(f"{MODULE}.read_home_compatibility", side_effect=slow_read),
+    ):
+        from mammamiradio.main import app, startup
+
+        await startup()
+        assert await asyncio.to_thread(started.wait, 1)
+        task = app.state.legacy_home_provenance_task
+        assert not task.done() and task in app.state.background_tasks
+        assert not app.state.home_profile_ready
+        assert app.state.station_state.home_authorization.mode is HomeAuthorizationMode.NARROW
+        assert not config.homeassistant.context_enabled
+        await asyncio.sleep(0)
+        produce.assert_awaited()
+        play.assert_awaited()
+        if scenario == "cancelled":
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert not app.state.home_profile_ready
+            assert not config.homeassistant.context_enabled
+            return
+        release.set()
+        if scenario == "failed":
+            async with asyncio.timeout(2):
+                while app.state.home_compatibility_result is None:
+                    await asyncio.sleep(0.001)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            await task
+        assert not config.homeassistant.context_enabled
+        await app.state.first_listen_origin_task
+        app.state.station_state.home_bindings_adopter()
+        assert calls == 1
+        if scenario == "failed":
+            assert not app.state.home_profile_ready
+            assert app.state.station_state.home_compatibility_status == "unavailable"
+            assert not app.state.station_state.home_ambient_consent_required
+            assert "PRIVATE-COMPATIBILITY-CANARY" not in caplog.text
+            assert not config.homeassistant.context_enabled
+        else:
+            assert app.state.home_profile_ready
+            assert app.state.station_state.home_authorization.mode is HomeAuthorizationMode.LEGACY
+            assert config.homeassistant.context_enabled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("consent", [None, False, True])
+@pytest.mark.parametrize("profile_present", [False, True])
+async def test_saved_enabled_option_needs_verified_profile_or_durable_consent(
+    tmp_path, monkeypatch, consent, profile_present
+):
+    from mammamiradio.core.models import Track
+    from mammamiradio.home.consent import save_ambient_consent
+
+    config = _privacy_startup_config(tmp_path)
+    config.homeassistant.context_enabled = True
+    monkeypatch.setenv("MAMMAMIRADIO_HA_CONTEXT_ENABLED", "true")
+    path, _ = _seed_private_home(config, monkeypatch)
+    if not profile_present:
+        path.unlink()
+    if consent is not None:
+        save_ambient_consent(config.cache_dir / "mammamiradio.db", granted=consent)
+    with (
+        patch(f"{MODULE}.load_config", return_value=config),
+        patch(f"{MODULE}.read_persisted_source", return_value=None),
+        patch(
+            f"{MODULE}.fetch_startup_playlist",
+            return_value=([Track(title="Song", artist="Art", duration_ms=1000, spotify_id="t1")], None, ""),
+        ),
+        patch(f"{MODULE}.run_producer", new_callable=AsyncMock),
+        patch(f"{MODULE}.run_playback_loop", new_callable=AsyncMock),
+    ):
+        from mammamiradio.main import app, startup
+
+        await startup()
+        assert not config.homeassistant.context_enabled
+        await _adopt_private_home()
+        expected = consent is True or (consent is None and profile_present)
+        assert config.homeassistant.context_enabled is expected
+        assert app.state.station_state.home_authorization.allows_household_moments is (
+            consent is None and profile_present
+        )
+
+
+@pytest.mark.asyncio
+async def test_keep_off_before_compatibility_adoption_revokes_pending_grant(tmp_path, monkeypatch):
+    from mammamiradio.core.models import Track
+    from mammamiradio.home.consent import load_ambient_consent, save_ambient_consent
+    from mammamiradio.web import streamer
+
+    config = _privacy_startup_config(tmp_path)
+    config.homeassistant.context_enabled = True
+    monkeypatch.setenv("MAMMAMIRADIO_HA_CONTEXT_ENABLED", "true")
+    _seed_private_home(config, monkeypatch)
+    database = config.cache_dir / "mammamiradio.db"
+    save_ambient_consent(database, granted=True)
+    monkeypatch.setattr(streamer, "_persist_home_context_choice", AsyncMock())
+    with (
+        patch(f"{MODULE}.load_config", return_value=config),
+        patch(f"{MODULE}.read_persisted_source", return_value=None),
+        patch(
+            f"{MODULE}.fetch_startup_playlist",
+            return_value=([Track(title="Song", artist="Art", duration_ms=1000, spotify_id="t1")], None, ""),
+        ),
+        patch(f"{MODULE}.run_producer", new_callable=AsyncMock),
+        patch(f"{MODULE}.run_playback_loop", new_callable=AsyncMock),
+    ):
+        from mammamiradio.main import app, startup
+
+        await startup()
+        await app.state.legacy_home_provenance_task
+        assert app.state.station_state.home_compatibility_status == "checking"
+        await streamer._apply_home_context_choice(app.state, enabled=False)
+        await _adopt_private_home()
+        state = app.state.station_state
+        assert not config.homeassistant.context_enabled and not state.home_context_requested
+        assert not state.home_ambient_consent_granted
+        assert state.home_compatibility_status == "needs_consent"
+        assert not load_ambient_consent(database).granted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "capped,keep_off,failed_revoke",
+    [(False, False, False), (False, True, False), (True, False, False), (True, True, False), (True, True, True)],
+)
+async def test_unavailable_home_retries_without_losing_profile_or_keep_off(
+    tmp_path, monkeypatch, capped, keep_off, failed_revoke
+):
+    import mammamiradio.main as main_mod
+    from mammamiradio.core.models import Track
+    from mammamiradio.home.authorization import HomeAuthorization
+    from mammamiradio.home.compatibility import HomeCompatibility, read_home_compatibility
+    from mammamiradio.home.consent import load_ambient_consent, save_ambient_consent
+    from mammamiradio.web import streamer
+
+    config = _privacy_startup_config(tmp_path)
+    config.homeassistant.context_enabled = True
+    monkeypatch.setenv("MAMMAMIRADIO_HA_CONTEXT_ENABLED", "true")
+    profile, _ = _seed_private_home(config, monkeypatch)
+    original = profile.read_bytes()
+    database = config.cache_dir / "mammamiradio.db"
+    if capped:
+        save_ambient_consent(database, granted=True)
+    retry_started, release_retry = threading.Event(), threading.Event()
+    reads = 0
+    writes = []
+
+    def read(*args):
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            return HomeCompatibility(HomeAuthorization.narrow(), "unavailable")
+        retry_started.set()
+        assert release_retry.wait(timeout=5)
+        return read_home_compatibility(*args)
+
+    real_save = main_mod._persist_home_ambient_consent
+
+    async def revoke(app_state, *, granted):
+        assert granted is False
+        writes.append(granted)
+        if failed_revoke and len(writes) == 1:
+            raise OSError("synthetic transient write failure")
+        await real_save(app_state, granted=granted)
+
+    monkeypatch.setattr(main_mod, "_HOME_COMPATIBILITY_RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(main_mod, "_persist_home_ambient_consent", revoke)
+    option_write = AsyncMock()
+    monkeypatch.setattr(streamer, "_persist_home_context_choice", option_write)
+    with (
+        patch(f"{MODULE}.load_config", return_value=config),
+        patch(f"{MODULE}.read_persisted_source", return_value=None),
+        patch(
+            f"{MODULE}.fetch_startup_playlist",
+            return_value=([Track(title="Song", artist="Art", duration_ms=1000, spotify_id="t1")], None, ""),
+        ),
+        patch(f"{MODULE}.run_producer", new_callable=AsyncMock) as produce,
+        patch(f"{MODULE}.run_playback_loop", new_callable=AsyncMock) as play,
+        patch(f"{MODULE}.read_home_compatibility", side_effect=read),
+    ):
+        await main_mod.startup()
+        app = main_mod.app
+        task = app.state.legacy_home_provenance_task
+        try:
+            assert await asyncio.to_thread(retry_started.wait, 2)
+            await app.state.first_listen_origin_task
+            app.state.station_state.home_bindings_adopter()
+            state = app.state.station_state
+            assert state.home_compatibility_status == "unavailable"
+            assert not state.home_ambient_consent_required
+            assert not config.homeassistant.context_enabled
+            produce.assert_awaited()
+            play.assert_awaited()
+            if keep_off:
+                response = await asyncio.wait_for(streamer._apply_home_context_choice(app.state, enabled=False), 1)
+                assert response.status_code == 503
+                option_write.assert_awaited_once_with(config, False)
+                assert not task.done()
+                assert writes == []
+                assert load_ambient_consent(database).capped is capped
+            release_retry.set()
+            await asyncio.wait_for(task, 2)
+            assert not config.homeassistant.context_enabled
+            if capped and keep_off:
+                assert not load_ambient_consent(database).granted
+            state.home_bindings_adopter()
+            assert config.homeassistant.context_enabled is (not keep_off)
+            assert state.home_context_requested is (not keep_off)
+            assert state.home_authorization.allows_household_moments is (not capped)
+            assert load_ambient_consent(database).capped is capped
+            assert profile.read_bytes() == original
+            assert reads == (3 if failed_revoke else 2)
+            assert writes == ([False, False] if failed_revoke else [False] if capped and keep_off else [])
+        finally:
+            release_retry.set()
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)

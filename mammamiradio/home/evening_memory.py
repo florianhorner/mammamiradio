@@ -53,8 +53,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from mammamiradio.home.atomic_json import atomic_write_json, chmod_owner_only, unlink_legacy_fixed_tmp
+from mammamiradio.home.bindings import EMPTY_HOME_BINDINGS, HomeBindings
 from mammamiradio.home.gag_select import weighted_offer
-from mammamiradio.home.ha_context import BRONZE_ENTITIES, GOLD_ENTITIES, SILVER_ENTITIES
 from mammamiradio.home.ha_enrichment import HomeEvent
 
 logger = logging.getLogger(__name__)
@@ -77,7 +78,6 @@ _DEFAULT_GAG_DOMAINS: frozenset[str] = frozenset({"switch", "fan", "lock", "vacu
 # (their state is the last-press time, a unique transition each time) — they are
 # kept out of the default domain set and bloat-guarded by the numeric exclusion.
 
-_TIER_WEIGHTS = {3.0: GOLD_ENTITIES, 2.0: SILVER_ENTITIES, 1.0: BRONZE_ENTITIES}
 _RECENCY_HALFLIFE_SECONDS = 7200.0  # salience halves ~every 2 hours
 _RECENCY_LAMBDA = math.log(2) / _RECENCY_HALFLIFE_SECONDS
 
@@ -90,8 +90,9 @@ _DAY_ROLLOVER_HOUR = 4  # an "evening" belongs to the day it started; 4am rolls 
 # -----------------------------------------------------------------------------
 
 
-def _tier_weight(entity_id: str) -> float:
-    for weight, members in _TIER_WEIGHTS.items():
+def _tier_weight(entity_id: str, *, bindings: HomeBindings = EMPTY_HOME_BINDINGS) -> float:
+    for weight, priority in ((3.0, "gold"), (2.0, "silver"), (1.0, "bronze")):
+        members = bindings.tier(priority)
         if entity_id in members:
             return weight
     return 1.0
@@ -171,11 +172,11 @@ class GagBucket:
     # long gone by the time offer_gag() picks this bucket.
     ritual_family: str = ""
 
-    def salience(self, *, now: float) -> float:
+    def salience(self, *, now: float, bindings: HomeBindings = EMPTY_HOME_BINDINGS) -> float:
         """tier_weight x log(count+1) x recency_decay(now - last_ts)."""
         age = max(0.0, now - self.last_ts)
         recency = math.exp(-_RECENCY_LAMBDA * age)
-        return _tier_weight(self.entity_id) * math.log(self.count + 1) * recency
+        return _tier_weight(self.entity_id, bindings=bindings) * math.log(self.count + 1) * recency
 
     def to_dict(self) -> dict:
         return {
@@ -215,8 +216,8 @@ def _render_gag(bucket: GagBucket) -> str:
     """Render a bucket as approximate Italian gag DATA for inside the fence.
 
     Approximate ("di nuovo"/"non si ferma"), NOT an exact count: BANTER/AD-cadence
-    HA sampling can miss short toggles, so an exact "10th time" is not dependable
-    (codex review). PROVISIONAL phrasing — Phase 1 finalizes and golden-snapshots.
+    HA sampling can miss short toggles, so an exact "10th time" is not dependable.
+    The phrasing is provisional until a golden snapshot pins it.
     """
     cadence = "praticamente non si ferma stasera" if bucket.count >= 4 else "di nuovo stasera"
     # No "old -> new" arrow: _sanitize_prompt_data strips '>' before the gag
@@ -229,11 +230,12 @@ class EveningLedger:
     """Persisted, evening-scoped tally of discrete home events for running gags.
 
     Owns its OWN session identity (PersonaStore's session id is in-memory and
-    does not survive the addon's frequent restarts — codex review). Cooldown
+    does not survive the addon's frequent restarts). Cooldown
     state lives in each bucket's `last_spoken_ts` so a restart cannot re-fire a
     gag that just aired.
     """
 
+    bindings: HomeBindings = field(default=EMPTY_HOME_BINDINGS, repr=False)
     session_id: int = 0
     started_at: float = 0.0
     last_active: float = 0.0
@@ -379,7 +381,7 @@ class EveningLedger:
             eligible,
             now=now,
             inject_probability=GAG_INJECT_PROBABILITY,
-            weight=lambda bucket, n: bucket.salience(now=n),
+            weight=lambda bucket, n: bucket.salience(now=n, bindings=self.bindings),
             rng=rng,
         )
         if chosen is None:
@@ -473,11 +475,17 @@ class EveningLedger:
     @classmethod
     def _load_raw(cls, cache_dir: Path) -> EveningLedger:
         path = cache_dir / LEDGER_FILENAME
+        chmod_owner_only(path)
         try:
-            payload = json.loads(path.read_text())
+            payload_text = path.read_text()
         except FileNotFoundError:
             return cls()
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        except (OSError, UnicodeDecodeError):
+            logger.warning("Evening ledger is unreadable, starting fresh: %s", path)
+            return cls()
+        try:
+            payload = json.loads(payload_text)
+        except json.JSONDecodeError:
             logger.warning("Evening ledger is unreadable, starting fresh: %s", path)
             return cls()
         if not isinstance(payload, dict):
@@ -520,14 +528,13 @@ class EveningLedger:
         return led
 
     def save_if_dirty(self, cache_dir: Path) -> None:
-        """Persist atomically (temp + rename) only when state changed."""
+        """Persist atomically (temp + rename, owner-only 0600) only when state changed."""
         if not self._dirty:
             return
         path = cache_dir / LEDGER_FILENAME
-        tmp = path.with_suffix(".json.tmp")
         try:
-            tmp.write_text(json.dumps(self.to_dict(), indent=2, sort_keys=True))
-            tmp.replace(path)
+            unlink_legacy_fixed_tmp(path)
+            atomic_write_json(path, self.to_dict(), ensure_ascii=True)
             self._dirty = False
         except OSError as exc:  # disk full / permissions — never crash the producer
             logger.warning("Could not persist evening ledger to %s: %s", path, exc)

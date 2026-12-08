@@ -47,31 +47,22 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
+          # scripts/check-admin-standards.sh diffs against origin/<base>. Its own
+          # `git fetch` is anonymous (credentials are not kept): it succeeds in
+          # the public repository, which therefore keeps the shallow checkout. In
+          # a private copy it fails and a shallow checkout then has no HEAD~1
+          # either, so there full history brings origin/<base> in with the
+          # checkout's own credentials. `1` is truthy, so `&& 1 || 0` is safe.
+          fetch-depth: ${{ github.repository == 'florianhorner/mammamiradio' && 1 || 0 }}
 
       - uses: ./.github/actions/setup-python-ci
 
-      - name: ShellCheck scripts
-        # Pinned to v0.11.0 by digest, matching this job's other supply-chain-hardened steps.
-        run: docker run --rm -v "$PWD:/mnt:ro" -w /mnt koalaman/shellcheck@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d scripts/*.sh
-
-      - name: Ruff lint
-        run: ruff check .
-
-      - name: Ruff format
-        run: ruff format --check .
+      - name: Deterministic pre-lint
+        run: bash scripts/pre-lint.sh
 
       - name: Admin panel standards check
         if: github.event_name == 'pull_request'
         run: bash scripts/check-admin-standards.sh
-
-      - name: Changelog content lint
-        run: bash scripts/check-changelog-lint.sh
-
-      - name: Documentation safety lint
-        run: bash scripts/check-docs-safety.sh
-
-      - name: Backlog-file guard
-        run: bash scripts/check-no-backlog-files.sh
 
   types:
     runs-on: ubuntu-latest
@@ -99,12 +90,23 @@ jobs:
           persist-credentials: false
           # The audio-pack validator reads generator inputs at the exact Git
           # revision pinned in the provenance manifest. That revision can be
-          # older than HEAD~1, so a shallow checkout cannot prove the hashes.
+          # older than HEAD~1, so a shallow checkout cannot prove the hashes,
+          # and it may be reachable only through a provenance/audio-pack-* tag,
+          # so this checkout must keep fetching tags (no fetch-tags: false).
           fetch-depth: 0
 
       - uses: ./.github/actions/setup-python-ci
         with:
           install-ffmpeg: "true"
+
+      # A private copy or a fork has none of this repository's tags. Fetch the
+      # provenance tag anonymously from the public repository; the validator
+      # still verifies every generated-source blob at the pinned commit. This
+      # is the first negated repository condition in the workflows, and the
+      # script names the public repository: both change with a rename.
+      - name: Fetch pinned provenance tags
+        if: github.repository != 'florianhorner/mammamiradio'
+        run: bash scripts/fetch-provenance-tags.sh
 
       # `addopts = -m 'not requires_ffmpeg'` deselects these by default, so the
       # coverage gate below never runs them. They are the only proof that a
@@ -120,11 +122,34 @@ jobs:
         env:
           COVERAGE_RATCHET_SNAPSHOT: coverage-ratchet-current.json
           COVERAGE_RATCHET_XDIST: auto
+          COVERAGE_RATCHET_JUNIT: pytest-results.xml
         run: python scripts/coverage-ratchet.py check
+
+      # A re-pin PR still reaches its new generator commit through the PR
+      # branch, so the blob check passes without the provenance tag; main goes
+      # red only after the squash merge. Ask the base repository for the tag
+      # (github.repository is the base even on fork PRs) so neither a tag in
+      # this clone nor one pushed to a fork can satisfy the check. It runs
+      # after the coverage gate, and even when that fails, so a missing tag
+      # or an unreachable remote never hides the test results. A private copy
+      # or a fork running its own checks skips it: it cannot create tags here.
+      - name: Audio-pack provenance tags on the base repository
+        if: ${{ !cancelled() && github.repository == 'florianhorner/mammamiradio' }}
+        env:
+          BASE_REMOTE: ${{ github.server_url }}/${{ github.repository }}.git
+        run: python scripts/check_provenance_tags.py --remote "$BASE_REMOTE"
+
+      - name: Upload pytest results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
+        with:
+          name: pytest-results-${{ github.sha }}
+          path: pytest-results.xml
+          if-no-files-found: warn
 
       - name: Upload coverage ratchet snapshot
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
         with:
           name: coverage-ratchet-current
           path: coverage-ratchet-current.json
@@ -168,6 +193,10 @@ jobs:
         if: needs.changes.outputs.workflows == 'true'
         run: bash tests/workflows/test_advertised_version.sh
 
+      - name: Model-registry watch self-test
+        if: needs.changes.outputs.workflows == 'true'
+        run: bash tests/workflows/test_model_registry_watch.sh
+
       - name: Edge add-on validation self-test
         if: needs.changes.outputs.workflows == 'true'
         run: bash tests/workflows/test_validate_addon_edge.sh
@@ -176,7 +205,7 @@ jobs:
         if: needs.changes.outputs.workflows == 'true'
         run: bash tests/workflows/test_validate_addon_owner.sh
 
-      - name: Pre-ship squad gate self-test
+      - name: Raw-merge guard self-test
         if: needs.changes.outputs.workflows == 'true'
         run: bash tests/workflows/test_preship_squad_gate.sh
 
@@ -184,11 +213,11 @@ jobs:
         if: needs.changes.outputs.workflows == 'true'
         run: bash tests/workflows/test_dependabot_automerge_gate.sh
 
-      - name: Pre-ship evidence self-test
+      - name: Legacy review evidence adapter self-test
         if: needs.changes.outputs.workflows == 'true'
         run: bash tests/workflows/test_preship_evidence.sh
 
-      - name: Landing policy full branch coverage
+      - name: Legacy review evidence full branch coverage
         if: needs.changes.outputs.workflows == 'true'
         run: >-
           python -m pytest -q tests/repo/test_preship_evidence_v2.py
@@ -218,6 +247,10 @@ jobs:
       - name: Changed-lanes filter self-test
         if: needs.changes.outputs.workflows == 'true'
         run: bash tests/workflows/test_ci_changed_lanes.sh
+
+      - name: Coverage-ratchet reporting self-test
+        if: needs.changes.outputs.workflows == 'true'
+        run: bash tests/workflows/test_coverage_ratchet_report.sh
 
       # On every PR: audio delivery invariants (FFmpeg eq count, empty-fallback test, post-restart test)
       - name: Release invariants
@@ -349,12 +382,23 @@ jobs:
           persist-credentials: false
           # The audio-pack validator reads generator inputs at the exact Git
           # revision pinned in the provenance manifest. That revision can be
-          # older than HEAD~1, so a shallow checkout cannot prove the hashes.
+          # older than HEAD~1, so a shallow checkout cannot prove the hashes,
+          # and it may be reachable only through a provenance/audio-pack-* tag,
+          # so this checkout must keep fetching tags (no fetch-tags: false).
           fetch-depth: 0
 
       - uses: ./.github/actions/setup-python-ci
         with:
           install-ffmpeg: "true"
+
+      # A private copy or a fork has none of this repository's tags. Fetch the
+      # provenance tag anonymously from the public repository; the validator
+      # still verifies every generated-source blob at the pinned commit. This
+      # is the first negated repository condition in the workflows, and the
+      # script names the public repository: both change with a rename.
+      - name: Fetch pinned provenance tags
+        if: github.repository != 'florianhorner/mammamiradio'
+        run: bash scripts/fetch-provenance-tags.sh
 
       # Report-only while the twelve starter tracks are absent by design: the
       # proof still runs and uploads its report, but this lane does not fail on
@@ -371,7 +415,7 @@ jobs:
 
       - name: Upload strict media proof
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
         with:
           name: media-proof-quality-${{ github.sha }}
           path: media-proof.json
@@ -423,9 +467,13 @@ jobs:
   coverage-ratchet:
     runs-on: ubuntu-latest
     needs: quality
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    # In a fork or other copy this job would commit floors to that copy's main
+    # and file its issues, so it runs in this repository only.
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && github.repository == 'florianhorner/mammamiradio'
     permissions:
+      # Only this main-only job may push computed floors and manage their issues.
       contents: write
+      issues: write
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -433,26 +481,141 @@ jobs:
           fetch-depth: 2
 
       - name: Download coverage ratchet snapshot
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.0
         with:
           name: coverage-ratchet-current
 
-      # On main: auto-ratchet floors up and commit if changed.
-      # The coverage numbers come from the read-only tests job artifact, so
-      # only this commit step needs a write-capable token.
+      # Compute from the read-only tests job's artifact. A failed push is reported
+      # separately from a failed computation; its diagnostic stays in the job log.
       - name: Coverage ratchet (auto-update floors)
+        id: ratchet
         env:
           COVERAGE_RATCHET_INPUT: coverage-ratchet-current.json
         run: |
+          set -euo pipefail
           python scripts/coverage-ratchet.py update
 
-          # If floors changed, commit them back
-          if ! git diff --quiet .coverage-floors.json pyproject.toml; then
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add .coverage-floors.json pyproject.toml
-            git commit -m "ci: auto-ratchet coverage floors
+          if git diff --quiet .coverage-floors.json pyproject.toml; then
+            echo "landed=unchanged" >> "$GITHUB_OUTPUT"
+            echo "Floors already current; nothing to raise."
+            exit 0
+          fi
+
+          git diff -- .coverage-floors.json pyproject.toml > "$RUNNER_TEMP/floors.diff"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add .coverage-floors.json pyproject.toml
+          git commit -m "ci: auto-ratchet coverage floors
 
           Co-Authored-By: github-actions[bot] <github-actions[bot]@users.noreply.github.com>"
-            git push || echo "⚠️  Push blocked by branch protection — coverage floor update skipped. Run 'make coverage-ratchet' and open a PR to apply manually."
+
+          if git push; then
+            echo "landed=true" >> "$GITHUB_OUTPUT"
+            echo "pushed_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          else
+            echo "landed=false" >> "$GITHUB_OUTPUT"
+            echo "Push rejected; the drift will be reported as an issue."
           fi
+
+      - name: Report unlanded coverage floors
+        if: always() && !cancelled()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
+          PUSHED_SHA: ${{ steps.ratchet.outputs.pushed_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          LANDED: ${{ steps.ratchet.outputs.landed }}
+          RATCHET_OUTCOME: ${{ steps.ratchet.outcome }}
+          TITLE: "Coverage floor updates could not be pushed"
+          LABEL: "coverage-ratchet-stale"
+          CRASH_TITLE: "The coverage ratchet step failed before it could report"
+          CRASH_LABEL: "coverage-ratchet-broken"
+        run: |
+          # Markdown below is literal, including backticks and token names.
+          set -euo pipefail
+
+          # Old reruns and queued snapshots cannot resolve or create current alerts.
+          CURRENT_MAIN="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq '.object.sha')"
+          if [ "$CURRENT_MAIN" != "$SOURCE_SHA" ] && \
+            { [ "${LANDED:-}" != "true" ] || [ "$CURRENT_MAIN" != "${PUSHED_SHA:-}" ]; }; then
+            echo "A newer main commit exists; leaving tracking issues unchanged."
+            exit 0
+          fi
+
+          # List repository issues by label without using the search index.
+          # GH_REPO also permits reporting when checkout failed or was skipped.
+          CRASH_EXISTING="$(gh issue list --state open --label "$CRASH_LABEL" --limit 100 \
+            --json number --jq '[.[].number] | first // empty')"
+
+          # Failed/skipped computation and missing outputs leave floor state
+          # unknown. None of these proves that a push was rejected.
+          if [ "${RATCHET_OUTCOME:-}" != "success" ] || \
+            { [ "${LANDED:-}" != "true" ] && [ "${LANDED:-}" != "false" ] && \
+              [ "${LANDED:-}" != "unchanged" ]; }; then
+            if [ -n "$CRASH_EXISTING" ]; then
+              echo "Ratchet failure already tracked in #$CRASH_EXISTING."
+              exit 0
+            fi
+            gh label create "$CRASH_LABEL" \
+              --description "the coverage ratchet step failed before reporting" \
+              --color D93F0B --force
+            CRASH_BODY="$RUNNER_TEMP/coverage-ratchet-crash.md"
+            # shellcheck disable=SC2016
+            {
+              printf '%s\n' 'The coverage ratchet step did not finish, so whether the floors are current'
+              printf '%s\n\n' 'is unknown. This does not establish a push failure or its cause.'
+              printf 'Step outcome: `%s`. Reported floor state: `%s`.\n\n' \
+                "${RATCHET_OUTCOME:-unset}" "${LANDED:-unset}"
+              printf 'Inspect the failed or skipped steps in [the workflow run](%s).\n\n' "$RUN_URL"
+              printf '%s\n' 'This issue closes after a later run computes a valid floor result.'
+            } > "$CRASH_BODY"
+            gh issue create --title "$CRASH_TITLE" --label "$CRASH_LABEL" --body-file "$CRASH_BODY"
+            exit 0
+          fi
+
+          if [ -n "$CRASH_EXISTING" ]; then
+            gh issue close "$CRASH_EXISTING" \
+              --comment "The ratchet computed a valid floor result again. Details: $RUN_URL"
+          fi
+
+          EXISTING="$(gh issue list --state open --label "$LABEL" --limit 100 \
+            --json number --jq '[.[].number] | first // empty')"
+
+          if [ -n "$EXISTING" ]; then
+            # Today's result cannot prove an earlier, possibly higher candidate
+            # landed. Resolve that issue through its reviewed floor-update PR.
+            echo "Already tracked in #$EXISTING; keep it open until its candidate is verified."
+            exit 0
+          fi
+
+          if [ "$LANDED" != "false" ]; then
+            echo "This snapshot has no unlanded changes; nothing to report."
+            exit 0
+          fi
+
+          # Ensure the label idempotently; permission/API failures must fail the job.
+          gh label create "$LABEL" \
+            --description "coverage floors computed on main could not be committed" \
+            --color B60205 --force
+
+          BODY="$RUNNER_TEMP/coverage-ratchet-issue.md"
+          # shellcheck disable=SC2016
+          {
+            printf '%s\n' 'A computed update to the coverage-floor files could not be pushed.'
+            printf '%s\n' 'Pending increases are not yet enforced; the diff may also remove obsolete'
+            printf '%s\n\n' 'module floors.'
+            printf 'The push did not succeed. Inspect its diagnostic in [the workflow run](%s).\n\n' "$RUN_URL"
+            printf '%s\n' 'Branch protection, authentication, network errors, or a newer remote commit'
+            printf '%s\n\n' 'can prevent a push. This report does not determine which occurred.'
+            printf '%s\n' '**Fix:** run `make coverage-ratchet` locally, then open a PR with'
+            printf '%s\n' 'the result. Verify the increases below and include `Fixes #<this issue number>`'
+            printf '%s\n\n' 'in that PR to close this report when it lands. The floors this run computed:'
+            printf '%s\n' '```diff'
+            cat "$RUNNER_TEMP/floors.diff" 2>/dev/null || printf '%s\n' '(diff unavailable)'
+            printf '%s\n\n' '```'
+            printf '%s\n' 'A later run needing no increase does not close this issue: coverage may have'
+            printf '%s\n' 'fallen back before the reported floor increase was committed.'
+          } > "$BODY"
+          gh issue create --title "$TITLE" --label "$LABEL" --body-file "$BODY"

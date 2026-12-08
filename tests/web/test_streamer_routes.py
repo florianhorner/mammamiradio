@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import os
 import re
 import subprocess
@@ -23,7 +24,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
@@ -55,6 +56,7 @@ from mammamiradio.core.spoken_assets import PACKAGED_BANTER_PREDECESSOR_STARTER_
 from mammamiradio.home.authorization import HomeAuthorization, HomeAuthorizationMode
 from mammamiradio.scheduling.handoff import PreparedMusicHandoff, commit_music_handoff
 from mammamiradio.scheduling.producer import _front_insert_queue_and_shadow, _reserve_music_segment
+from mammamiradio.web import provider_verdict as provider_verdict_module
 from mammamiradio.web.listener_requests import router as listener_requests_router
 from mammamiradio.web.mp3_frames import Mp3HandoffSplit
 from mammamiradio.web.streamer import (
@@ -83,6 +85,7 @@ from mammamiradio.web.streamer import (
     router,
     run_playback_loop,
 )
+from tests.home_fixtures import SYNTHETIC_BINDINGS
 
 TOML_PATH = str(Path(__file__).resolve().parents[2] / "radio.toml")
 SAME_ORIGIN = {"Origin": "http://testserver"}
@@ -159,7 +162,7 @@ ACTIVE_SETUP_ROUTE_CASES = [
     (
         "PATCH",
         "/api/homeassistant/entity-policy",
-        {"entity_id": "switch.coffee_machine", "muted": False},
+        {"entity_id": "switch.example_coffee_machine", "muted": False},
     ),
     ("POST", "/api/setup/first-listen/listener-confirm", {"heard": True}),
 ]
@@ -387,7 +390,7 @@ def test_stream_pacer_records_100ms_lateness_without_moving_the_media_timeline()
 
 @pytest.mark.parametrize(
     "reason",
-    ["no_listeners", "playback_stop_resume", "explicit_skip", "queue_gap_fallback"],
+    ["no_listeners", "playback_stop_resume", "queue_gap_fallback"],
 )
 def test_stream_pacer_resets_only_for_named_transport_discontinuities(reason: str):
     clock = _FakeMonotonic()
@@ -544,7 +547,7 @@ def test_continuity_reservation_falls_back_to_least_recent_when_all_cooling(tmp_
 
 
 # ---------------------------------------------------------------------------
-# The 2026-07-24 incident: a live control re-reserved the song still on air,
+# The bug this guards: a live control re-reserved the song still on air,
 # with the packaged sweeper in front of it, so the listener heard
 #   Don't Lose Your Way -> "Siamo sempre in onda..." -> Don't Lose Your Way.
 # All three scenarios required by the audio-delivery test coverage rule.
@@ -1765,7 +1768,7 @@ async def test_playback_gap_rescue_airs_a_recent_song_rather_than_looping_the_cl
 async def test_rescue_airplay_is_stamped_mid_segment_not_only_at_the_end(tmp_path):
     """A cached rescue enters the rotation cooldown on its FIRST heard chunk.
 
-    The 2026-07-24 incident happened because the only stamp was at segment end:
+    The repeat happened because the only stamp was at segment end:
     a live control firing two minutes into a 3.5-minute play saw the on-air song
     as never heard and re-reserved it. The stamp must land while the song is
     still playing, so anything asking "has this aired recently?" gets a true
@@ -3047,6 +3050,69 @@ async def test_playback_built_rescue_rearms_after_epoch_changes_during_probe(tmp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("destination", ["queue", "slot"])
+@pytest.mark.parametrize("playable", [True, False])
+async def test_playback_yields_prepared_recovery_to_new_playable_runway(tmp_path, destination, playable):
+    app = _make_test_app()
+    app.state.config.cache_dir = tmp_path
+    app.state.stream_hub.subscribe()
+    state = app.state.station_state
+    fallback_path = tmp_path / "fallback.mp3"
+    fallback_path.write_bytes(b"fallback" * 4096)
+    fresh_path = tmp_path / "fresh.mp3"
+    if playable:
+        fresh_path.write_bytes(b"fresh" * 4096)
+    fresh = Segment(type=SegmentType.MUSIC, path=fresh_path, duration_sec=10, ephemeral=False)
+    probing = asyncio.Event()
+    release = asyncio.Event()
+    delivered = asyncio.Event()
+    heard = []
+    real_wait_for = asyncio.wait_for
+    waits = 0
+
+    async def _first_timeout(awaitable, *args, **kwargs):
+        nonlocal waits
+        waits += 1
+        if waits == 1:
+            awaitable.close()
+            raise TimeoutError
+        return await real_wait_for(awaitable, *args, **kwargs)
+
+    async def _prepare(_path):
+        probing.set()
+        await release.wait()
+        return Segment(type=SegmentType.BANTER, path=fallback_path, duration_sec=4, ephemeral=False)
+
+    async def _hear(chunk):
+        heard.append(chunk)
+        delivered.set()
+        return 1
+
+    app.state.stream_hub.broadcast = _hear
+    with (
+        patch("mammamiradio.web.streamer.asyncio.wait_for", side_effect=_first_timeout),
+        patch("mammamiradio.scheduling.producer._pick_recovery_clip", return_value=fallback_path),
+        patch("mammamiradio.web.streamer._packaged_recovery_segment", side_effect=_prepare),
+    ):
+        task = asyncio.create_task(run_playback_loop(app))
+        try:
+            async with asyncio.timeout(2):
+                await probing.wait()
+                if destination == "queue":
+                    app.state.queue.put_nowait(fresh)
+                else:
+                    state.continuity_slot = fresh
+                release.set()
+                await delivered.wait()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    assert heard[0].startswith(b"fresh" if playable else b"fallback")
+    assert not state.discard_by_reason
+
+
+@pytest.mark.asyncio
 async def test_rejected_playback_rescue_preserves_gap_clock(tmp_path):
     from mammamiradio.web.streamer import _stamp_playback_gap_fill
 
@@ -3652,16 +3718,7 @@ async def test_run_playback_loop_clip_rearms_for_next_gap_after_real_segment(tmp
     real_song = tmp_path / "real_song.mp3"
     real_song.write_bytes(b"music-bytes" * 512)
 
-    app.state.queue.put_nowait(
-        Segment(
-            type=SegmentType.MUSIC,
-            path=real_song,
-            metadata={"type": "music", "title": "Real Song"},
-            ephemeral=False,
-        )
-    )
-
-    # Call 1 forces the first gap (clip serves); call 2 lets the real queued
+    # Call 1 forces the first genuinely empty gap; call 2 admits the real
     # segment through (resetting the gap counter); later calls force a second
     # gap that must open with the instant clip again.
     calls = {"n": 0}
@@ -3669,6 +3726,14 @@ async def test_run_playback_loop_clip_rearms_for_next_gap_after_real_segment(tmp
     async def _scripted_wait(awaitable, *_args, **_kwargs):
         calls["n"] += 1
         if calls["n"] == 2:
+            app.state.queue.put_nowait(
+                Segment(
+                    type=SegmentType.MUSIC,
+                    path=real_song,
+                    metadata={"type": "music", "title": "Real Song"},
+                    ephemeral=False,
+                )
+            )
             return await awaitable
         awaitable.close()
         await asyncio.sleep(0)
@@ -4375,7 +4440,7 @@ async def test_run_playback_loop_rescue_strips_foreign_station_name_from_sidecar
     import json
 
     (tmp_path / "norm_rescue.mp3.json").write_text(
-        json.dumps({"title": "Be Without U", "artist": "Radio Sabrina Sensatione", "source_kind": "local"})
+        json.dumps({"title": "Be Without U", "artist": "Radio Ornella Sensatione", "source_kind": "local"})
     )
 
     async def _forced_timeout(awaitable, *_args, **_kwargs):
@@ -4404,7 +4469,7 @@ async def test_run_playback_loop_rescue_strips_foreign_station_name_from_sidecar
 
     now_meta = app.state.station_state.now_streaming.get("metadata", {})
     # The foreign station name must not appear in any listener-facing field.
-    assert "Radio Sabrina Sensatione" not in (now_meta.get("title") or "")
+    assert "Radio Ornella Sensatione" not in (now_meta.get("title") or "")
     assert now_meta.get("artist") in (None, "")  # stripped → no artist key
     # The real song title survives.
     assert now_meta.get("title") == "Be Without U", f"got {now_meta.get('title')!r}"
@@ -4431,7 +4496,7 @@ async def test_run_playback_loop_rescue_strips_foreign_station_prefix_from_title
     (tmp_path / "norm_rescue_title.mp3.json").write_text(
         json.dumps(
             {
-                "title": "Radio Sabrina Sensatione – Be Without U",
+                "title": "Radio Ornella Sensatione – Be Without U",
                 "artist": "Mario Biondi",
                 "source_kind": "local",
             }
@@ -4464,7 +4529,7 @@ async def test_run_playback_loop_rescue_strips_foreign_station_prefix_from_title
 
     now_meta = app.state.station_state.now_streaming.get("metadata", {})
     # The foreign station prefix must not appear in the now-playing title.
-    assert "Radio Sabrina Sensatione" not in (now_meta.get("title") or "")
+    assert "Radio Ornella Sensatione" not in (now_meta.get("title") or "")
     # Title keeps the clean artist + the real song, prefix trimmed.
     assert "Be Without U" in (now_meta.get("title") or "")
 
@@ -5008,8 +5073,9 @@ async def test_audio_generator_preserves_persisted_session_stopped_on_connect(tm
     assert flag.exists()
 
 
+@pytest.mark.parametrize("first_listen", [False, True])
 @pytest.mark.asyncio
-async def test_fresh_unfinished_audio_generator_prepends_show_before_live_subscription(tmp_path):
+async def test_fresh_unfinished_audio_generator_prepends_show_before_live_subscription(tmp_path, first_listen):
     """The mini-show is client-local and hands off to the ordinary live hub."""
     import threading
 
@@ -5019,7 +5085,8 @@ async def test_fresh_unfinished_audio_generator_prepends_show_before_live_subscr
     app.state.first_listen_install_origin = FirstListenInstallOriginV1(FirstListenInstallOriginStatus.FRESH)
     app.state.first_listen_receipt = None
     show = tmp_path / "first-listen-show.mp3"
-    show.write_bytes(b"authored-mini-show")
+    opening_bytes = b"english-mini-show" if first_listen else b"italian-mini-show"
+    show.write_bytes(opening_bytes)
 
     mock_request = MagicMock()
     mock_request.app = app
@@ -5028,21 +5095,22 @@ async def test_fresh_unfinished_audio_generator_prepends_show_before_live_subscr
     approval_threads: list[int] = []
     read_threads: list[int] = []
 
-    def approve_show():
+    def approve_show(*, english):
+        assert english is first_listen
         approval_threads.append(threading.get_ident())
         return show
 
     def chunks(_path):
         read_threads.append(threading.get_ident())
-        yield b"authored-mini-show"
+        yield opening_bytes
 
     with (
         patch("mammamiradio.web.streamer.first_listen_show_required", return_value=True),
         patch("mammamiradio.web.streamer.approved_first_listen_show_path", side_effect=approve_show),
         patch("mammamiradio.web.streamer.iter_first_listen_show_chunks", side_effect=chunks),
     ):
-        generator = _audio_generator(mock_request)
-        assert await anext(generator) == b"authored-mini-show"
+        generator = _audio_generator(mock_request, first_listen=first_listen)
+        assert await anext(generator) == opening_bytes
         assert app.state.station_state.listeners_active == 0
 
         live_chunk = asyncio.create_task(anext(generator))
@@ -5059,6 +5127,131 @@ async def test_fresh_unfinished_audio_generator_prepends_show_before_live_subscr
     assert app.state.station_state.listeners_active == 0
     assert approval_threads and approval_threads[0] != event_loop_thread
     assert read_threads and read_threads[0] != event_loop_thread
+
+
+@pytest.mark.asyncio
+async def test_prelude_bytes_count_as_accepted_air_so_readyz_reports_ready(tmp_path):
+    """Scenario 1 (normal): the opening is audio a listener accepted.
+
+    The prelude is paced in real time, so nobody reaches the shared hub for
+    roughly 23s on a cold install. Without this the station reports
+    `503 starting` while it is audibly covering the speaker, which is what the
+    arm64 launch smoke caught.
+    """
+    from mammamiradio.web.streamer import _audio_generator
+
+    app = _make_test_app()
+    app.state.first_listen_install_origin = FirstListenInstallOriginV1(FirstListenInstallOriginStatus.FRESH)
+    app.state.first_listen_receipt = None
+    state = app.state.station_state
+    state.last_air_monotonic = None
+    show = tmp_path / "show.mp3"
+    show.write_bytes(b"opening")
+
+    mock_request = MagicMock()
+    mock_request.app = app
+    mock_request.is_disconnected = AsyncMock(return_value=False)
+
+    with (
+        patch("mammamiradio.web.streamer.first_listen_show_required", return_value=True),
+        patch("mammamiradio.web.streamer.approved_first_listen_show_path", return_value=show),
+        patch(
+            "mammamiradio.web.streamer.iter_first_listen_show_chunks",
+            side_effect=lambda _p: iter([b"opening-a", b"opening-b"]),
+        ),
+    ):
+        generator = _audio_generator(mock_request)
+        assert await anext(generator) == b"opening-a"
+        # The stamp lands after the yield resumes, so it proves the consumer
+        # actually took the bytes rather than that they were merely offered.
+        assert await anext(generator) == b"opening-b"
+        assert state.last_air_monotonic is not None, "prelude bytes did not count as accepted air"
+        # The opening is not a queued segment, so nothing may claim to be on air.
+        assert state.current_stream_audible is False
+        await generator.aclose()
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        resp = await client.get("/readyz")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_unreadable_prelude_does_not_fake_accepted_air(tmp_path):
+    """Scenario 2 (empty fallback): a missing or corrupt opening proves nothing.
+
+    The generator falls through to the ordinary live ladder; readiness must
+    still wait for real hub-accepted audio rather than inherit a stamp from an
+    opening that never played.
+    """
+    from mammamiradio.web.streamer import _audio_generator
+
+    app = _make_test_app()
+    app.state.first_listen_install_origin = FirstListenInstallOriginV1(FirstListenInstallOriginStatus.FRESH)
+    app.state.first_listen_receipt = None
+    state = app.state.station_state
+    state.last_air_monotonic = None
+
+    def unreadable(_path):
+        raise OSError("packaged opening is unreadable")
+        yield  # pragma: no cover - generator protocol only
+
+    with (
+        patch("mammamiradio.web.streamer.first_listen_show_required", return_value=True),
+        patch("mammamiradio.web.streamer.approved_first_listen_show_path", return_value=tmp_path / "gone.mp3"),
+        patch("mammamiradio.web.streamer.iter_first_listen_show_chunks", side_effect=unreadable),
+    ):
+        mock_request = MagicMock()
+        mock_request.app = app
+        mock_request.is_disconnected = AsyncMock(return_value=False)
+        generator = _audio_generator(mock_request)
+        live = asyncio.create_task(anext(generator))
+        deadline = time.monotonic() + 1.0
+        while state.listeners_active == 0:
+            if time.monotonic() > deadline:
+                raise AssertionError("unreadable opening did not fall through to the live hub")
+            await asyncio.sleep(0)
+        assert state.last_air_monotonic is None, "an opening that never played must not prove readiness"
+        await app.state.stream_hub.broadcast(b"live")
+        assert await live == b"live"
+        await generator.aclose()
+
+
+@pytest.mark.asyncio
+async def test_stopped_session_prelude_never_stamps_accepted_air(tmp_path):
+    """Scenario 3 (post-restart): a stopped session must not read as ready.
+
+    The watchdog can restart the add-on with `session_stopped` still persisted.
+    A listener connecting then gets no opening, so nothing may stamp air.
+    """
+    from mammamiradio.web.streamer import _audio_generator
+
+    app = _make_test_app()
+    app.state.config.cache_dir = tmp_path
+    (tmp_path / "session_stopped.flag").touch()
+    state = app.state.station_state
+    state.session_stopped = True
+    state.last_air_monotonic = None
+
+    mock_request = MagicMock()
+    mock_request.app = app
+    mock_request.is_disconnected = AsyncMock(return_value=True)
+
+    with (
+        patch("mammamiradio.web.streamer.first_listen_show_required", return_value=True),
+        patch("mammamiradio.web.streamer.approved_first_listen_show_path", return_value=tmp_path / "show.mp3"),
+    ):
+        generator = _audio_generator(mock_request)
+        async for _ in generator:  # pragma: no cover - exits before yielding
+            break
+
+    assert state.last_air_monotonic is None
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        resp = await client.get("/readyz")
+    assert resp.status_code == 503
+    assert resp.json()["status"] == "stopped"
 
 
 @pytest.mark.asyncio
@@ -5348,8 +5541,9 @@ async def test_password_configured_active_setup_still_rejects_a_rebound_host_wit
     assert response.status_code in (401, 403)
 
 
+@pytest.mark.parametrize("first_listen", [False, True])
 @pytest.mark.asyncio
-async def test_first_listen_show_read_failure_falls_through_to_live_audio(tmp_path):
+async def test_first_listen_show_read_failure_falls_through_to_live_audio(tmp_path, first_listen):
     """A truncated packaged mini-show must hand off to live audio, never silence."""
     from mammamiradio.web.streamer import _audio_generator
 
@@ -5370,7 +5564,7 @@ async def test_first_listen_show_read_failure_falls_through_to_live_audio(tmp_pa
         patch("mammamiradio.web.streamer.approved_first_listen_show_path", return_value=show),
         patch("mammamiradio.web.streamer.iter_first_listen_show_chunks", side_effect=broken_chunks),
     ):
-        generator = _audio_generator(mock_request)
+        generator = _audio_generator(mock_request, first_listen=first_listen)
         assert await anext(generator) == b"partial-show"
 
         live_chunk = asyncio.create_task(anext(generator))
@@ -5387,8 +5581,9 @@ async def test_first_listen_show_read_failure_falls_through_to_live_audio(tmp_pa
     assert app.state.station_state.listeners_active == 0
 
 
+@pytest.mark.parametrize("first_listen", [False, True])
 @pytest.mark.asyncio
-async def test_first_listen_package_approval_timeout_falls_through_to_live_audio():
+async def test_first_listen_package_approval_timeout_falls_through_to_live_audio(first_listen, caplog):
     """Slow package I/O never consumes the instant-audio startup guarantee."""
     import threading
 
@@ -5396,8 +5591,10 @@ async def test_first_listen_package_approval_timeout_falls_through_to_live_audio
 
     app = _make_test_app()
     release_approval = threading.Event()
+    selections = []
 
-    def stalled_approval():
+    def stalled_approval(*, english):
+        selections.append(english)
         release_approval.wait(timeout=1)
         return None
 
@@ -5411,7 +5608,7 @@ async def test_first_listen_package_approval_timeout_falls_through_to_live_audio
             patch("mammamiradio.web.streamer.approved_first_listen_show_path", side_effect=stalled_approval),
             patch("mammamiradio.web.streamer.FIRST_LISTEN_SHOW_APPROVAL_TIMEOUT_SECONDS", 0.01),
         ):
-            generator = _audio_generator(mock_request)
+            generator = _audio_generator(mock_request, first_listen=first_listen)
             live_chunk = asyncio.create_task(anext(generator))
             deadline = time.monotonic() + 0.5
             while app.state.station_state.listeners_active == 0:
@@ -5425,6 +5622,8 @@ async def test_first_listen_package_approval_timeout_falls_through_to_live_audio
     finally:
         release_approval.set()
 
+    assert selections == [first_listen]
+    assert "First Listen package approval exceeded the first-audio budget" in caplog.text
     assert app.state.station_state.listeners_active == 0
 
 
@@ -5479,6 +5678,238 @@ async def test_skip_route_succeeds_when_skip_history_persistence_fails():
     assert app.state.skip_event.is_set()
     assert app.state.station_state.now_streaming["type"] == "skipping"
     persona_store.record_play.assert_awaited_once()
+
+
+def _skip_latency_percentile(samples: list[float], percentile: float) -> float:
+    """Nearest-rank percentile for the probe's delay samples."""
+    if not samples:
+        return 0.0
+    ordered = sorted(samples)
+    if len(ordered) == 1:
+        return ordered[0]
+    rank = max(1, min(len(ordered), math.ceil(percentile / 100.0 * len(ordered))))
+    return ordered[rank - 1]
+
+
+def _skip_latency_probe_cycles() -> int:
+    """Read the optional probe cycle count with a useful configuration error."""
+    raw_cycles = os.environ.get("MAMMAMIRADIO_SKIP_LATENCY_PROBE_CYCLES", "10")
+    try:
+        return max(1, int(raw_cycles))
+    except (TypeError, ValueError):
+        pytest.fail(
+            "Invalid MAMMAMIRADIO_SKIP_LATENCY_PROBE_CYCLES configuration: expected an integer, got " + repr(raw_cycles)
+        )
+
+
+@pytest.mark.parametrize(
+    ("configured_cycles", "expected_cycles"),
+    [(None, 10), ("0", 1), ("-2", 1), ("3", 3)],
+)
+def test_skip_latency_probe_cycles_preserves_default_and_minimum(monkeypatch, configured_cycles, expected_cycles):
+    if configured_cycles is None:
+        monkeypatch.delenv("MAMMAMIRADIO_SKIP_LATENCY_PROBE_CYCLES", raising=False)
+    else:
+        monkeypatch.setenv("MAMMAMIRADIO_SKIP_LATENCY_PROBE_CYCLES", configured_cycles)
+
+    assert _skip_latency_probe_cycles() == expected_cycles
+
+
+@pytest.mark.parametrize("configured_cycles", ["", "not-a-number"])
+def test_skip_latency_probe_cycles_fails_clearly_for_invalid_configuration(monkeypatch, configured_cycles):
+    monkeypatch.setenv("MAMMAMIRADIO_SKIP_LATENCY_PROBE_CYCLES", configured_cycles)
+
+    with pytest.raises(
+        pytest.fail.Exception,
+        match=r"Invalid MAMMAMIRADIO_SKIP_LATENCY_PROBE_CYCLES configuration: expected an integer",
+    ):
+        _skip_latency_probe_cycles()
+
+
+@pytest.mark.asyncio
+async def test_skip_latency_probe_measures_app_to_listener_handoff(tmp_path):
+    """Repeated skip probe at the accepted-listener boundary (no new production fields).
+
+    Seeds deterministic current/next segments, POSTs ``/api/skip``, and records
+    command acceptance → ``skipping`` → playback-epoch change → the next
+    segment's accepted-listener audible commit. Collects pacing/underrun/drop
+    counters and reports P50/P95 app-to-listener handoff delay. Opt into a longer run with
+    ``MAMMAMIRADIO_SKIP_LATENCY_PROBE_CYCLES`` (default 10).
+    """
+    cycles = _skip_latency_probe_cycles()
+    app = _make_test_app()
+    app.state.config.audio.bitrate = 3200
+    state = app.state.station_state
+    listener_id, listener_queue = app.state.stream_hub.subscribe()
+
+    segments: list[Segment] = []
+    for index in range(cycles + 1):
+        path = tmp_path / f"skip-probe-{index}.mp3"
+        # Enough packets that a held first-chunk pacing wait cannot race EOF.
+        path.write_bytes(b"x" * (4096 * 8))
+        segment = Segment(
+            type=SegmentType.MUSIC,
+            path=path,
+            duration_sec=30.0,
+            metadata={
+                "title": f"Probe Artist – Probe {index}",
+                "title_only": f"Probe {index}",
+                "artist": "Probe Artist",
+                "queue_id": f"skip-probe-{index}",
+                "duration_ms": 30_000,
+            },
+            ephemeral=False,
+        )
+        segments.append(segment)
+        app.state.queue.put_nowait(segment)
+    state.queued_segments = [
+        {
+            "id": segment.metadata["queue_id"],
+            "type": "music",
+            "label": segment.metadata["title"],
+            "duration_sec": 30.0,
+        }
+        for segment in segments
+    ]
+
+    hold_for_skip = asyncio.Event()
+    hold_for_skip.set()
+    real_sleep = asyncio.sleep
+
+    async def _hold_after_audible_chunk(seconds: float) -> None:
+        if hold_for_skip.is_set() and state.current_stream_audible:
+            await app.state.skip_event.wait()
+            return
+        await real_sleep(0)
+
+    handoffs: list[dict] = []
+    seen_titles: list[str] = []
+    playback_task = asyncio.create_task(run_playback_loop(app))
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    try:
+        with (
+            patch("mammamiradio.web.streamer.asyncio.sleep", side_effect=_hold_after_audible_chunk),
+            patch("mammamiradio.playlist.song_cues.detect_skip_bit", new=AsyncMock(return_value=False)),
+        ):
+            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+                for index in range(cycles):
+                    expected_current = f"Probe {index}"
+                    expected_next = f"Probe {index + 1}"
+                    deadline = time.monotonic() + 2.0
+                    while True:
+                        label = str((state.now_streaming or {}).get("label") or "")
+                        if state.current_stream_audible and expected_current in label:
+                            break
+                        if time.monotonic() > deadline:
+                            raise AssertionError(
+                                f"cycle {index}: current segment never became listener-audible "
+                                f"(label={label!r}, audible={state.current_stream_audible})"
+                            )
+                        await real_sleep(0)
+
+                    epoch_before = state.playback_epoch
+                    audible_before = state.audible_playback_epoch
+                    command_started = time.perf_counter()
+                    response = await client.post("/api/skip")
+                    command_accepted_at = time.perf_counter()
+                    assert response.status_code == 200, response.text
+                    body = response.json()
+                    assert body.get("ok") is True, body
+                    assert body.get("bridged") is False, body
+                    assert (state.now_streaming or {}).get("type") == "skipping"
+                    skipping_at = time.perf_counter()
+
+                    deadline = time.monotonic() + 2.0
+                    while state.playback_epoch <= epoch_before:
+                        if time.monotonic() > deadline:
+                            raise AssertionError(
+                                f"cycle {index}: playback epoch did not advance after skip "
+                                f"(before={epoch_before}, now={state.playback_epoch})"
+                            )
+                        await real_sleep(0)
+                    epoch_changed_at = time.perf_counter()
+
+                    deadline = time.monotonic() + 2.0
+                    while True:
+                        label = str((state.now_streaming or {}).get("label") or "")
+                        if (
+                            state.current_stream_audible
+                            and expected_next in label
+                            and state.audible_playback_epoch > audible_before
+                        ):
+                            break
+                        if time.monotonic() > deadline:
+                            raise AssertionError(
+                                f"cycle {index}: next segment never reached an accepted listener "
+                                f"(label={label!r}, audible={state.current_stream_audible}, "
+                                f"audible_epoch={state.audible_playback_epoch})"
+                            )
+                        # Drain prior chunks while waiting so the harness cannot
+                        # manufacture a synthetic slow-listener drop.
+                        with contextlib.suppress(asyncio.QueueEmpty):
+                            while True:
+                                chunk = listener_queue.get_nowait()
+                                assert chunk, "listener received an empty/sentinel chunk mid-probe"
+                        await real_sleep(0)
+                    listener_at = time.perf_counter()
+                    seen_titles.append(str((state.now_streaming or {}).get("label") or ""))
+
+                    accepted_chunks = 0
+                    while True:
+                        try:
+                            chunk = listener_queue.get_nowait()
+                        except asyncio.QueueEmpty:
+                            break
+                        assert chunk, "listener received an empty/sentinel chunk mid-probe"
+                        accepted_chunks += 1
+                    assert accepted_chunks > 0, f"cycle {index}: audible commit had no accepted listener chunk"
+
+                    handoffs.append(
+                        {
+                            "command_ms": (command_accepted_at - command_started) * 1000,
+                            "skipping_ms": (skipping_at - command_started) * 1000,
+                            "epoch_ms": (epoch_changed_at - command_started) * 1000,
+                            "listener_ms": (listener_at - command_started) * 1000,
+                            "playback_epoch": state.playback_epoch,
+                            "audible_playback_epoch": state.audible_playback_epoch,
+                        }
+                    )
+    finally:
+        hold_for_skip.clear()
+        if not app.state.skip_event.is_set():
+            app.state.skip_event.set()
+        playback_task.cancel()
+        await asyncio.gather(playback_task, return_exceptions=True)
+        app.state.stream_hub.unsubscribe(listener_id)
+
+    assert not app.state.stream_hub.has_listener(listener_id)
+    assert len(handoffs) == cycles
+    assert len(seen_titles) == cycles
+    for index, title in enumerate(seen_titles):
+        assert f"Probe {index + 1}" in title, f"duplicate/late segment at cycle {index}: {title!r}"
+
+    delivery = state.stream_delivery_snapshot()
+    # No underrun assertion here on purpose. This harness runs the pacer at
+    # target_lead_seconds=0.0 (see _make_test_app), where the benign "late"
+    # band is unreachable -- lateness >= the threshold implies the lead is
+    # already negative -- so any host stall over 50ms is reported as a cushion
+    # exhaustion on a pacer that has no cushion. That measured the runner, not
+    # the station. The real cushion is covered by the StreamPacer unit tests at
+    # the production lead; what this probe owns is handoff latency and whether
+    # a skip costs anyone their stream.
+    assert delivery["slow_listener_drops"]["session"] == 0, delivery
+
+    listener_delays = [item["listener_ms"] for item in handoffs]
+    p50 = _skip_latency_percentile(listener_delays, 50)
+    p95 = _skip_latency_percentile(listener_delays, 95)
+    # Bound is for missing transitions / dead air, not Sonos-audibility. Instant
+    # test pacing should hand off well under a second; keep headroom for CI load.
+    assert p95 < 1000.0, f"skip listener handoff too slow: p50={p50:.1f}ms p95={p95:.1f}ms samples={listener_delays}"
+    print(
+        f"skip_latency_probe cycles={cycles} "
+        f"p50_listener_ms={p50:.1f} p95_listener_ms={p95:.1f} "
+        f"samples_ms={','.join(f'{value:.1f}' for value in listener_delays)}"
+    )
 
 
 @pytest.mark.asyncio
@@ -5934,6 +6365,178 @@ async def test_setup_status_and_recheck_share_projection():
     assert recheck["recommended_next_action"] == status["recommended_next_action"]
 
 
+async def _post_setup_probe(client, path, payload=None):
+    return await client.post(f"/api/setup/{path}", headers=ACTIVE_SETUP_HEADERS, json=payload or {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["ok", "exception", "quota", "network"])
+async def test_setup_recheck_reports_shared_probe_result(outcome: str):
+    app = _make_test_app()
+    app.state.config.anthropic_api_key = "test-key"
+    probe = (
+        AsyncMock(side_effect=RuntimeError("probe failed"))
+        if outcome == "exception"
+        else AsyncMock(return_value=_probe_payload(anthropic=outcome))
+    )
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    with patch("mammamiradio.web.provider_verdict.check_provider_keys", new=probe):
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await _post_setup_probe(client, "recheck")
+
+    probe.assert_awaited_once_with(app.state.config, on_ai_checked=ANY)
+    assert app.state.station_state.anthropic_key_status == ("valid" if outcome == "ok" else "unverified")
+    assert response.json()["provider_check_pending"] is False
+    assert response.json()["provider_check_failed"] is (outcome != "ok")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ai_status", [200, 429])
+async def test_setup_recheck_settles_ai_while_voice_probe_is_slow(ai_status):
+    app = _make_test_app()
+    app.state.config.anthropic_api_key = "test-key"
+    app.state.config.azure_speech_key = "voice-key"
+    app.state.config.azure_speech_region = "westeurope"
+    voice_started = asyncio.Event()
+    release_voice = asyncio.Event()
+
+    async def slow_voice(*_args, **_kwargs):
+        voice_started.set()
+        await release_voice.wait()
+        return 401, ""
+
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    with (
+        patch("mammamiradio.core.provider_checks._post_json", new=AsyncMock(return_value=(ai_status, ""))),
+        patch("mammamiradio.core.provider_checks._post_empty", new=slow_voice),
+    ):
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            try:
+                recheck = await asyncio.wait_for(_post_setup_probe(client, "recheck"), timeout=1)
+                await voice_started.wait()
+                assert recheck.json()["provider_check_pending"] is False
+                assert recheck.json()["provider_check_failed"] is (ai_status == 429)
+                assert app.state.station_state.anthropic_key_status == ("valid" if ai_status == 200 else "unverified")
+                assert (await client.get("/api/capabilities")).json()["provider_health"]["probe_in_flight"] is False
+                full = asyncio.create_task(_post_setup_probe(client, "provider-check"))
+                await asyncio.sleep(0)
+                assert not full.done()
+            finally:
+                release_voice.set()
+            assert (await full).json()["providers"]["azure_speech"]["error_type"] == "authentication_error"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("save_first", [False, True])
+async def test_recheck_joins_in_flight_probe_without_waiting_for_completion(save_first: bool):
+    app = _make_test_app()
+    if not save_first:
+        app.state.config.anthropic_api_key = "test-key"
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_probe(_config, **_kwargs):
+        started.set()
+        await release.wait()
+        return _probe_payload(anthropic="ok")
+
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    with (
+        patch.dict(os.environ, {}, clear=False),
+        patch("mammamiradio.web.streamer._save_dotenv"),
+        patch("mammamiradio.web.streamer._SETUP_RECHECK_PROVIDER_WAIT_SECONDS", 0.01),
+        patch("mammamiradio.web.provider_verdict.check_provider_keys", new=AsyncMock(side_effect=slow_probe)) as probe,
+    ):
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            if save_first:
+                saved = await _post_setup_probe(client, "save-keys", {"ANTHROPIC_API_KEY": "test-key"})
+                assert saved.status_code == 200
+                await started.wait()
+            recheck = await asyncio.wait_for(_post_setup_probe(client, "recheck"), timeout=1)
+            pending = (await client.get("/api/capabilities")).json()
+            assert pending["capabilities"]["provider_probe_in_flight"] is True
+            assert pending["provider_health"]["probe_in_flight"] is True
+            assert recheck.json()["provider_check_pending"] is True
+            repeated = await _post_setup_probe(client, "recheck")
+            assert repeated.json()["provider_check_pending"] is True
+            release.set()
+            if save_first:
+                await app.state.provider_verdict_task
+            await app.state._setup_recheck_provider_task
+            completed_recheck = await _post_setup_probe(client, "recheck")
+            assert completed_recheck.json()["provider_check_pending"] is False
+            settled = (await client.get("/api/capabilities")).json()
+            status = (await client.get("/status")).json()
+
+    assert settled["capabilities"]["provider_probe_in_flight"] is False
+    assert settled["capabilities"]["anthropic_key_status"] == "valid"
+    assert status["provider_health"]["probe_in_flight"] is False
+    probe.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_old", [False, True])
+async def test_setup_recheck_fences_old_probe_across_key_cycle(fail_old):
+    app = _make_test_app()
+    app.state.config.anthropic_api_key = "old-test-key"
+    old_keys = provider_verdict_module._provider_check_identity(app.state)
+    app.state._provider_check_generation = 1
+    with pytest.raises(RuntimeError, match="changed before the check started"):
+        await provider_verdict_module._perform_provider_probe(
+            app.state, old_keys, asyncio.get_running_loop().create_future()
+        )
+    app.state._provider_check_generation = 0
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def probe(_config, **_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            started.set()
+            await release.wait()
+            if fail_old:
+                raise RuntimeError("old probe failed")
+            return _probe_payload(anthropic="auth")
+        return _probe_payload(anthropic="ok")
+
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    with (
+        patch.dict(os.environ, {}, clear=False),
+        patch("mammamiradio.web.streamer._save_dotenv"),
+        patch("mammamiradio.web.streamer._run_provider_verdict", new=AsyncMock()),
+        patch("mammamiradio.web.provider_verdict.check_provider_keys", new=probe),
+    ):
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            old_request = asyncio.create_task(provider_verdict_module._probe_provider_keys(app.state))
+            await started.wait()
+            old_worker = app.state._provider_check_task
+            await _post_setup_probe(client, "save-keys", {"ANTHROPIC_API_KEY": "new-test-key"})
+            await _post_setup_probe(client, "recheck")
+            assert app.state.station_state.anthropic_key_status == "valid"
+            await _post_setup_probe(client, "save-keys", {"ANTHROPIC_API_KEY": "old-test-key"})
+            assert (await _post_setup_probe(client, "recheck")).status_code == 200
+            assert app.state._provider_check_generation == 2
+            assert old_worker in app.state.background_tasks
+            assert app.state._provider_check_task is not old_worker
+            release.set()
+            if fail_old:
+                with pytest.raises(RuntimeError, match="old probe failed"):
+                    await old_request
+            else:
+                await old_request
+            await app.state.provider_verdict_task
+            assert app.state._provider_check_cached_result is not None
+            await _post_setup_probe(client, "save-keys", {"ANTHROPIC_API_KEY": "new-test-key"})
+            assert app.state._provider_check_cached_result is None
+            assert app.state.station_state.anthropic_key_status == "unverified"
+            await _post_setup_probe(client, "recheck")
+
+    assert calls == 4
+    assert app.state.station_state.anthropic_key_status == "valid"
+
+
 @pytest.mark.asyncio
 async def test_active_setup_recheck_requires_csrf_and_exact_empty_json_on_loopback():
     app = _make_test_app()
@@ -5988,7 +6591,7 @@ async def test_entity_policy_requires_and_accepts_dashboard_csrf_token(tmp_path)
     app = _make_test_app()
     app.state.config.cache_dir = tmp_path
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
-    payload = {"entity_id": "switch.coffee_machine", "muted": True}
+    payload = {"entity_id": "switch.example_coffee_machine", "muted": True}
 
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         blocked = await client.patch("/api/homeassistant/entity-policy", json=payload)
@@ -6281,6 +6884,7 @@ async def test_status_operator_force_pending_set_only_by_trigger():
     force_next directly) must NOT — otherwise the panel lies during an incident.
     """
     app = _make_test_app()
+    app.state.config.anthropic_api_key = "test-key"
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         # Internal force (simulates the 60s-silence dead-air rescue / stop-skip music force).
@@ -6304,6 +6908,7 @@ async def test_trigger_rejects_second_while_one_pending():
     from mammamiradio.core.models import SegmentType
 
     app = _make_test_app()
+    app.state.config.anthropic_api_key = "test-key"  # the second tap is an ad; it must be makeable
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         first = await client.post("/api/trigger", json={"type": "banter"})
@@ -6344,6 +6949,154 @@ async def test_interrupt_supersedes_earlier_operator_trigger_without_stranding_g
 
     assert retry.json() == {"ok": True, "triggered": "banter"}
     assert state.operator_force_pending is SegmentType.BANTER
+
+
+def _keyless_ad_app(**overrides):
+    app = _make_test_app()
+    app.state.config.anthropic_api_key = ""
+    app.state.config.openai_api_key = ""
+    for name, value in overrides.items():
+        setattr(app.state.station_state, name, value)
+    return app
+
+
+@pytest.fixture
+def no_packaged_ads(monkeypatch):
+    """Exercise refusals only when the second ad source is also unavailable."""
+    monkeypatch.setattr("mammamiradio.scheduling.producer.packaged_ad_programme_available", lambda _config: False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("super_italian", [False, True])
+async def test_packaged_bank_enables_ad_button_and_status_without_live_config(monkeypatch, super_italian):
+    app = _keyless_ad_app()
+    app.state.config.ads.brands = []
+    app.state.config.super_italian_mode = super_italian
+    monkeypatch.setattr(
+        "mammamiradio.scheduling.producer.packaged_ad_programme_available",
+        lambda config: config.super_italian_mode == super_italian,
+    )
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        status = (await client.get("/status")).json()
+        trigger = (await client.post("/api/trigger", json={"type": "ad"})).json()
+    assert status["pacing"]["ad_block"] is None
+    assert trigger == {"ok": True, "triggered": "ad"}
+    assert app.state.station_state.operator_force_pending is SegmentType.AD
+
+
+@pytest.mark.asyncio
+async def test_ad_break_button_refuses_an_ad_the_station_cannot_write(no_packaged_ads):
+    """A forced ad needs the same model-route guard as natural scheduling."""
+    app = _make_test_app()
+    app.state.config.anthropic_api_key = "test-key"
+    for profile in app.state.config.models.profiles.values():
+        profile["anthropic"].pop("creative", None)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post("/api/trigger", json={"type": "ad"})
+    body = response.json()
+    assert body["ok"] is False
+    assert "ad model route" in body["error"].lower()
+    assert "model_registry.toml" in body["error"]  # the way out, leadership #5
+    assert "tap ad break again" in body["error"].lower()
+    assert app.state.station_state.force_next is None
+    assert app.state.station_state.operator_force_pending is None
+
+
+@pytest.mark.asyncio
+async def test_ad_break_button_names_brands_when_brands_are_what_is_missing(no_packaged_ads):
+    app = _make_test_app()
+    app.state.config.anthropic_api_key = "test-key"
+    app.state.config.ads.brands = []
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post("/api/trigger", json={"type": "ad"})
+
+    body = response.json()
+    assert body["ok"] is False
+    assert "ad brands" in body["error"].lower()
+    assert "ai key" not in body["error"].lower()
+    assert app.state.station_state.force_next is None
+
+
+@pytest.mark.asyncio
+async def test_ad_break_button_refuses_when_the_provider_refused_the_key(no_packaged_ads):
+    app = _make_test_app()
+    app.state.config.anthropic_api_key = "test-key"
+    app.state.config.openai_api_key = ""
+    app.state.station_state.anthropic_key_status = "rejected"
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        trigger = (await client.post("/api/trigger", json={"type": "ad"})).json()
+        status = (await client.get("/status")).json()
+
+    assert trigger["ok"] is False
+    assert "check it in motore" in trigger["error"].lower()
+    assert status["pacing"]["ad_block"] == "no_ai_key"
+    assert app.state.station_state.force_next is None
+
+
+@pytest.mark.asyncio
+async def test_a_missing_key_is_named_even_while_another_pick_is_pending(no_packaged_ads):
+    app = _keyless_ad_app(operator_force_pending=SegmentType.BANTER)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post("/api/trigger", json={"type": "ad"})
+
+    body = response.json()
+    assert body["ok"] is False
+    assert "ai key" in body["error"].lower()
+    assert app.state.station_state.operator_force_pending is SegmentType.BANTER
+
+
+@pytest.mark.asyncio
+async def test_a_paused_station_is_named_before_a_missing_key():
+    app = _keyless_ad_app(session_stopped=True)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post("/api/trigger", json={"type": "ad"})
+
+    body = response.json()
+    assert body["ok"] is False
+    assert "paused" in body["error"].lower()
+
+
+@pytest.mark.asyncio
+async def test_banter_and_news_triggers_are_unaffected_without_a_key():
+    for picked in ("banter", "news_flash"):
+        app = _keyless_ad_app()
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post("/api/trigger", json={"type": picked})
+
+        assert response.json() == {"ok": True, "triggered": picked}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("key", "brands", "route", "expected"),
+    [
+        (True, True, True, None),
+        (False, True, True, "no_ai_key"),
+        (True, False, True, "no_ad_brands"),
+        (True, True, False, "no_ad_route"),
+    ],
+)
+async def test_status_names_why_ads_cannot_air(key, brands, route, expected, no_packaged_ads):
+    app = _make_test_app()
+    app.state.config.anthropic_api_key = "test-key" if key else ""
+    app.state.config.openai_api_key = ""
+    if not brands:
+        app.state.config.ads.brands = []
+    if not route:
+        for profile in app.state.config.models.profiles.values():
+            profile["anthropic"].pop("creative", None)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        body = (await client.get("/status")).json()
+
+    assert body["pacing"]["ad_block"] == expected
 
 
 @pytest.mark.asyncio
@@ -6439,7 +7192,9 @@ async def test_setup_provider_check_returns_secret_safe_probe_payload():
         },
     }
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
-    with patch("mammamiradio.web.streamer.check_provider_keys", new=AsyncMock(return_value=probe_payload)) as probe:
+    with patch(
+        "mammamiradio.web.provider_verdict.check_provider_keys", new=AsyncMock(return_value=probe_payload)
+    ) as probe:
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             resp = await client.post("/api/setup/provider-check", headers=ACTIVE_SETUP_HEADERS, json={})
 
@@ -6448,14 +7203,14 @@ async def test_setup_provider_check_returns_secret_safe_probe_payload():
     assert body == probe_payload
     assert "anthropic-secret" not in resp.text
     assert "openai-secret" not in resp.text
-    probe.assert_awaited_once_with(app.state.config)
+    probe.assert_awaited_once_with(app.state.config, on_ai_checked=ANY)
 
 
 @pytest.mark.asyncio
 async def test_setup_provider_check_requires_exact_empty_json():
     app = _make_test_app()
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
-    with patch("mammamiradio.web.streamer.check_provider_keys", new=AsyncMock()) as probe:
+    with patch("mammamiradio.web.provider_verdict.check_provider_keys", new=AsyncMock()) as probe:
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             missing = await client.post("/api/setup/provider-check", headers=ACTIVE_SETUP_HEADERS)
             extra = await client.post(
@@ -6478,14 +7233,14 @@ async def test_setup_provider_check_shares_in_flight_probe():
     started = asyncio.Event()
     release = asyncio.Event()
 
-    async def slow_probe(config):
+    async def slow_probe(config, **_kwargs):
         assert config is app.state.config
         started.set()
         await release.wait()
         return probe_payload
 
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
-    with patch("mammamiradio.web.streamer.check_provider_keys", new=AsyncMock(side_effect=slow_probe)) as probe:
+    with patch("mammamiradio.web.provider_verdict.check_provider_keys", new=AsyncMock(side_effect=slow_probe)) as probe:
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             first = asyncio.create_task(client.post("/api/setup/provider-check", headers=ACTIVE_SETUP_HEADERS, json={}))
             await started.wait()
@@ -6509,7 +7264,9 @@ async def test_setup_provider_check_returns_cached_result_within_debounce_window
     app = _make_test_app()
     probe_payload = {"ok": True, "providers": {}}
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
-    with patch("mammamiradio.web.streamer.check_provider_keys", new=AsyncMock(return_value=probe_payload)) as probe:
+    with patch(
+        "mammamiradio.web.provider_verdict.check_provider_keys", new=AsyncMock(return_value=probe_payload)
+    ) as probe:
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             first = await client.post("/api/setup/provider-check", headers=ACTIVE_SETUP_HEADERS, json={})
             second = await client.post("/api/setup/provider-check", headers=ACTIVE_SETUP_HEADERS, json={})
@@ -6529,7 +7286,7 @@ async def test_setup_provider_check_clears_task_on_exception():
     # than propagating them, so we can inspect app state after the failure.
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345), raise_app_exceptions=False)
     with patch(
-        "mammamiradio.web.streamer.check_provider_keys",
+        "mammamiradio.web.provider_verdict.check_provider_keys",
         new=AsyncMock(side_effect=RuntimeError("probe failed")),
     ):
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
@@ -6543,14 +7300,15 @@ async def test_setup_provider_check_clears_task_on_exception():
 async def test_setup_provider_check_clears_task_on_cancel():
     """Cancelling the in-flight provider-check task clears the task reference."""
     app = _make_test_app()
+    app.state.config.anthropic_api_key = "test-key"
     barrier = asyncio.Event()
 
-    async def slow_probe(_config):
+    async def slow_probe(_config, **_kwargs):
         barrier.set()
         await asyncio.sleep(10)
         return {"anthropic": True}
 
-    with patch("mammamiradio.web.streamer.check_provider_keys", new=slow_probe):
+    with patch("mammamiradio.web.provider_verdict.check_provider_keys", new=slow_probe):
         transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345), raise_app_exceptions=False)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             check_coro = client.post("/api/setup/provider-check", headers=ACTIVE_SETUP_HEADERS, json={})
@@ -6560,13 +7318,52 @@ async def test_setup_provider_check_clears_task_on_cancel():
             # HTTP task observe the cancellation.
             probe_task = app.state._provider_check_task
             assert probe_task is not None
+            recheck_task = asyncio.create_task(_post_setup_probe(client, "recheck"))
+            async with asyncio.timeout(2):
+                while getattr(app.state, "_setup_recheck_provider_task", None) is None:
+                    await asyncio.sleep(0.001)
             probe_task.cancel()
+            recheck = await recheck_task
+            assert recheck.json()["provider_check_pending"] is False
+            assert recheck.json()["provider_check_failed"] is True
             try:
                 await check_task
             except (asyncio.CancelledError, httpx.RemoteProtocolError):
                 pass
 
     assert getattr(app.state, "_provider_check_task", None) is None
+
+
+@pytest.mark.asyncio
+async def test_cancelled_provider_check_waiter_keeps_shared_probe_for_verdict():
+    app = _make_test_app()
+    app.state.config.anthropic_api_key = "test-key"
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_probe(_config, **_kwargs):
+        started.set()
+        await release.wait()
+        return _probe_payload(anthropic="ok")
+
+    with patch("mammamiradio.web.provider_verdict.check_provider_keys", new=AsyncMock(side_effect=slow_probe)) as probe:
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            request_task = asyncio.create_task(provider_verdict_module._probe_provider_keys(app.state))
+            await started.wait()
+            shared_task = app.state._provider_check_task
+            request_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request_task
+            assert not shared_task.done()
+            release.set()
+            await shared_task
+            app.state._provider_check_cached_at -= 3
+            renewed = await client.post("/api/setup/provider-check", headers=ACTIVE_SETUP_HEADERS, json={})
+
+    assert app.state.station_state.anthropic_key_status == "valid"
+    assert renewed.status_code == 200
+    assert probe.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -7259,6 +8056,160 @@ async def test_stop_never_treats_transport_sentinel_as_real_media(tmp_path, sent
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("resume_via", ["admin", "ha"])
+@pytest.mark.parametrize("busy", [False, True])
+async def test_resume_audio_finishes_before_producer_wake_without_duplicate_recovery(tmp_path, resume_via, busy):
+    from mammamiradio.scheduling import producer
+    from mammamiradio.web.streamer import _bridge_health_snapshot, _resume_station
+
+    app = _make_test_app()
+    config = app.state.config
+    config.cache_dir = config.tmp_dir = tmp_path
+    config.homeassistant.enabled = False
+    config.pacing.lookahead_segments = 2 if busy else 1
+    config.audio.bitrate = 3200
+    state = app.state.station_state
+    state.session_stopped = not busy
+    if not busy:
+        (tmp_path / "session_stopped.flag").touch()
+    app.state.stream_hub.subscribe()
+    parked = asyncio.Event()
+    release_wake = asyncio.Event()
+    rendering = asyncio.Event()
+    release_render = asyncio.Event()
+    later_drain = asyncio.Event()
+
+    class DelayedResume(asyncio.Event):
+        async def wait(self):
+            assert not busy, "the busy producer must miss the stopped boolean entirely"
+            parked.set()
+            await super().wait()
+            await release_wake.wait()
+            return True
+
+    state.resume_event = DelayedResume()
+    music_path = tmp_path / "ordinary.mp3"
+    track = state.playlist[0]
+    render_calls = 0
+
+    async def _render(*_args, **_kwargs):
+        nonlocal render_calls
+        render_calls += 1
+        if busy and render_calls == 2:
+            parked.set()  # one admitted segment; the next render spans Stop/Resume
+            await release_wake.wait()
+        elif not busy or render_calls > 2:
+            rendering.set()
+            await release_render.wait()
+        music_path.write_bytes(b"ordinary" * 512)
+        return producer.RenderedMusicTrack(track=track, path=music_path, cache_path=music_path, cache_hit=True)
+
+    async def _later_drain(*_args, **_kwargs):
+        later_drain.set()
+        raise asyncio.CancelledError
+
+    async def _passthrough(segment, *_args, **_kwargs):
+        return segment
+
+    playback_task = None
+    with (
+        patch.object(producer, "next_segment_type", return_value=SegmentType.MUSIC),
+        patch.object(producer, "_select_accepted_music_track", return_value=track),
+        patch.object(producer, "_render_music_track", side_effect=_render),
+        patch.object(producer, "_apply_egress", side_effect=_passthrough),
+        patch.object(producer, "validate_segment_audio"),
+        patch.object(producer, "fetch_home_context", new_callable=AsyncMock),
+        patch.object(producer, "_queue_continuity_bridge", new=AsyncMock(return_value=False)) as wake_bridge,
+        patch.object(producer, "_queue_drain_recovery_bridge", side_effect=_later_drain) as drain,
+    ):
+        task = asyncio.create_task(producer.run_producer(app.state.queue, state, config))
+        try:
+            async with asyncio.timeout(5):
+                await parked.wait()
+                transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+                async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+                    if busy:
+                        assert (await client.post("/api/stop")).status_code == 200
+                    if resume_via == "admin":
+                        assert (await client.post("/api/resume")).status_code == 200
+                    else:
+                        await _resume_station(app.state)
+                playback_task = asyncio.create_task(run_playback_loop(app))
+                await app.state.queue.join()  # EOF, not just selection or first byte
+                assert state._last_audible_stream["metadata"]["continuity_reservation"]
+                assert not state.current_stream_audible
+                assert state.active_playback_segment is None
+                config.pacing.lookahead_segments = 1
+                release_wake.set()
+                await rendering.wait()
+                wake_bridge.assert_not_awaited()
+                drain.assert_not_awaited()
+                assert state.bridge_fires_by_type["continuity"] == 1
+                assert _bridge_health_snapshot(state)["window_count"] == 0
+                release_render.set()
+                await later_drain.wait()  # ordinary admission re-arms genuine recovery
+        finally:
+            task.cancel()
+            if playback_task is not None:
+                playback_task.cancel()
+            await asyncio.gather(task, *([playback_task] if playback_task else []), return_exceptions=True)
+
+    assert not (tmp_path / "session_stopped.flag").exists()
+    drain.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_force_resume_recovers_when_busy_producer_never_observed_stop(tmp_path):
+    from mammamiradio.scheduling import producer
+
+    app = _make_test_app()
+    config = app.state.config
+    config.cache_dir = config.tmp_dir = tmp_path
+    config.homeassistant.enabled = False
+    state = app.state.station_state
+    app.state.stream_hub.subscribe()
+    rendering = asyncio.Event()
+    release = asyncio.Event()
+    path = tmp_path / "old-render.mp3"
+    track = state.playlist[0]
+
+    async def _render(*_args, **_kwargs):
+        rendering.set()
+        await release.wait()
+        path.write_bytes(b"old timeline")
+        return producer.RenderedMusicTrack(track=track, path=path, cache_path=path, cache_hit=True)
+
+    with (
+        patch.object(producer, "next_segment_type", return_value=SegmentType.MUSIC),
+        patch.object(producer, "_select_accepted_music_track", return_value=track),
+        patch.object(producer, "_render_music_track", side_effect=_render),
+        patch.object(producer, "validate_segment_audio"),
+        patch.object(producer, "fetch_home_context", new_callable=AsyncMock),
+        patch.object(producer, "_queue_continuity_bridge", side_effect=asyncio.CancelledError) as bridge,
+    ):
+        task = asyncio.create_task(producer.run_producer(app.state.queue, state, config))
+        try:
+            await asyncio.wait_for(rendering.wait(), timeout=2)
+            transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+                assert (await client.post("/api/stop")).status_code == 200
+                response = await client.post("/api/resume?force=true")
+            assert response.status_code == 200
+            assert response.json()["recovering"] is True
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=2)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    bridge.assert_awaited_once()
+    assert bridge.call_args.kwargs["bridge_type"] == "resume"
+    assert state.discard_by_reason[GenerationWasteReason.STALE_CONTINUITY] == 1
+    assert app.state.queue.empty()
+
+
+@pytest.mark.asyncio
 async def test_resume_warm_cache_reservation_is_synchronous_and_probe_free(tmp_path):
     app = _make_test_app()
     state = app.state.station_state
@@ -7312,6 +8263,240 @@ async def test_resume_cold_cache_reserves_packaged_continuity_without_probe(tmp_
     assert runway[0].path == _DEMO_ASSETS_DIR / "recovery" / "continuity_1.mp3"
     assert runway[0].metadata["continuity_reservation"] is True
     probe.assert_not_called()
+
+
+def _install_starter_playlist(state: StationState) -> None:
+    from mammamiradio.media.starter import load_starter_tracks, starter_source
+
+    tracks = load_starter_tracks()
+    state.playlist = tracks
+    state.playlist_source = starter_source(len(tracks))
+
+
+@pytest.mark.asyncio
+async def test_resume_cold_cache_reserves_starter_music_without_probe(tmp_path):
+    app = _make_test_app()
+    state = app.state.station_state
+    app.state.config.cache_dir = tmp_path
+    _install_starter_playlist(state)
+    state.session_stopped = True
+    state.now_streaming = {"type": "stopped", "label": "Session stopped", "metadata": {}}
+    (tmp_path / "session_stopped.flag").touch()
+
+    with patch("mammamiradio.web.streamer.probe_duration_sec") as probe:
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post("/api/resume")
+
+    assert response.status_code == 200
+    runway = list(app.state.queue._queue)
+    assert len(runway) == 1
+    assert runway[0].metadata["audio_source"] == "starter"
+    assert runway[0].metadata["continuity_reservation"] is True
+    assert runway[0].path != _DEMO_ASSETS_DIR / "recovery" / "continuity_1.mp3"
+    assert runway[0].path.is_file()
+    probe.assert_not_called()
+    reserved = state.music_admission_reservations[runway[0].metadata["queue_id"]]
+    assert reserved.source == "starter"
+    assert reserved.cache_key in {track.cache_key for track in state.playlist}
+
+
+@pytest.mark.asyncio
+async def test_resume_keeps_stopped_when_stop_lands_during_starter_prepare(tmp_path):
+    """A real Stop under the prepare await keeps the station paused, and says so.
+
+    The stimulus must be an actual Stop, not a bare ``continuity_epoch`` bump:
+    two dozen paths advance that counter, so a test that bumps it directly proves
+    nothing about Stop and pins every one of those paths to the same refusal.
+    """
+    from mammamiradio.scheduling import producer as producer_mod
+
+    app = _make_test_app()
+    state = app.state.station_state
+    app.state.config.cache_dir = tmp_path
+    _install_starter_playlist(state)
+    state.session_stopped = True
+    state.now_streaming = {"type": "stopped", "label": "Session stopped", "metadata": {}}
+    marker = tmp_path / "session_stopped.flag"
+    marker.touch()
+    real_prepare = producer_mod._prepare_starter_catalog_runway
+
+    async def prepare_then_stop(*args, **kwargs):
+        prepared = await real_prepare(*args, **kwargs)
+        # Exactly what POST /api/stop does to the fields Resume reads.
+        state.session_stopped = True
+        state.session_stop_revision += 1
+        state.continuity_epoch += 1
+        return prepared
+
+    with patch.object(producer_mod, "_prepare_starter_catalog_runway", side_effect=prepare_then_stop):
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post("/api/resume")
+
+    assert response.status_code == 409
+    payload = response.json()
+    assert payload["ok"] is False
+    # The refusal must name the control conflict, not missing assets, and must
+    # not offer Force Start -- that remedy would undo the operator's own Stop.
+    assert "paused again" in payload["error"]
+    assert "force_available" not in payload
+    assert "recovery audio" not in payload["error"]
+    assert state.session_stopped is True
+    assert marker.exists()
+    assert not state.resume_event.is_set()
+    assert state.music_admission_reservations == {}
+
+
+@pytest.mark.asyncio
+async def test_resume_still_reserves_ladder_when_another_control_moves_the_epoch(tmp_path):
+    """A non-Stop control under the await costs the starter song, never the audio.
+
+    Pool purge, per-row ban, and bulk ban all reserve continuity runway with no
+    ``session_stopped`` guard, so they advance ``continuity_epoch`` while the
+    station is paused. Resume must drop the now-stale starter candidate and still
+    come back with the packaged ladder.
+    """
+    from mammamiradio.scheduling import producer as producer_mod
+
+    app = _make_test_app()
+    state = app.state.station_state
+    app.state.config.cache_dir = tmp_path
+    _install_starter_playlist(state)
+    state.session_stopped = True
+    state.now_streaming = {"type": "stopped", "label": "Session stopped", "metadata": {}}
+    (tmp_path / "session_stopped.flag").touch()
+    real_prepare = producer_mod._prepare_starter_catalog_runway
+
+    async def prepare_then_unrelated_control(*args, **kwargs):
+        prepared = await real_prepare(*args, **kwargs)
+        state.continuity_epoch += 1  # a ban or purge, NOT a stop
+        return prepared
+
+    with patch.object(producer_mod, "_prepare_starter_catalog_runway", side_effect=prepare_then_unrelated_control):
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post("/api/resume")
+
+    assert response.status_code == 200
+    assert state.session_stopped is False
+    runway = list(app.state.queue._queue)
+    assert runway, "a non-Stop epoch move must not leave Resume with an empty queue"
+    assert runway[0].path == _DEMO_ASSETS_DIR / "recovery" / "continuity_1.mp3"
+    # The stale candidate released its cycle reservation, so rotation can still
+    # pick that song later.
+    assert state.music_admission_reservations == {}
+    assert not state.starter_cycle_reserved
+
+
+@pytest.mark.asyncio
+async def test_resume_falls_back_to_ladder_when_starter_preparation_raises(tmp_path):
+    """Scenario 2: starter verification explodes and the packaged rung still airs.
+
+    The starter rung is an improvement on the clip, never a precondition for it.
+    """
+    from mammamiradio.scheduling import producer as producer_mod
+
+    app = _make_test_app()
+    state = app.state.station_state
+    app.state.config.cache_dir = tmp_path
+    _install_starter_playlist(state)
+    state.session_stopped = True
+    state.now_streaming = {"type": "stopped", "label": "Session stopped", "metadata": {}}
+    (tmp_path / "session_stopped.flag").touch()
+
+    async def explode(*_args, **_kwargs):
+        raise TypeError("rationale generator blew up on a malformed starter row")
+
+    with patch.object(producer_mod, "_prepare_starter_catalog_runway", side_effect=explode):
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post("/api/resume")
+
+    assert response.status_code == 200
+    runway = list(app.state.queue._queue)
+    assert runway, "a starter failure must not cost Resume its packaged recovery audio"
+    assert runway[0].path == _DEMO_ASSETS_DIR / "recovery" / "continuity_1.mp3"
+    assert state.session_stopped is False
+    assert state.music_admission_reservations == {}
+
+
+@pytest.mark.asyncio
+async def test_ha_resume_cold_cache_reserves_starter_music(tmp_path):
+    from mammamiradio.web.streamer import _resume_station
+
+    app = _make_test_app()
+    state = app.state.station_state
+    app.state.config.cache_dir = tmp_path
+    _install_starter_playlist(state)
+    state.session_stopped = True
+    marker = tmp_path / "session_stopped.flag"
+    marker.touch()
+
+    await _resume_station(app.state)
+
+    runway = list(app.state.queue._queue)
+    assert len(runway) == 1
+    assert runway[0].metadata["audio_source"] == "starter"
+    assert state.session_stopped is False
+    assert not marker.exists()
+    assert state.resume_event.is_set()
+
+
+@pytest.mark.asyncio
+async def test_resume_warm_cache_prefers_cache_over_starter(tmp_path):
+    app = _make_test_app()
+    state = app.state.station_state
+    app.state.config.cache_dir = tmp_path
+    _install_starter_playlist(state)
+    cached = _write_indexed_cache_track(
+        tmp_path, "norm_warm_song_192k.mp3", title="Warm Song", artist="Cache Artist", duration=180.0, state=state
+    )
+    state.session_stopped = True
+    state.now_streaming = {"type": "stopped", "label": "Session stopped", "metadata": {}}
+    (tmp_path / "session_stopped.flag").touch()
+
+    with patch("mammamiradio.web.streamer.probe_duration_sec") as probe:
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post("/api/resume")
+
+    assert response.status_code == 200
+    runway = list(app.state.queue._queue)
+    assert [segment.path for segment in runway] == [cached]
+    assert runway[0].metadata["audio_source"] == "norm_cache"
+    probe.assert_not_called()
+    assert state.music_admission_reservations == {}
+
+
+def test_continuity_reservation_prefers_prepared_starter_over_canned(tmp_path):
+    state = StationState()
+    starter_path = tmp_path / "starter-ready.mp3"
+    starter_path.write_bytes(b"starter-audio" * 256)
+    preferred = Segment(
+        type=SegmentType.MUSIC,
+        path=starter_path,
+        duration_sec=180.0,
+        metadata={
+            "title": "Starter Song",
+            "artist": "Starter Artist",
+            "title_only": "Starter Song",
+            "audio_source": "starter",
+            "continuity_reservation": True,
+        },
+        ephemeral=False,
+    )
+
+    segments = _continuity_reservation_segments(
+        state,
+        SimpleNamespace(),
+        target_seconds=1.0,
+        max_segments=1,
+        preferred_ready_segments=[preferred],
+    )
+
+    assert segments == [preferred]
+    assert _DEMO_ASSETS_DIR / "recovery" / "continuity_1.mp3" not in {segment.path for segment in segments}
 
 
 @pytest.mark.asyncio
@@ -7445,12 +8630,12 @@ async def test_ha_playback_service_wiring_uses_real_resume_and_receipt_closures(
     await service._resume_station()
     assert state.session_stopped is False
 
-    attempt_id = await service._persist_accepted_attempt("media_player.kitchen")
+    attempt_id = await service._persist_accepted_attempt("media_player.example_kitchen")
 
     assert attempt_id
     receipt = app.state.first_listen_receipt
     assert receipt is not None
-    assert receipt.selected_entity_id == "media_player.kitchen"
+    assert receipt.selected_entity_id == "media_player.example_kitchen"
     assert receipt.accepted_attempt_id == attempt_id
 
 
@@ -9397,7 +10582,7 @@ async def test_admin_first_paint_seeds_running_state_for_direct_and_ingress_rout
         (
             FirstListenInstallOriginStatus.FRESH,
             FirstListenReceiptV1(
-                selected_entity_id="media_player.kitchen",
+                selected_entity_id="media_player.example_kitchen",
                 accepted_attempt_id="abcdefghijklmnop",
                 accepted_at=100.0,
                 heard_at=101.0,
@@ -9508,6 +10693,39 @@ async def test_admin_panel_with_basic_auth_returns_html():
         resp = await client.get("/admin", auth=("admin", "secret"))
     assert resp.status_code == 200
     assert "text/html" in resp.headers["content-type"]
+
+
+@pytest.mark.asyncio
+async def test_listener_admin_shortcuts_do_not_change_admin_access():
+    app = _make_test_app(admin_password="secret")
+    transport = httpx.ASGITransport(app=app, client=("203.0.113.50", 9999))
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        listener = await client.get("/")
+        blocked = await client.get("/admin")
+        admin = await client.get("/admin", auth=("admin", "secret"))
+        app.state.config.super_italian_mode = True
+        italian_listener = await client.get("/listen")
+
+    assert listener.status_code == 200
+    assert 'id="admin-view-link" href="/admin">Admin</a>' in listener.text
+    assert blocked.status_code == 401
+    assert admin.status_code == 200
+    assert 'id="listener-view-link" href="/listen"' in admin.text
+    assert 'id="admin-view-link" href="/admin">Regia</a>' in italian_listener.text
+
+
+@pytest.mark.asyncio
+async def test_listener_admin_shortcuts_keep_ha_ingress_prefix():
+    app = _make_test_app(is_addon=True)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    headers = {"X-Ingress-Path": "/api/hassio_ingress/test-token"}
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        listener = await client.get("/listen", headers=headers)
+        admin = await client.get("/admin", headers=headers)
+
+    assert listener.status_code == admin.status_code == 200
+    assert 'id="admin-view-link" href="/api/hassio_ingress/test-token/admin"' in listener.text
+    assert 'id="listener-view-link" href="/api/hassio_ingress/test-token/listen"' in admin.text
 
 
 # ---------------------------------------------------------------------------
@@ -9697,9 +10915,17 @@ async def test_capabilities_openai_only_marks_ai_as_available():
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         resp = await client.get("/api/capabilities")
+        app.state.station_state.openai_key_status = "valid"
+        app.state.station_state.openai_disabled_until = time.time() + 30
+        app.state.station_state.openai_last_error = "AuthenticationError: HTTP 401"
+        degraded = (await client.get("/api/capabilities")).json()
     assert resp.status_code == 200
     assert resp.json()["capabilities"]["llm"] is True
     assert resp.json()["next_step"]["key"] != "add_ai_key"
+    assert degraded["capabilities"]["openai_degraded"] is True
+    assert 0 < degraded["capabilities"]["openai_retry_after_s"] <= 30
+    assert degraded["provider_health"]["openai"]["degraded"] is True
+    assert degraded["guided_setup"]["ai_hosts"]["status"] == "degraded"
 
 
 @pytest.mark.asyncio
@@ -9764,12 +10990,12 @@ async def test_capabilities_exposes_anthropic_degraded_health():
 @pytest.mark.asyncio
 async def test_homeassistant_labels_regenerate_schedules_once(tmp_path):
     app = _make_test_app()
-    app.state.station_state.home_authorization = HomeAuthorization.legacy()
+    app.state.station_state.home_authorization = HomeAuthorization.legacy(SYNTHETIC_BINDINGS)
     app.state.config.cache_dir = tmp_path
     app.state.config.anthropic_api_key = "sk-ant-test"
     cached_context = SimpleNamespace(
-        raw_states={"light.counter": {"state": "on", "attributes": {"friendly_name": "Counter light"}}},
-        scored=[SimpleNamespace(entity_id="light.counter", score=0.6)],
+        raw_states={"light.example_counter": {"state": "on", "attributes": {"friendly_name": "Counter light"}}},
+        scored=[SimpleNamespace(entity_id="light.example_counter", score=0.6)],
     )
 
     with (
@@ -9797,17 +11023,17 @@ async def test_homeassistant_labels_regenerate_excludes_entity_muted_since_last_
     from mammamiradio.home.entity_policy import set_entity_muted
     from mammamiradio.home.ha_context import HomeContext, ScoredEntity
 
-    muted_id = "switch.bar_kaffeemaschine_steckdose"
+    muted_id = "switch.example_coffee_switch"
     set_entity_muted(tmp_path, muted_id, True, label="Coffee machine")
 
     stale_cache = HomeContext(
         raw_states={
             muted_id: {"state": "on", "attributes": {"friendly_name": "Coffee"}},
-            "light.counter": {"state": "on", "attributes": {"friendly_name": "Counter light"}},
+            "light.example_counter": {"state": "on", "attributes": {"friendly_name": "Counter light"}},
         },
         scored=[
             ScoredEntity(
-                entity_id="light.counter",
+                entity_id="light.example_counter",
                 area="Kitchen",
                 domain="light",
                 score=0.6,
@@ -9818,10 +11044,11 @@ async def test_homeassistant_labels_regenerate_excludes_entity_muted_since_last_
             )
         ],
         authorization_mode=HomeAuthorizationMode.LEGACY.value,
+        bindings=SYNTHETIC_BINDINGS,
     )
 
     app = _make_test_app()
-    app.state.station_state.home_authorization = HomeAuthorization.legacy()
+    app.state.station_state.home_authorization = HomeAuthorization.legacy(SYNTHETIC_BINDINGS)
     app.state.config.cache_dir = tmp_path
     app.state.config.anthropic_api_key = "sk-ant-test"
 
@@ -9898,7 +11125,7 @@ async def test_homeassistant_labels_regenerate_has_no_candidates_in_narrow_mode(
 @pytest.mark.asyncio
 async def test_homeassistant_labels_regenerate_disabled_context_returns_unscheduled():
     app = _make_test_app()
-    app.state.station_state.home_authorization = HomeAuthorization.legacy()
+    app.state.station_state.home_authorization = HomeAuthorization.legacy(SYNTHETIC_BINDINGS)
     app.state.config.homeassistant.context_enabled = False
     app.state.config.anthropic_api_key = "sk-ant-test"
 
@@ -9921,11 +11148,11 @@ async def test_homeassistant_labels_regenerate_no_candidates_is_not_a_conflict()
     # schedule_label_generation returns False with nothing to label; the route
     # must report a successful no-op, not a bogus 409 "already in progress".
     app = _make_test_app()
-    app.state.station_state.home_authorization = HomeAuthorization.legacy()
+    app.state.station_state.home_authorization = HomeAuthorization.legacy(SYNTHETIC_BINDINGS)
     app.state.config.anthropic_api_key = "sk-ant-test"
     cached_context = SimpleNamespace(
-        raw_states={"light.counter": {"state": "on", "attributes": {"friendly_name": "Counter light"}}},
-        scored=[SimpleNamespace(entity_id="light.counter", score=0.6)],
+        raw_states={"light.example_counter": {"state": "on", "attributes": {"friendly_name": "Counter light"}}},
+        scored=[SimpleNamespace(entity_id="light.example_counter", score=0.6)],
     )
 
     with (
@@ -9948,7 +11175,7 @@ async def test_homeassistant_context_candidates_returns_sanitized_admin_preview(
     app.state.station_state.ha_context_last_updated = time.time()
     app.state.station_state.ha_scored_entities = [
         {
-            "entity_id": "switch.coffee_machine",
+            "entity_id": "switch.example_coffee_machine",
             "label": "Coffee machine",
             "area": "Kitchen",
             "domain": "switch",
@@ -9966,12 +11193,12 @@ async def test_homeassistant_context_candidates_returns_sanitized_admin_preview(
     assert body["status"] == "ready"
     assert body["entities"]
     assert body["entities"][0]["row_state"] == "used_by_hosts"
-    assert body["entities"][0]["entity_id"] == "switch.coffee_machine"
+    assert body["entities"][0]["entity_id"] == "switch.example_coffee_machine"
     assert "sent_now" in body
     assert "candidates" in body
     assert "muted" in body
     row = body["sent_now"][0]
-    assert row["entity_id"] == "switch.coffee_machine"
+    assert row["entity_id"] == "switch.example_coffee_machine"
     assert row["label"] == "Coffee machine"
     assert row["state_summary"] == "Coffee machine: on"
     assert "score" not in row
@@ -9985,7 +11212,7 @@ def test_copy_home_context_to_state_projects_cached_context():
 
     state = StationState()
     scored = ScoredEntity(
-        entity_id="light.hallway",
+        entity_id="light.example_hallway",
         area="Hallway",
         domain="light",
         score=0.8,
@@ -9995,12 +11222,12 @@ def test_copy_home_context_to_state_projects_cached_context():
         summary_line="Hallway light: on",
     )
     context = HomeContext(
-        raw_states={"light.hallway": scored.raw_state},
+        raw_states={"light.example_hallway": scored.raw_state},
         summary="- Hallway light: on",
         events=deque(
             [
                 HomeEvent(
-                    entity_id="light.hallway",
+                    entity_id="light.example_hallway",
                     label="Hallway light",
                     old_state="off",
                     new_state="on",
@@ -10031,7 +11258,7 @@ def test_copy_home_context_to_state_projects_cached_context():
     assert state.ha_recent_event_count == 1
     assert state.ha_last_event_label == "Hallway light"
     assert state.ha_last_event_ts == 321.0
-    assert state.ha_scored_entities[0]["entity_id"] == "light.hallway"
+    assert state.ha_scored_entities[0]["entity_id"] == "light.example_hallway"
     assert state.ha_denylist_hits == {"user_muted": 1}
     assert state.ha_catalog_hit_rate == 1.0
     assert state.ha_label_stats == {"catalog_hit_rate": 1.0, "total": 1}
@@ -10064,7 +11291,7 @@ async def test_homeassistant_entity_policy_partial_mute_preserves_remaining_home
     state.ha_context_char_count = 42
     state.ha_scored_entities = [
         {
-            "entity_id": "switch.coffee_machine",
+            "entity_id": "switch.example_coffee_machine",
             "label": "Coffee machine",
             "area": "Kitchen",
             "domain": "switch",
@@ -10073,7 +11300,7 @@ async def test_homeassistant_entity_policy_partial_mute_preserves_remaining_home
         }
     ]
     coffee = ScoredEntity(
-        entity_id="switch.coffee_machine",
+        entity_id="switch.example_coffee_machine",
         area="Kitchen",
         domain="switch",
         score=0.9,
@@ -10083,7 +11310,7 @@ async def test_homeassistant_entity_policy_partial_mute_preserves_remaining_home
         summary_line="Coffee machine: on",
     )
     hallway = ScoredEntity(
-        entity_id="light.hallway",
+        entity_id="light.example_hallway",
         area="Hallway",
         domain="light",
         score=0.8,
@@ -10094,21 +11321,21 @@ async def test_homeassistant_entity_policy_partial_mute_preserves_remaining_home
     )
     cached_context = HomeContext(
         raw_states={
-            "switch.coffee_machine": coffee.raw_state,
-            "light.hallway": hallway.raw_state,
+            "switch.example_coffee_machine": coffee.raw_state,
+            "light.example_hallway": hallway.raw_state,
         },
         summary="- Coffee machine: on\n- Hallway light: on",
         events=deque(
             [
                 HomeEvent(
-                    entity_id="switch.coffee_machine",
+                    entity_id="switch.example_coffee_machine",
                     label="Coffee machine",
                     old_state="off",
                     new_state="on",
                     timestamp=time.time(),
                 ),
                 HomeEvent(
-                    entity_id="light.hallway",
+                    entity_id="light.example_hallway",
                     label="Hallway light",
                     old_state="off",
                     new_state="on",
@@ -10126,7 +11353,7 @@ async def test_homeassistant_entity_policy_partial_mute_preserves_remaining_home
             resp = await client.patch(
                 "/api/homeassistant/entity-policy",
                 headers=ACTIVE_SETUP_HEADERS,
-                json={"entity_id": "switch.coffee_machine", "muted": True},
+                json={"entity_id": "switch.example_coffee_machine", "muted": True},
             )
             preview = await client.get("/api/homeassistant/context-candidates")
             setup_status = await client.get("/api/setup/status", headers=ACTIVE_SETUP_HEADERS)
@@ -10135,22 +11362,22 @@ async def test_homeassistant_entity_policy_partial_mute_preserves_remaining_home
     assert resp.status_code == 200
     assert resp.json()["muted"] is True
     policy = tmp_path / "state" / "ha_entity_policy.json"
-    assert "switch.coffee_machine" in policy.read_text()
+    assert "switch.example_coffee_machine" in policy.read_text()
     assert "Hallway light" in state.ha_context
     assert "Coffee machine" not in state.ha_context
     assert state.ha_pending_directive == ""
     assert state.ha_running_gag == ""
-    assert [row["entity_id"] for row in state.ha_scored_entities] == ["light.hallway"]
+    assert [row["entity_id"] for row in state.ha_scored_entities] == ["light.example_hallway"]
     assert state.ha_context_last_updated > 0
     assert state.ha_context_entity_count == 1
     assert preview.json()["status"] == "ready"
     muted_rows = preview.json()["muted"]
-    assert muted_rows[0]["entity_id"] == "switch.coffee_machine"
+    assert muted_rows[0]["entity_id"] == "switch.example_coffee_machine"
     assert muted_rows[0]["sent_to_prompt"] is False
     entity_rows = {row["entity_id"]: row for row in preview.json()["entities"]}
-    assert entity_rows["switch.coffee_machine"]["row_state"] == "muted"
-    assert entity_rows["switch.coffee_machine"]["muted"] is True
-    assert entity_rows["light.hallway"]["row_state"] == "used_by_hosts"
+    assert entity_rows["switch.example_coffee_machine"]["row_state"] == "muted"
+    assert entity_rows["switch.example_coffee_machine"]["muted"] is True
+    assert entity_rows["light.example_hallway"]["row_state"] == "used_by_hosts"
     setup_home_context = setup_status.json()["guided_setup"]["home_context"]
     assert setup_home_context["status"] == "ready"
     assert setup_home_context["readiness"] == "prompt_ready"
@@ -10166,15 +11393,16 @@ async def test_homeassistant_entity_policy_mute_discards_baselines_before_later_
     from mammamiradio.home.ha_context import HomeContext
     from mammamiradio.home.radio_events import match_radio_events
 
-    entity_id = "switch.coffee_machine"
+    entity_id = "switch.example_coffee_machine"
     app = _make_test_app()
     app.state.config.cache_dir = tmp_path
-    app.state.station_state.home_authorization = HomeAuthorization.legacy()
+    app.state.station_state.home_authorization = HomeAuthorization.legacy(SYNTHETIC_BINDINGS)
     app.state.station_state.ha_context_refresh_mailbox = MagicMock()
     prior = HomeContext(
         raw_states={entity_id: {"state": "off", "attributes": {}}},
         timestamp=time.time(),
         authorization_mode=HomeAuthorizationMode.LEGACY.value,
+        bindings=SYNTHETIC_BINDINGS,
     )
     rule = RadioEventRule(id="coffee_started", entity_id=entity_id, to_state="on")
 
@@ -10228,7 +11456,7 @@ async def test_homeassistant_entity_policy_mute_does_not_purge_already_rendered_
         resp = await client.patch(
             "/api/homeassistant/entity-policy",
             headers=ACTIVE_SETUP_HEADERS,
-            json={"entity_id": "switch.coffee_machine", "muted": True},
+            json={"entity_id": "switch.example_coffee_machine", "muted": True},
         )
 
     assert resp.status_code == 200
@@ -10245,7 +11473,7 @@ async def test_homeassistant_entity_policy_personal_moment_opt_out_purges_queued
     state = app.state.station_state
     state.ha_scored_entities = [
         {
-            "entity_id": "binary_sensor.living_presence",
+            "entity_id": "binary_sensor.example_living_presence",
             "label": "Living presence",
             "area": "Living room",
             "domain": "binary_sensor",
@@ -10258,7 +11486,7 @@ async def test_homeassistant_entity_policy_personal_moment_opt_out_purges_queued
     queued = Segment(
         type=SegmentType.BANTER,
         path=Path("/tmp/presence-break.mp3"),
-        metadata={"queue_id": "q-presence-1", "home_fact_entity_id": "binary_sensor.living_presence"},
+        metadata={"queue_id": "q-presence-1", "home_fact_entity_id": "binary_sensor.example_living_presence"},
     )
     app.state.queue.put_nowait(queued)
     state.queued_segments = [{"type": "banter", "label": "Presence break", "id": "q-presence-1"}]
@@ -10268,12 +11496,12 @@ async def test_homeassistant_entity_policy_personal_moment_opt_out_purges_queued
         opt_in = await client.patch(
             "/api/homeassistant/entity-policy",
             headers=ACTIVE_SETUP_HEADERS,
-            json={"entity_id": "binary_sensor.living_presence", "personal_moment_enabled": True},
+            json={"entity_id": "binary_sensor.example_living_presence", "personal_moment_enabled": True},
         )
         opt_out = await client.patch(
             "/api/homeassistant/entity-policy",
             headers=ACTIVE_SETUP_HEADERS,
-            json={"entity_id": "binary_sensor.living_presence", "personal_moment_enabled": False},
+            json={"entity_id": "binary_sensor.example_living_presence", "personal_moment_enabled": False},
         )
 
     assert opt_in.status_code == 200
@@ -10298,7 +11526,7 @@ async def test_homeassistant_entity_policy_mute_purges_running_gag_ledger(tmp_pa
     state = app.state.station_state
     state.ha_scored_entities = [
         {
-            "entity_id": "switch.coffee_machine",
+            "entity_id": "switch.example_coffee_machine",
             "label": "Coffee machine",
             "area": "Kitchen",
             "domain": "switch",
@@ -10308,7 +11536,7 @@ async def test_homeassistant_entity_policy_mute_purges_running_gag_ledger(tmp_pa
     ]
     ledger = EveningLedger()
     ledger.buckets["k"] = GagBucket(
-        "switch.coffee_machine", "Coffee machine", "off", "on", count=3, last_ts=time.time()
+        "switch.example_coffee_machine", "Coffee machine", "off", "on", count=3, last_ts=time.time()
     )
     ledger.session_id = 1
     state.evening_ledger = ledger
@@ -10318,14 +11546,14 @@ async def test_homeassistant_entity_policy_mute_purges_running_gag_ledger(tmp_pa
         resp = await client.patch(
             "/api/homeassistant/entity-policy",
             headers=ACTIVE_SETUP_HEADERS,
-            json={"entity_id": "switch.coffee_machine", "muted": True},
+            json={"entity_id": "switch.example_coffee_machine", "muted": True},
         )
 
     assert resp.status_code == 200
     assert ledger.buckets == {}
     ledger_file = tmp_path / "evening_ledger.json"
     assert ledger_file.exists()
-    assert "switch.coffee_machine" not in ledger_file.read_text()
+    assert "switch.example_coffee_machine" not in ledger_file.read_text()
 
 
 @pytest.mark.asyncio
@@ -10341,7 +11569,7 @@ async def test_homeassistant_entity_policy_hard_mute_fences_detached_llm_work_be
         return {
             "schema_version": 1,
             "policy_revision": 1,
-            "muted": {"switch.coffee_machine": {}},
+            "muted": {"switch.example_coffee_machine": {}},
             "personal_moment_opt_ins": {},
         }
 
@@ -10363,7 +11591,7 @@ async def test_homeassistant_entity_policy_hard_mute_fences_detached_llm_work_be
             response = await client.patch(
                 "/api/homeassistant/entity-policy",
                 headers=ACTIVE_SETUP_HEADERS,
-                json={"entity_id": "switch.coffee_machine", "muted": True},
+                json={"entity_id": "switch.example_coffee_machine", "muted": True},
             )
 
     assert response.status_code == 200
@@ -10377,7 +11605,7 @@ async def test_homeassistant_entity_policy_hard_mute_blocks_late_label_catalog_p
     app = _make_test_app()
     app.state.config.cache_dir = tmp_path
     app.state.config.anthropic_api_key = "test-key"
-    entity_id = "switch.coffee_machine"
+    entity_id = "switch.example_coffee_machine"
     states = {
         entity_id: {
             "entity_id": entity_id,
@@ -10387,7 +11615,7 @@ async def test_homeassistant_entity_policy_hard_mute_blocks_late_label_catalog_p
     }
     provider_entered = asyncio.Event()
 
-    async def cancellation_resistant_provider(candidates, _config, *, role):
+    async def cancellation_resistant_provider(candidates, _config, *, role, policy_epoch):
         assert role == "fast"
         provider_entered.set()
         try:
@@ -10407,7 +11635,9 @@ async def test_homeassistant_entity_policy_hard_mute_blocks_late_label_catalog_p
         patch("mammamiradio.home.catalog._call_anthropic_labels", side_effect=cancellation_resistant_provider),
         patch("mammamiradio.home.catalog.save_catalog") as save,
     ):
-        assert catalog.schedule_label_generation(states, cache_dir=tmp_path, config=app.state.config, force=True)
+        assert catalog.schedule_label_generation(
+            states, cache_dir=tmp_path, config=app.state.config, force=True, bindings=SYNTHETIC_BINDINGS
+        )
         await asyncio.wait_for(provider_entered.wait(), timeout=1)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             response = await client.patch(
@@ -10428,18 +11658,20 @@ async def test_homeassistant_entity_policy_unmute_is_idempotent_for_existing_mut
     app.state.config.cache_dir = tmp_path
     from mammamiradio.home.entity_policy import set_entity_muted
 
-    set_entity_muted(tmp_path, "switch.coffee_machine", True, label="Coffee machine", domain="switch", area="Kitchen")
+    set_entity_muted(
+        tmp_path, "switch.example_coffee_machine", True, label="Coffee machine", domain="switch", area="Kitchen"
+    )
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         first = await client.patch(
             "/api/homeassistant/entity-policy",
             headers=ACTIVE_SETUP_HEADERS,
-            json={"entity_id": "switch.coffee_machine", "muted": False},
+            json={"entity_id": "switch.example_coffee_machine", "muted": False},
         )
         second = await client.patch(
             "/api/homeassistant/entity-policy",
             headers=ACTIVE_SETUP_HEADERS,
-            json={"entity_id": "switch.coffee_machine", "muted": False},
+            json={"entity_id": "switch.example_coffee_machine", "muted": False},
         )
 
     assert first.status_code == 200
@@ -10453,7 +11685,7 @@ async def test_homeassistant_entity_policy_unmute_removes_live_muted_ledger_deny
     from mammamiradio.home.evening_memory import EveningLedger
     from mammamiradio.home.ha_context import HomeEvent
 
-    entity_id = "switch.coffee_machine"
+    entity_id = "switch.example_coffee_machine"
     app = _make_test_app()
     app.state.config.cache_dir = tmp_path
     set_entity_muted(tmp_path, entity_id, True, label="Coffee machine", domain="switch", area="Kitchen")
@@ -10491,7 +11723,7 @@ async def test_homeassistant_entity_policy_unmute_preserves_config_ledger_deny(t
     from mammamiradio.home.entity_policy import set_entity_muted
     from mammamiradio.home.evening_memory import EveningLedger
 
-    entity_id = "switch.noisy"
+    entity_id = "switch.example_noisy"
     app = _make_test_app()
     app.state.config.cache_dir = tmp_path
     app.state.config.running_gags.entity_denylist = [entity_id]
@@ -10526,7 +11758,7 @@ async def test_homeassistant_entity_policy_token_auth_public_ip_allows_write(tmp
     app.state.config.cache_dir = tmp_path
     app.state.station_state.ha_scored_entities = [
         {
-            "entity_id": "switch.coffee_machine",
+            "entity_id": "switch.example_coffee_machine",
             "label": "Coffee machine",
             "area": "Kitchen",
             "domain": "switch",
@@ -10539,7 +11771,7 @@ async def test_homeassistant_entity_policy_token_auth_public_ip_allows_write(tmp
         resp = await client.patch(
             "/api/homeassistant/entity-policy",
             headers={"X-Radio-Admin-Token": "tok"},
-            json={"entity_id": "switch.coffee_machine", "muted": True},
+            json={"entity_id": "switch.example_coffee_machine", "muted": True},
         )
     assert resp.status_code == 200
 
@@ -10565,7 +11797,7 @@ async def test_homeassistant_entity_policy_rejects_non_boolean_muted():
         resp = await client.patch(
             "/api/homeassistant/entity-policy",
             headers=ACTIVE_SETUP_HEADERS,
-            json={"entity_id": "switch.coffee_machine", "muted": "yes"},
+            json={"entity_id": "switch.example_coffee_machine", "muted": "yes"},
         )
     assert resp.status_code == 422
 
@@ -10584,12 +11816,12 @@ async def test_homeassistant_entity_policy_can_mute_entity_absent_from_preview(t
         resp = await client.patch(
             "/api/homeassistant/entity-policy",
             headers=ACTIVE_SETUP_HEADERS,
-            json={"entity_id": "switch.never_seen", "muted": True},
+            json={"entity_id": "switch.example_never_seen", "muted": True},
         )
     assert resp.status_code == 200
     assert resp.json()["muted"] is True
     policy = tmp_path / "state" / "ha_entity_policy.json"
-    assert "switch.never_seen" in policy.read_text()
+    assert "switch.example_never_seen" in policy.read_text()
 
 
 @pytest.mark.asyncio
@@ -10598,7 +11830,7 @@ async def test_homeassistant_entity_policy_write_failure_returns_500(tmp_path):
     app.state.config.cache_dir = tmp_path
     app.state.station_state.ha_scored_entities = [
         {
-            "entity_id": "switch.coffee_machine",
+            "entity_id": "switch.example_coffee_machine",
             "label": "Coffee machine",
             "area": "Kitchen",
             "domain": "switch",
@@ -10612,7 +11844,7 @@ async def test_homeassistant_entity_policy_write_failure_returns_500(tmp_path):
             resp = await client.patch(
                 "/api/homeassistant/entity-policy",
                 headers=ACTIVE_SETUP_HEADERS,
-                json={"entity_id": "switch.coffee_machine", "muted": True},
+                json={"entity_id": "switch.example_coffee_machine", "muted": True},
             )
     assert resp.status_code == 500
 
@@ -10763,7 +11995,7 @@ async def test_hot_reload_unauthenticated_rejected():
 
 
 @pytest.mark.asyncio
-async def test_hot_reload_language_policy_stage_failure_returns_500():
+async def test_hot_reload_language_policy_stage_failure_returns_500(caplog):
     """First reload stage (language_policy) raises → 500 with stream_status=unaffected.
 
     Guards the failure contract for the leaves-first stage. With language_policy reloaded
@@ -10782,15 +12014,19 @@ async def test_hot_reload_language_policy_stage_failure_returns_500():
             )
     assert resp.status_code == 500
     body = resp.json()
-    assert body["ok"] is False
-    assert body["stream_status"] == "unaffected"
-    assert body["error_code"] == "reload_failed"
-    assert body["retryable"] is True
-    assert "syntax error in language_policy.py" in body["exception"]
+    assert body == {"ok": False, "error_code": "reload_failed", "stream_status": "unaffected", "retryable": True}
+    assert "syntax error in language_policy.py" not in resp.text
+    assert any(
+        record.name == "mammamiradio.web.streamer"
+        and record.levelname == "ERROR"
+        and record.exc_info is not None
+        and "syntax error in language_policy.py" in str(record.exc_info[1])
+        for record in caplog.records
+    )
 
 
 @pytest.mark.asyncio
-async def test_hot_reload_scriptwriter_stage_failure_returns_500():
+async def test_hot_reload_scriptwriter_stage_failure_returns_500(caplog):
     """Last reload stage (the scriptwriter facade) fails after the leaves succeed → 500.
 
     The data leaves reload cleanly, then the scriptwriter facade raises at the
@@ -10811,11 +12047,15 @@ async def test_hot_reload_scriptwriter_stage_failure_returns_500():
             )
     assert resp.status_code == 500
     body = resp.json()
-    assert body["ok"] is False
-    assert body["stream_status"] == "unaffected"
-    assert body["error_code"] == "reload_failed"
-    assert body["retryable"] is True
-    assert "syntax error in scriptwriter.py" in body["exception"]
+    assert body == {"ok": False, "error_code": "reload_failed", "stream_status": "unaffected", "retryable": True}
+    assert "syntax error in scriptwriter.py" not in resp.text
+    assert any(
+        record.name == "mammamiradio.web.streamer"
+        and record.levelname == "ERROR"
+        and record.exc_info is not None
+        and "syntax error in scriptwriter.py" in str(record.exc_info[1])
+        for record in caplog.records
+    )
 
 
 @pytest.mark.asyncio
@@ -10904,7 +12144,12 @@ def _probe_entry(provider: str, outcome: str | None) -> dict:
             "error_type": "",
             "detail": "",
         }
-    mapping = {"auth": (401, "authentication_error"), "quota": (403, "insufficient_quota"), "rate": (429, "rate_limit")}
+    mapping = {
+        "auth": (401, "authentication_error"),
+        "quota": (403, "insufficient_quota"),
+        "rate": (429, "rate_limit"),
+        "network": (None, "network_error"),
+    }
     status_code, error_type = mapping[outcome]
     return {
         "provider": provider,
@@ -10976,6 +12221,8 @@ async def test_run_provider_verdict_swallows_probe_exception():
         "mammamiradio.web.provider_verdict.check_provider_keys", new=AsyncMock(side_effect=RuntimeError("boom"))
     ):
         await _run_provider_verdict(app.state)  # must not raise
+        app.state._provider_checks_shutting_down = True
+        await _run_provider_verdict(app.state)  # shutdown must also be harmless
     assert app.state.station_state.anthropic_key_status == "unverified"
 
 
@@ -10998,7 +12245,7 @@ async def test_provider_check_route_persists_rejected_verdict():
     app.state.config.anthropic_api_key = "anthropic-secret"
     payload = _probe_payload(anthropic="auth")
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
-    with patch("mammamiradio.web.streamer.check_provider_keys", new=AsyncMock(return_value=payload)):
+    with patch("mammamiradio.web.provider_verdict.check_provider_keys", new=AsyncMock(return_value=payload)):
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             resp = await client.post("/api/setup/provider-check", headers=ACTIVE_SETUP_HEADERS, json={})
     assert resp.status_code == 200
@@ -11016,7 +12263,7 @@ async def test_save_keys_resets_status_and_revalidates():
     # reset — otherwise an immediate AsyncMock makes the "unverified" assertion racy.
     gate = asyncio.Event()
 
-    async def _delayed_probe(_config):
+    async def _delayed_probe(_config, **_kwargs):
         await gate.wait()
         return _probe_payload(anthropic="ok")
 
@@ -11126,7 +12373,7 @@ async def test_provider_check_cached_result_does_not_clear_verdict():
     app.state.config.anthropic_api_key = "anthropic-secret"
     payload = _probe_payload(anthropic="auth")
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
-    with patch("mammamiradio.web.streamer.check_provider_keys", new=AsyncMock(return_value=payload)):
+    with patch("mammamiradio.web.provider_verdict.check_provider_keys", new=AsyncMock(return_value=payload)):
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             await client.post("/api/setup/provider-check", headers=ACTIVE_SETUP_HEADERS, json={})
             assert app.state.station_state.anthropic_key_status == "rejected"
@@ -11142,7 +12389,7 @@ async def test_run_provider_verdict_discards_stale_result_when_key_changed():
     app.state.config.anthropic_api_key = "sk-ant-old-bad"
     app.state.station_state.anthropic_key_status = "valid"  # a fresh save already set this
 
-    async def _slow_probe(config):
+    async def _slow_probe(config, **_kwargs):
         # Simulate save_keys swapping the key while this stale probe is in flight.
         config.anthropic_api_key = "sk-ant-new-good"
         return _probe_payload(anthropic="auth")
@@ -11166,13 +12413,13 @@ async def test_provider_check_stale_shared_task_not_recorded_after_key_swap():
     started = asyncio.Event()
     gate = asyncio.Event()
 
-    async def _gated_old_probe(_config):
+    async def _gated_old_probe(_config, **_kwargs):
         started.set()
         await gate.wait()
         return _probe_payload(anthropic="auth")  # old key 401
 
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
-    with patch("mammamiradio.web.streamer.check_provider_keys", new=AsyncMock(side_effect=_gated_old_probe)):
+    with patch("mammamiradio.web.provider_verdict.check_provider_keys", new=AsyncMock(side_effect=_gated_old_probe)):
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             req = asyncio.create_task(client.post("/api/setup/provider-check", headers=ACTIVE_SETUP_HEADERS, json={}))
             await started.wait()  # task created with the "sk-ant-old" snapshot
@@ -11192,7 +12439,7 @@ async def test_personal_moment_consent_is_presence_only_and_mute_purges_queued_f
     app = _make_test_app()
     app.state.config.cache_dir = tmp_path
     presence = ScoredEntity(
-        entity_id="binary_sensor.office_presence",
+        entity_id="binary_sensor.example_office_presence",
         area="Office",
         domain="binary_sensor",
         score=0.9,
@@ -11203,14 +12450,14 @@ async def test_personal_moment_consent_is_presence_only_and_mute_purges_queued_f
     )
     context = HomeContext(scored=[presence], timestamp=time.time())
     state = app.state.station_state
-    state.home_context_director = HomeContextDirector()
+    state.home_context_director = HomeContextDirector(bindings=SYNTHETIC_BINDINGS)
     state.home_context_director.observe([], policy_revision=0)
     queued = Segment(
         type=SegmentType.BANTER,
         path=Path("/tmp/context-fact.mp3"),
         metadata={
             "queue_id": "fact-queue",
-            "home_fact_entity_id": "binary_sensor.office_presence",
+            "home_fact_entity_id": "binary_sensor.example_office_presence",
             "home_fact_id": "opaque",
         },
     )
@@ -11223,12 +12470,12 @@ async def test_personal_moment_consent_is_presence_only_and_mute_purges_queued_f
             enabled = await client.patch(
                 "/api/homeassistant/entity-policy",
                 headers=ACTIVE_SETUP_HEADERS,
-                json={"entity_id": "binary_sensor.office_presence", "personal_moment_enabled": True},
+                json={"entity_id": "binary_sensor.example_office_presence", "personal_moment_enabled": True},
             )
             muted = await client.patch(
                 "/api/homeassistant/entity-policy",
                 headers=ACTIVE_SETUP_HEADERS,
-                json={"entity_id": "binary_sensor.office_presence", "muted": True},
+                json={"entity_id": "binary_sensor.example_office_presence", "muted": True},
             )
 
     assert enabled.status_code == 200
@@ -11249,11 +12496,11 @@ async def test_mute_releases_inflight_home_fact_reservation_not_in_queue(tmp_pat
 
     app = _make_test_app()
     app.state.config.cache_dir = tmp_path
-    director = HomeContextDirector()
+    director = HomeContextDirector(bindings=SYNTHETIC_BINDINGS)
     director.observe(
         [
             DirectorObservation(
-                entity_id="weather.forecast_home", domain="weather", state="sunny", score=9.0, temperature_c=24.0
+                entity_id="weather.example_weather", domain="weather", state="sunny", score=9.0, temperature_c=24.0
             )
         ],
         policy_revision=0,
@@ -11271,7 +12518,7 @@ async def test_mute_releases_inflight_home_fact_reservation_not_in_queue(tmp_pat
         muted = await client.patch(
             "/api/homeassistant/entity-policy",
             headers=ACTIVE_SETUP_HEADERS,
-            json={"entity_id": "weather.forecast_home", "muted": True},
+            json={"entity_id": "weather.example_weather", "muted": True},
         )
 
     assert muted.status_code == 200
@@ -11311,7 +12558,7 @@ async def test_personal_moment_enable_rejects_non_presence_entity(tmp_path):
             resp = await client.patch(
                 "/api/homeassistant/entity-policy",
                 headers=ACTIVE_SETUP_HEADERS,
-                json={"entity_id": "switch.kitchen_light", "personal_moment_enabled": True},
+                json={"entity_id": "switch.example_kitchen_light", "personal_moment_enabled": True},
             )
 
     assert resp.status_code == 422
@@ -11331,12 +12578,12 @@ async def test_entity_policy_requires_exactly_one_action(tmp_path):
         both = await client.patch(
             "/api/homeassistant/entity-policy",
             headers=ACTIVE_SETUP_HEADERS,
-            json={"entity_id": "switch.kitchen_light", "muted": True, "personal_moment_enabled": True},
+            json={"entity_id": "switch.example_kitchen_light", "muted": True, "personal_moment_enabled": True},
         )
         neither = await client.patch(
             "/api/homeassistant/entity-policy",
             headers=ACTIVE_SETUP_HEADERS,
-            json={"entity_id": "switch.kitchen_light"},
+            json={"entity_id": "switch.example_kitchen_light"},
         )
 
     assert both.status_code == 422
@@ -11351,13 +12598,13 @@ async def test_first_listen_players_requires_exact_empty_json_and_returns_saved_
     app = _make_test_app()
     app.state.config.cache_dir = tmp_path
     store = FirstListenReceiptStore(tmp_path)
-    receipt = await store.record_accepted("media_player.kitchen")
+    receipt = await store.record_accepted("media_player.example_kitchen")
     app.state.first_listen_store = store
     app.state.first_listen_receipt = receipt
     discovery = HADiscoveryResult(
         candidates=(
             HAPlayerCandidate(
-                entity_id="media_player.kitchen",
+                entity_id="media_player.example_kitchen",
                 friendly_name="Kitchen",
                 state="idle",
                 device_class="speaker",
@@ -11369,7 +12616,7 @@ async def test_first_listen_players_requires_exact_empty_json_and_returns_saved_
     )
     service = SimpleNamespace(
         discover=AsyncMock(return_value=discovery),
-        pending_receipt_entity_id=MagicMock(return_value="media_player.kitchen"),
+        pending_receipt_entity_id=MagicMock(return_value="media_player.example_kitchen"),
     )
     app.state.ha_playback_fingerprint = _ha_playback_access_snapshot(app.state.config)[2]
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
@@ -11385,12 +12632,12 @@ async def test_first_listen_players_requires_exact_empty_json_and_returns_saved_
     assert invalid.status_code == 422
     assert invalid.json()["error"]["code"] == "invalid_request"
     assert valid.status_code == 200
-    assert valid.json()["selected_entity_id"] == "media_player.kitchen"
+    assert valid.json()["selected_entity_id"] == "media_player.example_kitchen"
     assert valid.json()["candidates"] == valid.json()["players"]
     assert valid.json()["media_source_uri"] == "media-source://mammamiradio/live"
     assert valid.json()["receipt_recovery"] == {
         "available": True,
-        "entity_id": "media_player.kitchen",
+        "entity_id": "media_player.example_kitchen",
     }
 
 
@@ -11398,7 +12645,7 @@ async def test_first_listen_players_requires_exact_empty_json_and_returns_saved_
 async def test_setup_status_projects_server_owned_receipt_recovery_without_ha_io():
     app = _make_test_app()
     app.state.ha_playback_service = SimpleNamespace(
-        pending_receipt_entity_id=MagicMock(return_value="media_player.kitchen")
+        pending_receipt_entity_id=MagicMock(return_value="media_player.example_kitchen")
     )
     app.state.ha_playback_fingerprint = _ha_playback_access_snapshot(app.state.config)[2]
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
@@ -11412,7 +12659,7 @@ async def test_setup_status_projects_server_owned_receipt_recovery_without_ha_io
 
     recovery = response.json()["guided_setup"]["first_listen"]["receipt_recovery"]
     assert response.status_code == 200
-    assert recovery == {"available": True, "entity_id": "media_player.kitchen"}
+    assert recovery == {"available": True, "entity_id": "media_player.example_kitchen"}
     app.state.ha_playback_service.pending_receipt_entity_id.assert_called_once_with()
 
 
@@ -11422,7 +12669,7 @@ async def test_setup_status_hides_cached_receipt_recovery_after_ha_access_change
     app.state.config.homeassistant.enabled = True
     app.state.config.homeassistant.url = "http://supervisor/core"
     app.state.config.ha_token = "first-supervisor-token"
-    projection = MagicMock(return_value="media_player.kitchen")
+    projection = MagicMock(return_value="media_player.example_kitchen")
     app.state.ha_playback_service = SimpleNamespace(pending_receipt_entity_id=projection)
     app.state.ha_playback_fingerprint = _ha_playback_access_snapshot(app.state.config)[2]
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
@@ -11439,7 +12686,7 @@ async def test_setup_status_hides_cached_receipt_recovery_after_ha_access_change
     assert before_rotation.status_code == 200
     assert before_rotation.json()["guided_setup"]["first_listen"]["receipt_recovery"] == {
         "available": True,
-        "entity_id": "media_player.kitchen",
+        "entity_id": "media_player.example_kitchen",
     }
     assert after_rotation.status_code == 200
     assert after_rotation.json()["guided_setup"]["first_listen"]["receipt_recovery"] == {
@@ -11457,13 +12704,13 @@ async def test_first_listen_play_and_matching_heard_confirmation_persist(tmp_pat
     app = _make_test_app()
     app.state.config.cache_dir = tmp_path
     store = FirstListenReceiptStore(tmp_path)
-    accepted = await store.record_accepted("media_player.living_room")
+    accepted = await store.record_accepted("media_player.example_living_room")
     app.state.first_listen_store = store
     app.state.first_listen_receipt = accepted
     service = SimpleNamespace(
         play=AsyncMock(
             return_value=HAPlayResult(
-                entity_id="media_player.living_room",
+                entity_id="media_player.example_living_room",
                 accepted=True,
                 station_resumed=True,
                 receipt_persisted=True,
@@ -11480,7 +12727,7 @@ async def test_first_listen_play_and_matching_heard_confirmation_persist(tmp_pat
         ) as client:
             play = await client.post(
                 "/api/setup/first-listen/play",
-                json={"entity_id": "media_player.living_room"},
+                json={"entity_id": "media_player.example_living_room"},
             )
             heard = await client.post(
                 "/api/setup/first-listen/verify",
@@ -11546,7 +12793,7 @@ async def test_listener_confirm_keeps_completed_legacy_ha_receipt(tmp_path):
     app = _make_test_app()
     app.state.config.cache_dir = tmp_path
     store = FirstListenReceiptStore(tmp_path)
-    accepted = await store.record_accepted("media_player.kitchen", accepted_at=100.0)
+    accepted = await store.record_accepted("media_player.example_kitchen", accepted_at=100.0)
     completed = await store.verify(
         accepted.accepted_attempt_id,
         heard=True,
@@ -11584,7 +12831,7 @@ async def test_listener_completion_wins_over_older_ha_persistence_callback():
     from mammamiradio.web.streamer import _ha_playback_service
 
     older_ha_receipt = FirstListenReceiptV1(
-        selected_entity_id="media_player.kitchen",
+        selected_entity_id="media_player.example_kitchen",
         accepted_attempt_id="older-ha-attempt",
         accepted_at=90.0,
     )
@@ -11609,7 +12856,7 @@ async def test_listener_completion_wins_over_older_ha_persistence_callback():
     app.state.first_listen_store = store
     app.state.first_listen_receipt = None
     service = _ha_playback_service(app.state)
-    older_ha_callback = asyncio.create_task(service._persist_accepted_attempt("media_player.kitchen"))
+    older_ha_callback = asyncio.create_task(service._persist_accepted_attempt("media_player.example_kitchen"))
     await ha_persistence_started.wait()
 
     try:
@@ -11639,12 +12886,12 @@ async def test_privacy_completion_wins_over_older_ha_persistence_callback():
     from mammamiradio.web.streamer import _ha_playback_service
 
     older_ha_receipt = FirstListenReceiptV1(
-        selected_entity_id="media_player.kitchen",
+        selected_entity_id="media_player.example_kitchen",
         accepted_attempt_id="older-ha-attempt",
         accepted_at=90.0,
     )
     privacy_complete_receipt = FirstListenReceiptV1(
-        selected_entity_id="media_player.kitchen",
+        selected_entity_id="media_player.example_kitchen",
         accepted_attempt_id="current-ha-attempt",
         accepted_at=100.0,
         heard_at=105.0,
@@ -11662,7 +12909,7 @@ async def test_privacy_completion_wins_over_older_ha_persistence_callback():
     app.state.first_listen_store = SimpleNamespace(record_accepted=AsyncMock(side_effect=delayed_ha_receipt))
     app.state.first_listen_receipt = None
     service = _ha_playback_service(app.state)
-    older_ha_callback = asyncio.create_task(service._persist_accepted_attempt("media_player.kitchen"))
+    older_ha_callback = asyncio.create_task(service._persist_accepted_attempt("media_player.example_kitchen"))
     await ha_persistence_started.wait()
 
     app.state.first_listen_receipt = privacy_complete_receipt
@@ -11677,13 +12924,13 @@ def test_first_listen_receipt_cache_adoption_preserves_ha_retest_semantics():
     from mammamiradio.web.streamer import _adopt_first_listen_receipt
 
     completed_ha_receipt = FirstListenReceiptV1(
-        selected_entity_id="media_player.kitchen",
+        selected_entity_id="media_player.example_kitchen",
         accepted_attempt_id="completed-ha-attempt",
         accepted_at=90.0,
         heard_at=100.0,
     )
     newer_ha_attempt = FirstListenReceiptV1(
-        selected_entity_id="media_player.bedroom",
+        selected_entity_id="media_player.example_bedroom",
         accepted_attempt_id="newer-ha-attempt",
         accepted_at=110.0,
     )
@@ -12009,7 +13256,7 @@ async def test_first_listen_routes_return_safe_errors_for_ha_and_receipt_failure
             side_effect=[
                 HAPlaybackError(HAPlaybackReason.SERVICE_REJECTED, station_resumed=True),
                 HAPlayResult(
-                    entity_id="media_player.kitchen",
+                    entity_id="media_player.example_kitchen",
                     accepted=True,
                     station_resumed=True,
                     receipt_persisted=False,
@@ -12029,11 +13276,11 @@ async def test_first_listen_routes_return_safe_errors_for_ha_and_receipt_failure
             invalid_play = await client.post("/api/setup/first-listen/play", json={})
             playback_failed = await client.post(
                 "/api/setup/first-listen/play",
-                json={"entity_id": "media_player.kitchen"},
+                json={"entity_id": "media_player.example_kitchen"},
             )
             receipt_write_failed = await client.post(
                 "/api/setup/first-listen/play",
-                json={"entity_id": "media_player.kitchen"},
+                json={"entity_id": "media_player.example_kitchen"},
             )
             app.state.first_listen_store = SimpleNamespace(
                 verify=AsyncMock(side_effect=FirstListenReceiptUnavailableError("receipt write failed"))
@@ -12056,7 +13303,7 @@ async def test_first_listen_routes_return_safe_errors_for_ha_and_receipt_failure
     assert receipt_write_failed.json()["error"]["code"] == "receipt_unavailable"
     assert receipt_write_failed.json()["accepted"] is True
     assert receipt_write_failed.json()["receipt_persisted"] is False
-    assert receipt_write_failed.json()["entity_id"] == "media_player.kitchen"
+    assert receipt_write_failed.json()["entity_id"] == "media_player.example_kitchen"
     assert verify_failed.status_code == 503
     assert verify_failed.json()["error"]["code"] == "receipt_unavailable"
     assert verify_failed.json()["accepted"] is True
@@ -12077,7 +13324,7 @@ async def test_first_listen_receipt_retry_persists_without_replaying(tmp_path):
     service = SimpleNamespace(
         play=AsyncMock(
             return_value=HAPlayResult(
-                entity_id="media_player.kitchen",
+                entity_id="media_player.example_kitchen",
                 accepted=True,
                 station_resumed=True,
                 receipt_persisted=False,
@@ -12087,13 +13334,13 @@ async def test_first_listen_receipt_retry_persists_without_replaying(tmp_path):
             side_effect=[
                 HAPlaybackError(HAPlaybackReason.RECEIPT_UNAVAILABLE, station_resumed=True),
                 HAPlayResult(
-                    entity_id="media_player.kitchen",
+                    entity_id="media_player.example_kitchen",
                     accepted=True,
                     station_resumed=True,
                     receipt_persisted=False,
                 ),
                 HAPlayResult(
-                    entity_id="media_player.kitchen",
+                    entity_id="media_player.example_kitchen",
                     accepted=True,
                     station_resumed=True,
                     receipt_persisted=True,
@@ -12111,23 +13358,23 @@ async def test_first_listen_receipt_retry_persists_without_replaying(tmp_path):
         ) as client:
             play = await client.post(
                 "/api/setup/first-listen/play",
-                json={"entity_id": "media_player.kitchen"},
+                json={"entity_id": "media_player.example_kitchen"},
             )
             invalid = await client.post(
                 "/api/setup/first-listen/receipt/retry",
-                json={"entity_id": "media_player.kitchen", "unexpected": True},
+                json={"entity_id": "media_player.example_kitchen", "unexpected": True},
             )
             still_unavailable = await client.post(
                 "/api/setup/first-listen/receipt/retry",
-                json={"entity_id": "media_player.kitchen"},
+                json={"entity_id": "media_player.example_kitchen"},
             )
             still_missing_attempt = await client.post(
                 "/api/setup/first-listen/receipt/retry",
-                json={"entity_id": "media_player.kitchen"},
+                json={"entity_id": "media_player.example_kitchen"},
             )
             recovered = await client.post(
                 "/api/setup/first-listen/receipt/retry",
-                json={"entity_id": "media_player.kitchen"},
+                json={"entity_id": "media_player.example_kitchen"},
             )
 
     assert play.status_code == 503
@@ -12144,7 +13391,7 @@ async def test_first_listen_receipt_retry_persists_without_replaying(tmp_path):
     assert recovered.status_code == 200
     assert recovered.json()["attempt_id"] == "saved-listening-check"
     assert "No playback request was sent again" in recovered.json()["message"]
-    service.play.assert_awaited_once_with("media_player.kitchen")
+    service.play.assert_awaited_once_with("media_player.example_kitchen")
     assert service.persist_pending_receipt.await_count == 3
 
 
@@ -12168,7 +13415,7 @@ async def test_first_listen_receipt_retry_requires_server_owned_pending_acceptan
             missing_body = await client.post("/api/setup/first-listen/receipt/retry")
             missing_proof = await client.post(
                 "/api/setup/first-listen/receipt/retry",
-                json={"entity_id": "media_player.kitchen"},
+                json={"entity_id": "media_player.example_kitchen"},
             )
 
     assert missing_body.status_code == 422
@@ -12176,16 +13423,16 @@ async def test_first_listen_receipt_retry_requires_server_owned_pending_acceptan
     assert missing_proof.status_code == 409
     assert missing_proof.json()["error"]["code"] == "receipt_recovery_missing"
     assert "Nothing was replayed" in missing_proof.json()["error"]["message"]
-    service.persist_pending_receipt.assert_awaited_once_with("media_player.kitchen")
+    service.persist_pending_receipt.assert_awaited_once_with("media_player.example_kitchen")
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("content", "content_type"),
     [
-        (b'{"entity_id":"media_player.kitchen"}', "text/plain"),
+        (b'{"entity_id":"media_player.example_kitchen"}', "text/plain"),
         (b"{bad", "application/json"),
-        (b'["media_player.kitchen"]', "application/json"),
+        (b'["media_player.example_kitchen"]', "application/json"),
         (b'{"entity_id":42}', "application/json"),
     ],
 )
@@ -12242,7 +13489,7 @@ async def test_first_listen_receipt_retry_does_not_invent_acceptance_for_other_e
         ) as client:
             response = await client.post(
                 "/api/setup/first-listen/receipt/retry",
-                json={"entity_id": "media_player.kitchen"},
+                json={"entity_id": "media_player.example_kitchen"},
             )
 
     payload = response.json()
@@ -12250,7 +13497,7 @@ async def test_first_listen_receipt_retry_does_not_invent_acceptance_for_other_e
     assert payload["error"]["code"] == reason
     assert "accepted" not in payload
     assert "receipt_persisted" not in payload
-    service.persist_pending_receipt.assert_awaited_once_with("media_player.kitchen")
+    service.persist_pending_receipt.assert_awaited_once_with("media_player.example_kitchen")
 
 
 @pytest.mark.asyncio
@@ -12271,7 +13518,7 @@ async def test_first_listen_play_requires_explicit_durable_attempt_truth(
     service = SimpleNamespace(
         play=AsyncMock(
             return_value=HAPlayResult(
-                entity_id="media_player.kitchen",
+                entity_id="media_player.example_kitchen",
                 accepted=True,
                 station_resumed=True,
                 receipt_persisted=receipt_persisted,
@@ -12288,14 +13535,14 @@ async def test_first_listen_play_requires_explicit_durable_attempt_truth(
         ) as client:
             response = await client.post(
                 "/api/setup/first-listen/play",
-                json={"entity_id": "media_player.kitchen"},
+                json={"entity_id": "media_player.example_kitchen"},
             )
 
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "receipt_unavailable"
     assert response.json()["accepted"] is True
     assert response.json()["receipt_persisted"] is False
-    service.play.assert_awaited_once_with("media_player.kitchen")
+    service.play.assert_awaited_once_with("media_player.example_kitchen")
 
 
 @pytest.mark.asyncio
@@ -12462,7 +13709,7 @@ async def test_fresh_empty_home_preview_unlocks_enable_without_publishing_contex
     app.state.config.ha_token = "supervisor-token"
     app.state.station_state.home_authorization = HomeAuthorization.narrow()
     store = FirstListenReceiptStore(tmp_path)
-    accepted = await store.record_accepted("media_player.kitchen", accepted_at=time.time() - 2)
+    accepted = await store.record_accepted("media_player.example_kitchen", accepted_at=time.time() - 2)
     heard = await store.verify(accepted.accepted_attempt_id or "", heard=True, verified_at=time.time() - 1)
     app.state.first_listen_store = store
     app.state.first_listen_receipt = heard
@@ -12610,7 +13857,7 @@ async def test_enabled_home_context_can_retry_privacy_receipt_after_a_fresh_prev
     app.state.config.ha_token = "supervisor-token"
     app.state.station_state.home_authorization = HomeAuthorization.narrow()
     store = FirstListenReceiptStore(tmp_path)
-    accepted = await store.record_accepted("media_player.kitchen", accepted_at=time.time() - 2)
+    accepted = await store.record_accepted("media_player.example_kitchen", accepted_at=time.time() - 2)
     heard = await store.verify(accepted.accepted_attempt_id or "", heard=True, verified_at=time.time() - 1)
     reviewed = replace(heard, privacy_reviewed_at=time.time())
     app.state.first_listen_store = store
@@ -12670,7 +13917,7 @@ async def test_detached_home_preview_projects_existing_personal_moment_opt_in_as
     app.state.config.ha_token = "supervisor-token"
     app.state.station_state.home_authorization = HomeAuthorization.narrow()
     app.state.first_listen_store = FirstListenReceiptStore(tmp_path)
-    entity_id = "binary_sensor.office_presence"
+    entity_id = "binary_sensor.example_office_presence"
     set_personal_moment_enabled(
         tmp_path,
         entity_id,
@@ -12806,7 +14053,7 @@ async def test_keep_home_context_off_needs_no_preview_and_stays_live_off_when_sa
     state = app.state.station_state
     state.ha_context = "Private retained context"
     state.ha_context_last_updated = 123.0
-    state.ha_scored_entities = [{"entity_id": "switch.private"}]
+    state.ha_scored_entities = [{"entity_id": "switch.example_private"}]
     state.home_context_policy_generation = 4
     segment = Segment(
         type=SegmentType.BANTER,
@@ -12897,7 +14144,7 @@ def test_home_context_disable_retires_only_pending_home_interrupt(tmp_path):
     bridge.write_bytes(b"ID3")
     state.interrupt_slot = bridge
     state.interrupt_slot_ephemeral = True
-    state.interrupt_slot_source = "ha:binary_sensor.kitchen_presence"
+    state.interrupt_slot_source = "ha:binary_sensor.example_kitchen_presence"
     state.interrupt_slot_home_context_generation = 4
     state.chaos_pending = ChaosSubtype.URGENT_INTERRUPT
     urgent_force_revision = state.set_force_next(SegmentType.BANTER)
@@ -12937,7 +14184,7 @@ def test_home_context_disable_preserves_newer_operator_force(tmp_path):
     bridge.write_bytes(b"ID3")
     state.interrupt_slot = bridge
     state.interrupt_slot_ephemeral = True
-    state.interrupt_slot_source = "ha:binary_sensor.kitchen_presence"
+    state.interrupt_slot_source = "ha:binary_sensor.example_kitchen_presence"
     state.chaos_pending = ChaosSubtype.URGENT_INTERRUPT
     state.urgent_interrupt_force_next_revision = state.set_force_next(SegmentType.BANTER)
     operator_force_revision = state.set_force_next(SegmentType.AD)
@@ -13100,10 +14347,10 @@ def test_home_entity_metadata_prefers_cache_then_runtime_then_safe_default(tmp_p
     state = app.state.station_state
     cached_context = SimpleNamespace(
         scored=[
-            SimpleNamespace(to_status_dict=lambda: {"entity_id": "sensor.other"}),
+            SimpleNamespace(to_status_dict=lambda: {"entity_id": "sensor.example_other"}),
             SimpleNamespace(
                 to_status_dict=lambda: {
-                    "entity_id": "binary_sensor.kitchen_presence",
+                    "entity_id": "binary_sensor.example_kitchen_presence",
                     "label": "Kitchen presence",
                     "domain": "binary_sensor",
                     "area": "Kitchen",
@@ -13113,25 +14360,25 @@ def test_home_entity_metadata_prefers_cache_then_runtime_then_safe_default(tmp_p
     )
 
     with patch("mammamiradio.web.streamer.get_cached_home_context", return_value=cached_context):
-        cached = _home_entity_metadata(state, app.state.config, "binary_sensor.kitchen_presence")
+        cached = _home_entity_metadata(state, app.state.config, "binary_sensor.example_kitchen_presence")
 
     assert cached == {"label": "Kitchen presence", "domain": "binary_sensor", "area": "Kitchen"}
 
     state.ha_scored_entities = [
-        {"entity_id": "sensor.other"},
+        {"entity_id": "sensor.example_other"},
         {
-            "entity_id": "switch.espresso_machine",
+            "entity_id": "switch.example_espresso_machine",
             "label": "",
             "domain": "",
             "area": None,
         },
     ]
     with patch("mammamiradio.web.streamer.get_cached_home_context", return_value=None):
-        runtime = _home_entity_metadata(state, app.state.config, "switch.espresso_machine")
-        missing = _home_entity_metadata(state, app.state.config, "light.unlisted")
+        runtime = _home_entity_metadata(state, app.state.config, "switch.example_espresso_machine")
+        missing = _home_entity_metadata(state, app.state.config, "light.example_unlisted")
 
-    assert runtime == {"label": "switch.espresso_machine", "domain": "switch", "area": ""}
-    assert missing == {"label": "light.unlisted", "domain": "light", "area": ""}
+    assert runtime == {"label": "switch.example_espresso_machine", "domain": "switch", "area": ""}
+    assert missing == {"label": "light.example_unlisted", "domain": "light", "area": ""}
 
 
 @pytest.mark.asyncio
@@ -13164,7 +14411,7 @@ async def test_home_context_enable_rejects_preview_after_policy_revision_changes
             headers=ACTIVE_SETUP_HEADERS,
         ) as client:
             preview = await client.post("/api/setup/home-context-preview", json={})
-            set_entity_muted(tmp_path, "weather.forecast_home", True)
+            set_entity_muted(tmp_path, "weather.example_weather", True)
             enabled = await client.patch("/api/setup/home-context-choice", json={"enabled": True})
 
     assert preview.status_code == 200
@@ -13188,7 +14435,7 @@ async def test_home_context_enable_compensates_policy_change_while_choice_persis
     app.state.config.ha_token = "supervisor-token"
     app.state.station_state.home_authorization = HomeAuthorization.narrow()
     app.state.first_listen_store = FirstListenReceiptStore(tmp_path)
-    entity_id = "weather.forecast_home"
+    entity_id = "weather.example_weather"
     set_entity_muted(tmp_path, entity_id, True)
     preview_result = HomeContextPreviewResult(
         kind="fresh",
@@ -13259,7 +14506,7 @@ async def test_home_context_enable_serializes_entity_policy_widening(tmp_path):
     app.state.config.ha_token = "supervisor-token"
     app.state.station_state.home_authorization = HomeAuthorization.narrow()
     app.state.first_listen_store = FirstListenReceiptStore(tmp_path)
-    entity_id = "weather.forecast_home"
+    entity_id = "weather.example_weather"
     set_entity_muted(tmp_path, entity_id, True)
     preview_result = HomeContextPreviewResult(
         kind="fresh",
@@ -13393,7 +14640,7 @@ async def test_home_context_enable_rejects_stale_preview_proof(tmp_path, invalid
             elif invalidation == "ha_config":
                 app.state.config.ha_token = "rotated-supervisor-token"
             else:
-                app.state.station_state.home_authorization = HomeAuthorization.legacy()
+                app.state.station_state.home_authorization = HomeAuthorization.legacy(SYNTHETIC_BINDINGS)
 
             enabled = await client.patch("/api/setup/home-context-choice", json={"enabled": True})
 
@@ -13470,11 +14717,11 @@ async def test_keep_home_context_off_clears_all_runtime_context_and_generated_br
     state.ha_running_gag_key = "private-gag"
     state.last_banter_home_fact = MagicMock()
 
-    director = HomeContextDirector()
+    director = HomeContextDirector(bindings=SYNTHETIC_BINDINGS)
     director.observe(
         [
             DirectorObservation(
-                entity_id="weather.forecast_home",
+                entity_id="weather.example_weather",
                 domain="weather",
                 state="sunny",
                 score=9.0,
@@ -13490,7 +14737,7 @@ async def test_keep_home_context_off_clears_all_runtime_context_and_generated_br
 
     ledger = EveningLedger(session_id=1, started_at=1.0, last_active=1.0)
     ledger.buckets["private-gag"] = GagBucket(
-        "switch.private",
+        "switch.example_private",
         "Private switch",
         "off",
         "on",
@@ -13535,7 +14782,7 @@ async def test_keep_home_context_off_clears_all_runtime_context_and_generated_br
     ]
 
     retained = HomeContext(
-        raw_states={"switch.private": {"state": "on", "attributes": {}}},
+        raw_states={"switch.example_private": {"state": "on", "attributes": {}}},
         authorization_mode=HomeAuthorizationMode.NARROW.value,
         timestamp=1.0,
     )
@@ -13544,8 +14791,8 @@ async def test_keep_home_context_off_clears_all_runtime_context_and_generated_br
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
     with (
         patch.object(ha_context, "_ha_cache", retained),
-        patch.object(ha_context, "_radio_event_state_cache", {"switch.private": {"state": "on"}}),
-        patch.object(ha_context, "_ritual_recipe_state_cache", {"switch.private": {"state": "on"}}),
+        patch.object(ha_context, "_radio_event_state_cache", {"switch.example_private": {"state": "on"}}),
+        patch.object(ha_context, "_ritual_recipe_state_cache", {"switch.example_private": {"state": "on"}}),
         patch.object(ha_context, "_ha_registry_snapshot_cache", HomeRegistrySnapshot(source="memory")),
         patch.object(ha_context, "_ha_registry_fetched_at", 1.0),
         patch.object(ha_context, "_weather_forecast_cache", "Private weather"),
@@ -13803,3 +15050,946 @@ def test_tts_provider_status_does_not_duplicate_reason_as_action_guidance():
 
     state.runtime_provider_state["tts_provider"]["invalidated_by_credential_save"] = True
     assert _tts_provider_status(config, state)["fallback_active"] is False
+
+
+@pytest.mark.asyncio
+async def test_script_guard_counters_stay_in_admin_diagnostics():
+    app = _make_test_app()
+    state = app.state.station_state
+    state.language_guard_rejections, state.language_guard_failures = 4, 2
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        for path in ("/status", "/api/capabilities"):
+            response = await client.get(path)
+            assert response.status_code == 200
+            body = response.json()
+            health = body["provider_health"]
+            assert health["script_guard"] == {"rejections": 4, "failures": 2}
+            assert {"anthropic", "openai_speech", "azure_speech", "elevenlabs", "chaos"} <= health.keys()
+            if path == "/status":
+                assert "ha_publish" in body["runtime_health"]
+        response = await client.get("/public-status")
+        assert response.status_code == 200
+        assert "script_guard" not in response.text
+        assert "language_guard" not in response.text
+
+
+@pytest.mark.parametrize("first_listen", [False, True])
+@pytest.mark.parametrize("tail_bytes", [8192, 16384])
+@pytest.mark.parametrize("handoff", ["live", "stopped", "disconnected", "unreadable", "unreadable_stopped"])
+@pytest.mark.asyncio
+async def test_opening_is_paced_before_live_subscription(tmp_path, first_listen, tail_bytes, handoff):
+    from mammamiradio.core.first_listen_show import iter_first_listen_show_chunks
+    from mammamiradio.web.streamer import _audio_generator
+
+    app = _make_test_app()
+    hub = app.state.stream_hub
+    request = MagicMock(app=app)
+    request.is_disconnected = AsyncMock(return_value=False)
+    clock = _FakeMonotonic()
+    opening = tmp_path / "opening.mp3"
+    opening.write_bytes(b"x" * (9 * 16384 + tail_bytes))
+    subscribed_at = []
+    subscribe = hub.subscribe
+
+    def opening_chunks(path):
+        yield from iter_first_listen_show_chunks(path)
+        if handoff.startswith("unreadable"):
+            raise OSError("opening read failed")
+
+    def start_live():
+        subscribed_at.append(clock.now)
+        listener_id, queue = subscribe()
+        queue.put_nowait(b"live")
+        return listener_id, queue
+
+    async def advance(delay):
+        clock.advance(delay)
+
+    with (
+        patch("mammamiradio.web.streamer.first_listen_show_required", return_value=True),
+        patch("mammamiradio.web.streamer.approved_first_listen_show_path", return_value=opening) as approved,
+        patch("mammamiradio.web.streamer.iter_first_listen_show_chunks", side_effect=opening_chunks),
+        patch.object(hub, "subscribe", side_effect=start_live),
+        patch(
+            "mammamiradio.web.streamer.StreamPacer",
+            side_effect=lambda rate, **kw: StreamPacer(rate, monotonic=clock, **kw),
+        ),
+        patch("mammamiradio.web.streamer.asyncio.sleep", side_effect=advance),
+    ):
+        generator = _audio_generator(request, first_listen=first_listen)
+        try:
+            for index, size in enumerate([16384] * 9 + [tail_bytes]):
+                assert len(await anext(generator)) == size
+                media_before = index * 16384 / 24000
+                assert clock.now == pytest.approx(max(0, media_before - STREAM_TARGET_LEAD_SECONDS))
+                assert media_before + size / 24000 - clock.now <= STREAM_TARGET_LEAD_SECONDS + 16384 / 24000
+                assert app.state.station_state.listeners_active == 0
+            final_packet_at = clock.now
+            if handoff in {"live", "unreadable"}:
+                assert await anext(generator) == b"live"
+                assert subscribed_at == [final_packet_at]
+            else:
+                if handoff in {"stopped", "unreadable_stopped"}:
+                    app.state.station_state.session_stopped = True
+                else:
+                    request.is_disconnected.return_value = True
+                with pytest.raises(StopAsyncIteration):
+                    await anext(generator)
+                assert not subscribed_at
+            assert clock.now == final_packet_at
+            approved.assert_called_once_with(english=first_listen)
+        finally:
+            await generator.aclose()
+
+
+@pytest.mark.asyncio
+async def test_explicit_live_reconnect_bypasses_opening_without_completing_setup():
+    app = _make_test_app()
+    app.state.first_listen_install_origin = FirstListenInstallOriginV1(FirstListenInstallOriginStatus.FRESH)
+    app.state.first_listen_receipt = None
+
+    async def audio(*args, **kwargs):
+        yield b"live"
+
+    with patch("mammamiradio.web.streamer._audio_generator", side_effect=audio) as generate:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+            response = await client.get("/stream?first_listen=live")
+        assert response.content == b"live"
+        assert generate.call_args.kwargs == {"first_listen": True, "prelude": False}
+        assert app.state.first_listen_receipt is None
+
+
+@pytest.mark.parametrize("during_wait", [False, True])
+@pytest.mark.asyncio
+async def test_dropped_stream_never_drains_stale_audio(during_wait):
+    from mammamiradio.web.streamer import _audio_generator
+
+    app = _make_test_app()
+    hub = app.state.stream_hub
+    request = MagicMock(app=app)
+    request.is_disconnected = AsyncMock(return_value=False)
+    generator = _audio_generator(request)
+    pending = asyncio.create_task(anext(generator))
+    while not hub._listeners:
+        await asyncio.sleep(0)
+    lid, queue = next(iter(hub._listeners.items()))
+    await hub.broadcast(b"current")
+    assert await pending == b"current"
+    queue.put_nowait(b"stale")
+    if during_wait:
+
+        async def remove_before_return():
+            hub.unsubscribe(lid)
+            return b"stale"
+
+        queue.get = AsyncMock(side_effect=remove_before_return)
+    else:
+        hub.unsubscribe(lid)
+    with pytest.raises(StopAsyncIteration):
+        await anext(generator)
+
+
+@pytest.mark.asyncio
+async def test_repeated_skips_do_not_accumulate_delivery_cushions(tmp_path):
+    from dataclasses import replace
+
+    app = _make_test_app()
+    app.state.config.cache_dir = tmp_path
+    app.state.config.audio.bitrate = 192
+    app.state.stream_hub.subscribe()
+    for number in range(4):
+        path = tmp_path / f"music-{number}.mp3"
+        path.write_bytes(b"x" * 240_000)
+        app.state.queue.put_nowait(Segment(type=SegmentType.MUSIC, path=path, metadata={"title": f"Song {number}"}))
+    clock = _FakeMonotonic()
+    leads = []
+    sent = 0.0
+
+    class MeasuredPacer(StreamPacer):
+        def after_send(self, size):
+            nonlocal sent
+            decision = super().after_send(size)
+            sent += size / self.bytes_per_second
+            leads.append(sent - clock.now)
+            clock.advance(decision.sleep_seconds)
+            return replace(decision, sleep_seconds=0)
+
+    app.state.stream_pacer_factory = lambda rate: MeasuredPacer(rate, monotonic=clock)
+    finished = asyncio.Event()
+    packets = 0
+
+    async def broadcast(chunk):
+        nonlocal packets
+        packets += 1
+        if packets in (40, 80, 120):
+            app.state.skip_event.set()
+        if packets == 140:
+            finished.set()
+        await asyncio.sleep(0)
+        return 1
+
+    app.state.stream_hub.broadcast = broadcast
+    task = asyncio.create_task(run_playback_loop(app))
+    try:
+        await asyncio.wait_for(finished.wait(), timeout=3)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert app.state.stream_pacer.reset_count == 0
+    assert max(leads) <= STREAM_TARGET_LEAD_SECONDS + STREAM_MAX_PACKET_SECONDS + 0.001
+
+
+@pytest.mark.requires_ffmpeg
+@pytest.mark.parametrize("filename", ["first_listen_show.mp3", "first_listen_admin_show.mp3"])
+def test_packaged_opening_bitrate_matches_its_delivery_clock(filename):
+    import json
+
+    from mammamiradio.web.streamer import DEFAULT_CLIP_BITRATE_KBPS
+
+    path = _DEMO_ASSETS_DIR / "first_listen" / filename
+    result = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=bit_rate",
+            "-of",
+            "json",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert int(json.loads(result.stdout)["streams"][0]["bit_rate"]) == DEFAULT_CLIP_BITRATE_KBPS * 1000
+
+
+@pytest.mark.asyncio
+async def test_superseded_protected_starter_runway_releases_its_reservation(tmp_path):
+    """A later control that rebuilds protected runway must release what it replaces.
+
+    Protected continuity segments used to be plain cache or packaged audio, so a
+    rebuild could drop them silently. A starter song reserved by Resume holds a
+    music admission reservation; dropping it without ``release()`` leaves its key
+    in ``starter_cycle_reserved`` forever, and once every other starter track has
+    aired the cycle waits on a song that is no longer queued anywhere.
+    """
+    from mammamiradio.media.starter import load_starter_tracks, starter_source
+    from mammamiradio.web.streamer import _reserve_continuity_runway
+
+    # conftest pins the floor to 0 so any protected segment covers the target.
+    # Use the production floor: the leak needs a rebuild, and a rebuild needs a
+    # protected set that falls short of it.
+    production_floor = 240
+
+    app = _make_test_app()
+    state = app.state.station_state
+    app.state.config.cache_dir = tmp_path
+    # Only songs shorter than the runway floor, so the reserved starter cannot
+    # cover the target by itself and a later reservation is allowed to rebuild.
+    short = [track for track in load_starter_tracks() if track.duration_ms / 1000 < production_floor]
+    assert short
+    state.playlist = short
+    state.playlist_source = starter_source(len(short))
+    state.session_stopped = True
+    state.now_streaming = {"type": "stopped", "label": "Session stopped", "metadata": {}}
+    (tmp_path / "session_stopped.flag").touch()
+
+    with patch("mammamiradio.scheduling.producer.RUNWAY_FLOOR_SECONDS", production_floor):
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post("/api/resume")
+    assert response.status_code == 200
+    starter_segment = next(iter(app.state.queue._queue))
+    assert starter_segment.metadata["audio_source"] == "starter"
+    starter_key = state.music_admission_reservations[starter_segment.metadata["queue_id"]].cache_key
+    assert starter_key in state.starter_cycle_reserved
+
+    # The cache warms with a song longer than the reserved starter, so the next
+    # control's reservation outranks the protected set and rebuilds it.
+    cached = _write_indexed_cache_track(
+        tmp_path, "norm_long_song_192k.mp3", title="Long Song", artist="Cache Artist", duration=900.0, state=state
+    )
+    with patch("mammamiradio.scheduling.producer.RUNWAY_FLOOR_SECONDS", production_floor):
+        _reserve_continuity_runway(app.state, state, app.state.config)
+
+    assert [segment.path for segment in app.state.queue._queue] == [cached]
+    assert starter_segment.released
+    assert state.music_admission_reservations == {}
+    assert starter_key not in state.starter_cycle_reserved
+
+
+def _stopped_starter_app(tmp_path):
+    app = _make_test_app()
+    state = app.state.station_state
+    app.state.config.cache_dir = tmp_path
+    _install_starter_playlist(state)
+    state.session_stopped = True
+    state.now_streaming = {"type": "stopped", "label": "Session stopped", "metadata": {}}
+    (tmp_path / "session_stopped.flag").touch()
+    return app, state
+
+
+async def _post_resume(app):
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        return await client.post("/api/resume")
+
+
+@pytest.mark.asyncio
+async def test_resume_falls_back_to_ladder_when_starter_verification_is_slow(tmp_path):
+    """Slow storage costs the starter song, not the Resume, and is not a catalog failure."""
+    from mammamiradio.scheduling import producer as producer_mod
+
+    app, state = _stopped_starter_app(tmp_path)
+
+    async def _slow(*_args, **_kwargs):
+        await asyncio.sleep(30)
+
+    with (
+        patch("mammamiradio.web.streamer._RESUME_STARTER_PREPARE_TIMEOUT_SECONDS", 0.05),
+        patch.object(producer_mod, "_prepare_starter_catalog_runway", side_effect=_slow),
+        patch.object(state.source_readiness, "mark_failure") as mark_failure,
+    ):
+        response = await _post_resume(app)
+
+    assert response.status_code == 200
+    runway = list(app.state.queue._queue)
+    assert runway[0].path == _DEMO_ASSETS_DIR / "recovery" / "continuity_1.mp3"
+    assert state.music_admission_reservations == {}
+    mark_failure.assert_not_called()
+    pending = app.state.resume_starter_prepare_task
+    assert not pending.done(), "a slow verification is left to finish, never cancelled"
+    pending.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await pending
+
+
+@pytest.mark.asyncio
+async def test_concurrent_resumes_run_the_path_once(tmp_path):
+    """A double tap serializes: one verification, and the second Resume reconciles."""
+    from mammamiradio.scheduling import producer as producer_mod
+
+    app, state = _stopped_starter_app(tmp_path)
+    real_prepare = producer_mod._prepare_starter_catalog_runway
+    calls = 0
+
+    async def _counting_prepare(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.05)
+        return await real_prepare(*args, **kwargs)
+
+    with patch.object(producer_mod, "_prepare_starter_catalog_runway", side_effect=_counting_prepare):
+        first, second = await asyncio.gather(_post_resume(app), _post_resume(app))
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert calls == 1
+    assert state.session_stopped is False
+    assert len(state.music_admission_reservations) == 1
+
+
+@pytest.mark.asyncio
+async def test_resume_declines_with_way_out_when_another_resume_holds_the_lock(tmp_path):
+    from mammamiradio.web.streamer import _resume_lock
+
+    app, state = _stopped_starter_app(tmp_path)
+    lock = _resume_lock(app.state)
+    await lock.acquire()
+    try:
+        with patch("mammamiradio.web.streamer._RESUME_LOCK_TIMEOUT_SECONDS", 0.05):
+            response = await _post_resume(app)
+    finally:
+        lock.release()
+
+    assert response.status_code == 409
+    assert "already starting" in response.json()["error"]
+    assert "force_available" not in response.json()
+    assert state.session_stopped is True
+
+
+@pytest.mark.asyncio
+async def test_ha_resume_raises_when_another_resume_holds_the_lock(tmp_path):
+    from mammamiradio.web.streamer import _resume_lock, _resume_station
+
+    app, state = _stopped_starter_app(tmp_path)
+    lock = _resume_lock(app.state)
+    await lock.acquire()
+    try:
+        with (
+            patch("mammamiradio.web.streamer._RESUME_LOCK_TIMEOUT_SECONDS", 0.05),
+            pytest.raises(RuntimeError, match="already resuming"),
+        ):
+            await _resume_station(app.state)
+    finally:
+        lock.release()
+    assert state.session_stopped is True
+
+
+def test_released_segment_is_never_immediately_playable(tmp_path):
+    """``mark_playback_started`` refuses a released segment, so runway must too."""
+    from mammamiradio.web.streamer import _segment_is_immediately_playable
+
+    state = StationState()
+    audio = tmp_path / "norm_ready_192k.mp3"
+    audio.write_bytes(b"audio" * 256)
+    segment = Segment(type=SegmentType.BANTER, path=audio, duration_sec=5.0, metadata={}, ephemeral=False)
+    assert _segment_is_immediately_playable(state, segment)
+
+    segment.release()
+
+    assert segment.released
+    assert not _segment_is_immediately_playable(state, segment)
+
+
+def test_resume_starter_probe_writes_nothing(tmp_path):
+    """Asking whether Resume wants a starter song cannot change what the reservation reads."""
+    from mammamiradio.web.streamer import _resume_runway_wants_starter
+
+    app, state = _stopped_starter_app(tmp_path)
+    missing = tmp_path / "norm_gone_192k.mp3"
+    state.immediate_audio_index[missing] = 180.0  # indexed, file absent: a prune candidate
+    dead_slot = Segment(
+        type=SegmentType.MUSIC,
+        path=tmp_path / "vanished.mp3",
+        duration_sec=180.0,
+        metadata={"continuity_reservation": True},
+        ephemeral=False,
+    )
+    state.continuity_slot = dead_slot
+
+    assert _resume_runway_wants_starter(app.state, state, app.state.config) is True
+
+    assert missing in state.immediate_audio_index
+    assert state.continuity_slot is dead_slot
+    assert not dead_slot.released
+
+
+def test_resume_starter_probe_skips_verification_when_runway_is_already_covered(tmp_path):
+    from mammamiradio.web.streamer import _resume_runway_wants_starter
+
+    app, state = _stopped_starter_app(tmp_path)
+    covering = tmp_path / "covering.mp3"
+    covering.write_bytes(b"audio" * 256)
+    app.state.queue.put_nowait(
+        Segment(
+            type=SegmentType.BANTER,
+            path=covering,
+            duration_sec=600.0,
+            metadata={"continuity_reservation": True},
+            ephemeral=False,
+        )
+    )
+
+    with patch("mammamiradio.scheduling.producer.RUNWAY_FLOOR_SECONDS", 240):
+        assert _resume_runway_wants_starter(app.state, state, app.state.config) is False
+
+
+def test_resume_starter_probe_uses_the_reservations_exclusions(tmp_path):
+    """Cache music the reservation would refuse must not suppress the starter song.
+
+    The only cached song is already queued as ordinary audio, so the reservation
+    excludes it. The probe used to ask with no exclusions, saw cache music, and
+    skipped the starter song -- landing on the packaged clip anyway.
+    """
+    from mammamiradio.web.streamer import _resume_runway_wants_starter
+
+    app, state = _stopped_starter_app(tmp_path)
+    cached = _write_indexed_cache_track(
+        tmp_path, "norm_only_song_192k.mp3", title="Only Song", artist="Cache Artist", duration=180.0, state=state
+    )
+    app.state.queue.put_nowait(
+        Segment(
+            type=SegmentType.MUSIC,
+            path=cached,
+            duration_sec=180.0,
+            metadata={"title": "Only Song", "title_only": "Only Song", "artist": "Cache Artist"},
+            ephemeral=False,
+        )
+    )
+
+    with patch("mammamiradio.scheduling.producer.RUNWAY_FLOOR_SECONDS", 240):
+        assert _resume_runway_wants_starter(app.state, state, app.state.config) is True
+
+
+@pytest.mark.asyncio
+async def test_resume_releases_a_prepared_starter_the_reservation_did_not_take(tmp_path):
+    from mammamiradio.web.streamer import _reserve_resume_runway
+
+    app, state = _stopped_starter_app(tmp_path)
+
+    with patch("mammamiradio.web.streamer._reserve_continuity_runway", return_value=0):
+        outcome = await _reserve_resume_runway(app.state, state, app.state.config, discard_reason="operator_stop")
+
+    assert outcome.superseded_by_stop is False
+    assert app.state.queue.empty()
+    assert state.music_admission_reservations == {}
+    assert not state.starter_cycle_reserved
+
+
+def test_claim_releases_a_slot_that_became_banned_before_playback(tmp_path):
+    from mammamiradio.web.streamer import _claim_continuity_slot
+
+    state = StationState()
+    released: list[str] = []
+    audio = tmp_path / "starter.mp3"
+    audio.write_bytes(b"audio" * 256)
+    slot = Segment(
+        type=SegmentType.MUSIC,
+        path=audio,
+        duration_sec=180.0,
+        metadata={"continuity_reservation": True, "title_only": "Song", "artist": "Artist"},
+        ephemeral=False,
+    )
+    slot.release_callback = lambda: released.append("slot")
+    state.continuity_slot = slot
+    state.blocklist[("artist", "song")] = {"display": "Artist - Song"}
+
+    assert _claim_continuity_slot(state) is None
+    assert state.continuity_slot is None
+    assert slot.released
+    assert released == ["slot"]
+
+
+def test_slot_self_heal_releases_a_slot_whose_file_vanished(tmp_path):
+    from mammamiradio.web.streamer import _continuity_slot_seconds
+
+    state = StationState()
+    released: list[str] = []
+    slot = Segment(
+        type=SegmentType.MUSIC,
+        path=tmp_path / "vanished.mp3",
+        duration_sec=180.0,
+        metadata={"continuity_reservation": True},
+        ephemeral=False,
+    )
+    slot.release_callback = lambda: released.append("slot")
+    state.continuity_slot = slot
+
+    assert _continuity_slot_seconds(state) == 0.0
+    assert state.continuity_slot is None
+    assert released == ["slot"]
+
+
+def test_slot_status_read_never_releases(tmp_path):
+    """The read-only status path must not release the dead-air safety slot."""
+    from mammamiradio.web.streamer import _continuity_slot_seconds
+
+    state = StationState()
+    slot = Segment(
+        type=SegmentType.MUSIC,
+        path=tmp_path / "vanished.mp3",
+        duration_sec=180.0,
+        metadata={"continuity_reservation": True},
+        ephemeral=False,
+    )
+    state.continuity_slot = slot
+
+    assert _continuity_slot_seconds(state, self_heal=False) == 0.0
+    assert state.continuity_slot is slot
+    assert not slot.released
+
+
+def _park_preferred_in_slot(_app_state, state, _config, **kwargs):
+    """Stand-in reservation that parks the prepared song out of band."""
+    preferred = kwargs.get("preferred_ready_segments") or []
+    if preferred:
+        state.continuity_slot = preferred[0]
+    return 0
+
+
+@pytest.mark.asyncio
+async def test_queued_resume_starter_is_accounted_in_queue_order(tmp_path):
+    """A starter song Resume puts in the real queue is lookahead, like producer music."""
+    app, state = _stopped_starter_app(tmp_path)
+    songs_since_banter = state.songs_since_banter
+
+    with patch.object(state.source_readiness, "mark_playable") as mark_playable:
+        response = await _post_resume(app)
+
+    assert response.status_code == 200
+    segment = next(iter(app.state.queue._queue))
+    reserved = state.music_admission_reservations[segment.metadata["queue_id"]]
+    assert [track.cache_key for track in state.played_tracks] == [reserved.cache_key]
+    assert state.current_track is reserved
+    assert state.songs_since_banter == songs_since_banter + 1
+    mark_playable.assert_called_once_with("starter")
+
+    # Admission commits the rights-sensitive cycle and nothing else: no double count.
+    assert segment.mark_playback_started() is True
+    assert len(state.played_tracks) == 1
+    assert state.songs_since_banter == songs_since_banter + 1
+
+
+@pytest.mark.asyncio
+async def test_queued_resume_starter_admission_does_not_rewind_newer_queue_state(tmp_path):
+    """The producer queues song B before starter A airs; A airing must not make A 'latest'.
+
+    ``write_transition`` reads ``played_tracks[-1]`` as the song before the next
+    speech. Accounting A at admission overwrote B there.
+    """
+    app, state = _stopped_starter_app(tmp_path)
+    response = await _post_resume(app)
+    assert response.status_code == 200
+    starter = next(iter(app.state.queue._queue))
+    newer = Track(title="Newer Song", artist="Producer Artist", duration_ms=200_000)
+    state.after_music(newer)
+
+    assert starter.mark_playback_started() is True
+
+    assert state.played_tracks[-1] is newer
+    assert state.current_track is newer
+
+
+@pytest.mark.asyncio
+async def test_slot_parked_resume_starter_is_accounted_only_when_admitted(tmp_path):
+    from mammamiradio.web.streamer import _reserve_resume_runway
+
+    app, state = _stopped_starter_app(tmp_path)
+    songs_since_banter = state.songs_since_banter
+
+    with patch("mammamiradio.web.streamer._reserve_continuity_runway", side_effect=_park_preferred_in_slot):
+        await _reserve_resume_runway(app.state, state, app.state.config, discard_reason="operator_stop")
+
+    slot = state.continuity_slot
+    assert slot is not None and slot.metadata["audio_source"] == "starter"
+    reserved = state.music_admission_reservations[slot.metadata["queue_id"]]
+    assert list(state.played_tracks) == []
+    assert state.songs_since_banter == songs_since_banter
+
+    with patch.object(state.source_readiness, "mark_playable") as mark_playable:
+        assert slot.mark_playback_started() is True
+
+    assert state.current_track is reserved
+    assert state.songs_since_banter == songs_since_banter + 1
+    mark_playable.assert_called_once_with("starter")
+
+
+@pytest.mark.asyncio
+async def test_slot_parked_resume_starter_that_is_discarded_counts_for_nothing(tmp_path):
+    from mammamiradio.scheduling.queue_mutations import discard_continuity_slot
+    from mammamiradio.web.streamer import _reserve_resume_runway
+
+    app, state = _stopped_starter_app(tmp_path)
+    songs_since_banter = state.songs_since_banter
+    with patch("mammamiradio.web.streamer._reserve_continuity_runway", side_effect=_park_preferred_in_slot):
+        await _reserve_resume_runway(app.state, state, app.state.config, discard_reason="operator_stop")
+    slot = state.continuity_slot
+
+    discard_continuity_slot(state)
+
+    assert slot.released
+    assert slot.mark_playback_started() is False
+    assert list(state.played_tracks) == []
+    assert state.songs_since_banter == songs_since_banter
+    assert state.music_admission_reservations == {}
+    assert not state.starter_cycle_reserved
+
+
+@pytest.mark.asyncio
+async def test_slot_parked_starter_banned_before_admission_counts_for_nothing(tmp_path):
+    from mammamiradio.web.streamer import _reserve_resume_runway
+
+    app, state = _stopped_starter_app(tmp_path)
+    songs_since_banter = state.songs_since_banter
+    with patch("mammamiradio.web.streamer._reserve_continuity_runway", side_effect=_park_preferred_in_slot):
+        await _reserve_resume_runway(app.state, state, app.state.config, discard_reason="operator_stop")
+    slot = state.continuity_slot
+    reserved = state.music_admission_reservations[slot.metadata["queue_id"]]
+    state.blocklist[(reserved.artist.strip().lower(), reserved.title.strip().lower())] = {"display": reserved.display}
+
+    assert slot.mark_playback_started() is True
+
+    assert list(state.played_tracks) == []
+    assert state.songs_since_banter == songs_since_banter
+
+
+@pytest.mark.asyncio
+async def test_resume_queued_behind_another_does_not_undo_a_later_stop(tmp_path):
+    """Two Resumes, then a Stop during the first one's verification: the station stays paused.
+
+    The waiter used to capture the stop revision only after taking the lock, so it
+    adopted the Stop as its baseline and un-paused the station.
+    """
+    from mammamiradio.scheduling import producer as producer_mod
+
+    app, state = _stopped_starter_app(tmp_path)
+    marker = tmp_path / "session_stopped.flag"
+    real_prepare = producer_mod._prepare_starter_catalog_runway
+    stopped = False
+
+    async def _prepare_then_stop_once(*args, **kwargs):
+        nonlocal stopped
+        await asyncio.sleep(0.05)  # the second Resume is now waiting on the lock
+        prepared = await real_prepare(*args, **kwargs)
+        if not stopped:
+            stopped = True
+            state.session_stopped = True
+            state.session_stop_revision += 1
+            state.continuity_epoch += 1
+        return prepared
+
+    with patch.object(producer_mod, "_prepare_starter_catalog_runway", side_effect=_prepare_then_stop_once):
+        first, second = await asyncio.gather(_post_resume(app), _post_resume(app))
+
+    assert first.status_code == 409
+    assert second.status_code == 409
+    assert "paused again" in second.json()["error"]
+    assert state.session_stopped is True
+    assert marker.exists()
+    assert not state.resume_event.is_set()
+
+
+@pytest.mark.asyncio
+async def test_ha_resume_queued_behind_admin_does_not_undo_a_later_stop(tmp_path):
+    from mammamiradio.web.streamer import _resume_lock, _resume_station
+
+    app, state = _stopped_starter_app(tmp_path)
+    lock = _resume_lock(app.state)
+    await lock.acquire()
+    waiter = asyncio.ensure_future(_resume_station(app.state))
+    await asyncio.sleep(0.01)  # the HA resume has captured its revision and is waiting
+    state.session_stop_revision += 1  # an operator Stop lands
+    lock.release()
+
+    with pytest.raises(RuntimeError, match="station control changed"):
+        await waiter
+    assert state.session_stopped is True
+
+
+@pytest.mark.asyncio
+async def test_starter_verification_never_stacks_workers(tmp_path):
+    """A slow verification is left running, and a retry does not start a second one."""
+    from mammamiradio.scheduling import producer as producer_mod
+    from mammamiradio.web.streamer import _prepare_resume_starter_bounded
+
+    app, state = _stopped_starter_app(tmp_path)
+    gate = asyncio.Event()
+    started = 0
+    late_segment = Segment(
+        type=SegmentType.MUSIC, path=tmp_path / "late.mp3", duration_sec=180.0, metadata={}, ephemeral=False
+    )
+
+    async def _slow(*_args, **_kwargs):
+        nonlocal started
+        started += 1
+        await gate.wait()
+        return SimpleNamespace(segment=late_segment)
+
+    with (
+        patch("mammamiradio.web.streamer._RESUME_STARTER_PREPARE_TIMEOUT_SECONDS", 0.02),
+        patch.object(producer_mod, "_prepare_starter_catalog_runway", side_effect=_slow),
+    ):
+        assert await _prepare_resume_starter_bounded(app.state, state, app.state.config) is None
+        assert await _prepare_resume_starter_bounded(app.state, state, app.state.config) is None
+        assert started == 1
+        task = app.state.resume_starter_prepare_task
+        assert not task.done() and not task.cancelled()
+
+        gate.set()
+        await task
+        await asyncio.sleep(0)  # let the late-result callback run
+
+    assert late_segment.released, "a late verification's result is dropped, not leaked"
+
+
+def test_slot_release_helpers_leave_ordinary_survivors_alone(tmp_path):
+    """An ordinary survivor parked in the slot is not continuity audio to release."""
+    from mammamiradio.scheduling.queue_mutations import discard_continuity_slot, park_continuity_slot
+
+    state = StationState()
+    ordinary = Segment(type=SegmentType.MUSIC, path=tmp_path / "survivor.mp3", metadata={}, ephemeral=False)
+    state.continuity_slot = ordinary
+    discard_continuity_slot(state)
+    assert state.continuity_slot is None
+    assert not ordinary.released
+
+    state.continuity_slot = ordinary
+    protected = Segment(
+        type=SegmentType.BANTER,
+        path=tmp_path / "clip.mp3",
+        metadata={"continuity_reservation": True},
+        ephemeral=False,
+    )
+    park_continuity_slot(state, protected)
+    assert state.continuity_slot is protected
+    assert not ordinary.released
+
+
+def test_superseded_runway_release_skips_an_ordinary_prior_slot(tmp_path):
+    from mammamiradio.web.streamer import _release_superseded_continuity_audio
+
+    app = _make_test_app()
+    state = app.state.station_state
+    ordinary = Segment(type=SegmentType.MUSIC, path=tmp_path / "survivor.mp3", metadata={}, ephemeral=False)
+
+    _release_superseded_continuity_audio(app.state, state, prior_queue=[], prior_slot=ordinary)
+
+    assert not ordinary.released
+
+
+def test_continuity_slot_status_does_not_advertise_a_released_slot(tmp_path):
+    from mammamiradio.web.streamer import _continuity_slot_status
+
+    state = StationState()
+    audio = tmp_path / "clip.mp3"
+    audio.write_bytes(b"audio" * 256)
+    slot = Segment(
+        type=SegmentType.BANTER,
+        path=audio,
+        duration_sec=4.4,
+        metadata={"continuity_reservation": True},
+        ephemeral=False,
+    )
+    state.continuity_slot = slot
+    assert _continuity_slot_status(state) is not None
+
+    slot.release()
+
+    assert _continuity_slot_status(state) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["checking", "unavailable", "unknown-future-status"])
+async def test_unresolved_home_evidence_blocks_preview_enable_and_old_proof(tmp_path, status):
+    from mammamiradio.web import streamer
+
+    app = _make_test_app()
+    app.state.config.cache_dir = tmp_path
+    state = app.state.station_state
+    state.home_compatibility_status = status
+    authorization = state.home_authorization or HomeAuthorization.narrow()
+    proof = streamer._HomeContextPreviewProof(
+        expires_at=time.monotonic() + 60,
+        config_fingerprint=streamer._home_access_fingerprint(app.state.config),
+        authorization_mode=authorization.mode.value,
+        binding_identity=authorization.bindings.identity,
+        policy_revision=streamer.policy_revision(tmp_path),
+        context_generation=state.home_context_policy_generation,
+    )
+    app.state.home_context_preview_proof = proof
+    assert not streamer._home_context_preview_proof_valid(app.state, proof)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    with (
+        patch.object(streamer, "_first_listen_audio_gate_open", new=AsyncMock(return_value=True)) as audio,
+        patch.object(streamer, "fetch_home_context_preview", new=AsyncMock()) as fetch,
+        patch.object(streamer, "_persist_home_context_choice", new=AsyncMock()) as persist,
+    ):
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver", headers=ACTIVE_SETUP_HEADERS
+        ) as client:
+            preview = await client.post("/api/setup/home-context-preview", json={})
+            enabled = await client.patch("/api/setup/home-context-choice", json={"enabled": True})
+    for response in (preview, enabled):
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == "home_check_pending"
+    audio.assert_not_awaited()
+    fetch.assert_not_awaited()
+    persist.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# Loopback row of the admin-access matrix: same machine is not same site.
+# Any page open in a browser on the station machine can post to 127.0.0.1.
+# ---------------------------------------------------------------------------
+
+
+async def _loopback_stop(app, *, base_url="http://127.0.0.1:8000", headers=None):
+    state = app.state.station_state
+    state.now_streaming = {"type": "music", "label": "Live", "started": time.time()}
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url=base_url) as client:
+        return await client.post("/api/stop", headers={"Content-Type": "text/plain", **(headers or {})}, content=b"{}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("base_url", "headers"),
+    [
+        ("http://127.0.0.1:8000", {"Origin": "https://evil.example"}),
+        ("http://127.0.0.1:8000", {"Sec-Fetch-Site": "cross-site"}),
+        ("http://127.0.0.1:8000", {"Sec-Fetch-Site": "Cross-Site", "Origin": "http://127.0.0.1:8000"}),
+        # DNS rebinding: the attacker's Origin matches the Host it chose.
+        ("http://evil.example:8000", {"Origin": "http://evil.example:8000"}),
+        # A wrong token must not open the door.
+        ("http://127.0.0.1:8000", {"Origin": "https://evil.example", "X-Radio-CSRF-Token": "guess"}),
+    ],
+    ids=["foreign-origin", "sec-fetch-site-only", "sec-fetch-site-beats-origin", "dns-rebinding", "wrong-csrf"],
+)
+@pytest.mark.parametrize("admin_password", ["", "secret123"], ids=["no-creds", "password-set"])
+async def test_loopback_cross_site_write_is_refused_and_station_keeps_playing(base_url, headers, admin_password):
+    app = _make_test_app(admin_password=admin_password)
+    response = await _loopback_stop(app, base_url=base_url, headers=headers)
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Cross-site admin write blocked. Reload the dashboard and retry."}
+    assert app.state.station_state.session_stopped is False
+    assert app.state.station_state.now_streaming["label"] == "Live"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("base_url", "headers"),
+    [
+        # curl, scripts, Home Assistant rest_command: no browser headers at all.
+        ("http://127.0.0.1:8000", {}),
+        ("http://testserver", {}),
+        # The admin page itself, on a literal loopback address or localhost.
+        ("http://127.0.0.1:8000", {"Origin": "http://127.0.0.1:8000", "Sec-Fetch-Site": "same-origin"}),
+        ("http://localhost:8000", {"Origin": "http://localhost:8000"}),
+    ],
+    ids=["no-origin", "no-origin-named-host", "same-origin-loopback", "same-origin-localhost"],
+)
+async def test_loopback_trusted_write_still_stops_the_station(base_url, headers):
+    app = _make_test_app()
+    response = await _loopback_stop(app, base_url=base_url, headers=headers)
+
+    assert response.status_code == 200
+    assert app.state.station_state.session_stopped is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("base_url", "origin"),
+    [("http://127.0.0.1:8000", "https://evil.example"), ("http://radio.example:8000", "http://radio.example:8000")],
+    ids=["foreign-origin", "named-host"],
+)
+async def test_loopback_cross_site_write_with_valid_csrf_token_is_allowed(base_url, origin):
+    app = _make_test_app()
+    app.state.csrf_token = "dashboard-token"
+    response = await _loopback_stop(
+        app,
+        base_url=base_url,
+        headers={"Origin": origin, "Sec-Fetch-Site": "cross-site", "X-Radio-CSRF-Token": "dashboard-token"},
+    )
+
+    assert response.status_code == 200
+    assert app.state.station_state.session_stopped is True
+
+
+@pytest.mark.asyncio
+async def test_loopback_cross_site_write_with_valid_admin_token_is_allowed():
+    app = _make_test_app(admin_token="station-token")
+    response = await _loopback_stop(
+        app, headers={"Origin": "https://evil.example", "X-Radio-Admin-Token": "station-token"}
+    )
+
+    assert response.status_code == 200
+    assert app.state.station_state.session_stopped is True
+
+
+@pytest.mark.asyncio
+async def test_loopback_cross_site_read_is_unchanged():
+    app = _make_test_app(admin_password="secret123")
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as client:
+        response = await client.get(
+            "/admin", headers={"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}
+        )
+
+    assert response.status_code == 200

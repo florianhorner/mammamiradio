@@ -2,10 +2,9 @@
 """Render historical motif and core-cadence audition boards.
 
 Use ``complete_audio_pack_gate.py`` and ``promote_complete_audio_pack.py`` to
-build and install Modern Night Drive. This module keeps the rejected Recorded
-Night Drive definitions as archived lineage. Its old source verifier and builder
-stop before reading or writing assets. The approved identity combines the Neon
-Relay signature with Velvet Horizon's atmosphere.
+build and install Modern Night Drive. This module retains historical motif
+definitions for auditioning. Its retired source verifier and builder stop before
+reading or writing assets.
 
 Usage:
     python scripts/build_public_imaging_pack.py --prototype-motifs --source-dir /path/to/hq-derivatives
@@ -55,7 +54,7 @@ REJECTED_REBUILD_MESSAGE = (
 )
 
 # Lineage from the first human selection board. Stage 2 records the direction
-# separately from Mac and Sonos approval and sets release_ready=false.
+# separately from the laptop and room-speaker listening approval and sets release_ready=false.
 MOTIF_PROTOTYPE_PACK_DIGEST = "4b7097b5c865e447aa29d250a13daf811d7cf247077a7dc62200524069db3870"
 MOTIF_PROTOTYPE_SHA256 = {
     "midnight_signal": "97a3af9b763f0c78612e31a006489b0cc2e41992cbb9aaae8b755f182382d995",

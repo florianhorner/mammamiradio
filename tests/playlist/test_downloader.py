@@ -299,11 +299,456 @@ def test_ytdlp_uses_no_progress_options(track, cache_dir):
     assert captured_opts["quiet"] is True
     assert captured_opts["no_warnings"] is True
     assert captured_opts["noprogress"] is True
-    assert captured_opts["abort_on_unavailable_fragments"] is True
-    assert captured_opts["throttled_rate"] == 100_000
-    assert captured_opts["check_formats"] is True
+    _fragments = (
+        "abort_on_unavailable_fragments is a CLI flag name yt-dlp never reads; a skipped fragment airs as a jump"
+    )
+    assert captured_opts["skip_unavailable_fragments"] is False, _fragments
+    assert captured_opts["fragment_retries"] == 1
+    assert "abort_on_unavailable_fragments" not in captured_opts, _fragments
+    assert callable(captured_opts["match_filter"])
+    assert captured_opts["noplaylist"] is True
+    _trap = (
+        "yt-dlp ignores unknown keys, so throttled_rate does nothing; "
+        "throttledratelimit switches on an uncapped re-extract loop"
+    )
+    assert captured_opts["check_formats"] == "selected", _trap
+    assert "throttled_rate" not in captured_opts, _trap
+    assert "throttledratelimit" not in captured_opts, _trap
     assert captured_opts["concurrent_fragment_downloads"] == 2
-    assert "temp" in captured_opts.get("paths", {})
+    # An absolute template would make yt-dlp ignore both paths and strand work files.
+    assert captured_opts["outtmpl"] == f"{track.cache_key}.%(ext)s"
+    assert captured_opts["paths"] == {
+        "home": str(cache_dir),
+        "temp": str(Path(".ytdlp_tmp") / track.cache_key),
+    }
+
+
+@pytest.mark.parametrize(
+    "info",
+    [
+        {"is_live": True},
+        {"live_status": "is_live", "duration": 200},
+        {"live_status": "is_upcoming"},
+        {"live_status": "post_live", "duration": 200},
+    ],
+)
+def test_extract_filter_refuses_live_streams(track, info):
+    from mammamiradio.playlist.downloader import _refuse_live_or_overlong
+
+    refusals: list[Exception] = []
+    match_filter = _refuse_live_or_overlong(track, refusals)
+
+    assert match_filter(info, incomplete=True) == "refused a live stream before download"
+    assert [str(refusal) for refusal in refusals] == ["refused a live stream before download"]
+
+
+@pytest.mark.parametrize(
+    ("duration_ms", "extract_sec", "refused"),
+    [
+        (210_000, 840, False),  # exactly 4x a 3.5-minute track
+        (210_000, 841, True),
+        (210_000, 3600, True),  # an hour-long result for a single
+        (210_000, 10**400, True),  # an int too large for a float still compares exactly
+        (600_000, 2400, False),  # a genuinely long track keeps its own 4x headroom
+        (600_000, 2401, True),
+        (0, 840, False),  # no known length: the single-track reference sets the floor
+        (0, 841, True),
+        (5_000, 841, True),  # a tiny recorded length cannot shrink the floor
+    ],
+)
+def test_extract_filter_refuses_wildly_longer_extracts(duration_ms, extract_sec, refused):
+    from mammamiradio.playlist.downloader import _refuse_live_or_overlong
+
+    track = Track(title="Volare", artist="Domenico Modugno", duration_ms=duration_ms)
+    refusals: list[Exception] = []
+    verdict = _refuse_live_or_overlong(track, refusals)({"duration": extract_sec, "live_status": "not_live"})
+
+    assert (verdict is not None) is refused
+    assert len(refusals) == int(refused)
+    if refused:
+        assert verdict is not None
+        assert verdict.startswith(
+            f"refused a result running {extract_sec // 60}:{extract_sec % 60:02d} before download"
+        )
+
+
+@pytest.mark.parametrize(
+    ("duration_ms", "limit_sec"),
+    [
+        ("240000", 960),  # /api/playlist/add stores the posted value unchecked
+        (None, 840),
+        ("abc", 840),
+        (float("nan"), 840),
+        (-5_000, 840),
+        (True, 840),
+        (10**400, 840),  # valid JSON, too large for a float
+    ],
+)
+def test_extract_filter_reads_malformed_track_lengths_safely(duration_ms, limit_sec):
+    from mammamiradio.playlist.downloader import _refuse_live_or_overlong
+
+    track = Track(title="Volare", artist="Domenico Modugno", duration_ms=duration_ms)
+    refusals: list[Exception] = []
+    match_filter = _refuse_live_or_overlong(track, refusals)
+
+    assert match_filter({"duration": limit_sec}) is None
+    assert match_filter({"duration": limit_sec + 1}) is not None
+    assert len(refusals) == 1
+
+
+@pytest.mark.parametrize(
+    "info",
+    [
+        {"title": "Volare"},  # a flat search entry before full extraction
+        {"duration": None, "live_status": "not_live"},
+        {"duration": "unknown"},
+        {"duration": 300, "live_status": "was_live"},  # a finished broadcast is a recording
+        {"duration": float("nan")},
+        {"duration": float("inf")},
+    ],
+)
+def test_extract_filter_accepts_normal_or_not_yet_known_extracts(track, info):
+    from mammamiradio.playlist.downloader import _refuse_live_or_overlong
+
+    refusals: list[Exception] = []
+
+    assert _refuse_live_or_overlong(track, refusals)(info, incomplete=False) is None
+    assert refusals == []
+
+
+def test_extract_filter_station_window_tightens_the_four_x_cap(track):
+    """The admission envelope can refuse an extract the 4x cap would still allow."""
+    from mammamiradio.playlist.downloader import _refuse_live_or_overlong
+
+    refusals: list[Exception] = []
+    match_filter = _refuse_live_or_overlong(track, refusals, longform_threshold_sec=420)
+
+    assert match_filter({"duration": 400, "live_status": "not_live"}) is None
+    assert match_filter({"duration": 500, "live_status": "not_live"}) is not None
+    assert [str(refusal) for refusal in refusals] == ["refused a result running 8:20 before download (limit 7:00)"]
+
+
+@pytest.mark.parametrize(
+    ("window", "extract_sec", "refused"),
+    [
+        (420, 420, False),  # exactly the station window
+        (420, 421, True),
+        (12_600, 840, False),  # a window wider than the 4x cap never loosens it
+        (12_600, 841, True),
+    ],
+)
+def test_extract_filter_station_window_only_ever_tightens(track, window, extract_sec, refused):
+    from mammamiradio.playlist.downloader import _refuse_live_or_overlong
+
+    verdict = _refuse_live_or_overlong(track, [], longform_threshold_sec=window)({"duration": extract_sec})
+
+    assert (verdict is not None) is refused
+
+
+@pytest.mark.parametrize("window", [0, -5, float("nan"), float("inf")], ids=["zero", "negative", "nan", "inf"])
+def test_extract_filter_ignores_an_unusable_station_window(track, window):
+    from mammamiradio.playlist.downloader import _refuse_live_or_overlong
+
+    match_filter = _refuse_live_or_overlong(track, [], longform_threshold_sec=window)
+
+    assert match_filter({"duration": 840}) is None
+    assert match_filter({"duration": 841}) is not None
+
+
+def _extract_youtube_dl(cache_dir, track, extract_sec):
+    """A fake yt-dlp that offers one finished extract of ``extract_sec`` to the filter."""
+
+    class _FakeYoutubeDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def download(self, queries):
+            if self.opts["match_filter"]({"duration": extract_sec, "live_status": "not_live"}) is None:
+                (cache_dir / f"{track.cache_key}.mp3").write_text("downloaded audio")
+
+    return SimpleNamespace(YoutubeDL=_FakeYoutubeDL)
+
+
+def test_download_ytdlp_judges_the_extract_not_the_stored_length(cache_dir):
+    """A long stored length is no verdict: the extract's own duration decides, before any audio."""
+    from mammamiradio.playlist.downloader import ExternalMediaTooLongError, _download_ytdlp
+
+    track = Track(title="Metadata Says Long", artist="Artist", duration_ms=7_200_000, youtube_id="dQw4w9WgXcQ")
+    out = cache_dir / f"{track.cache_key}.mp3"
+
+    with patch.dict(sys.modules, {"yt_dlp": _extract_youtube_dl(cache_dir, track, 180)}):
+        assert _download_ytdlp(track, cache_dir, longform_threshold_sec=420) == out
+
+    out.unlink()
+    # The 2-hour claim alone would allow 8 hours; the station window refuses 8:20.
+    with (
+        patch.dict(sys.modules, {"yt_dlp": _extract_youtube_dl(cache_dir, track, 500)}),
+        pytest.raises(ExternalMediaTooLongError, match=r"running 8:20 before download \(limit 7:00\)"),
+    ):
+        _download_ytdlp(track, cache_dir, longform_threshold_sec=420)
+
+    assert not out.exists()
+    assert not (cache_dir / ".ytdlp_tmp" / track.cache_key).exists()
+
+
+def test_window_refusal_marks_the_track_unavailable_until_restart(track, cache_dir, music_dir):
+    """A refused rotation track is only out for this session; a restart judges it again."""
+    from mammamiradio.playlist.downloader import _download_sync, purge_suspect_cache_files
+
+    with (
+        patch("mammamiradio.playlist.downloader._ytdlp_enabled", return_value=True),
+        patch.dict(sys.modules, {"yt_dlp": _extract_youtube_dl(cache_dir, track, 500)}),
+    ):
+        marker = _download_sync(track, cache_dir, music_dir, longform_threshold_sec=420)
+
+    assert marker == cache_dir / f"_failed_{track.cache_key}.mp3"
+    assert marker.read_text() == "yt-dlp failed: refused a result running 8:20 before download (limit 7:00)"
+    assert not (cache_dir / f"{track.cache_key}.mp3").exists()
+
+    purge_suspect_cache_files(cache_dir)
+
+    assert not marker.exists()
+
+
+@pytest.mark.asyncio
+async def test_async_downloads_forward_the_station_window(track, cache_dir, music_dir):
+    from mammamiradio.playlist.downloader import download_external_track, download_track
+
+    with (
+        patch("mammamiradio.playlist.downloader._download_sync", return_value=cache_dir / "a.mp3") as regular,
+        patch("mammamiradio.playlist.downloader._download_external_sync", return_value=cache_dir / "a.mp3") as external,
+    ):
+        await download_track(track, cache_dir, music_dir, longform_threshold_sec=420)
+        await download_external_track(track, cache_dir, music_dir, longform_threshold_sec=420)
+
+    assert regular.call_args.kwargs["longform_threshold_sec"] == 420
+    assert external.call_args.kwargs["longform_threshold_sec"] == 420
+
+
+def test_sync_downloads_forward_the_station_window(track, cache_dir, music_dir):
+    from mammamiradio.playlist.downloader import _download_external_sync, _download_sync
+
+    with (
+        patch("mammamiradio.playlist.downloader._ytdlp_enabled", return_value=True),
+        patch("mammamiradio.playlist.downloader._download_ytdlp", return_value=cache_dir / "a.mp3") as ytdlp,
+    ):
+        _download_sync(track, cache_dir, music_dir, longform_threshold_sec=420)
+        _download_external_sync(track, cache_dir, music_dir, longform_threshold_sec=420)
+
+    assert [call.kwargs["longform_threshold_sec"] for call in ytdlp.call_args_list] == [420, 420]
+
+
+def test_download_sync_skips_refused_extract_without_writing_audio(track, cache_dir, music_dir):
+    """A refused extract marks the track unavailable before yt-dlp writes any audio."""
+    import os
+
+    from mammamiradio.playlist.downloader import _download_sync
+
+    class _FakeYoutubeDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def download(self, queries):
+            # yt-dlp consults match_filter on the extract before selecting a format.
+            if self.opts["match_filter"]({"live_status": "is_live"}, incomplete=False) is None:
+                (cache_dir / f"{track.cache_key}.mp3").write_text("downloaded audio")
+
+    mock_yt_dlp = MagicMock()
+    mock_yt_dlp.YoutubeDL = _FakeYoutubeDL
+
+    with (
+        patch.dict(os.environ, {"MAMMAMIRADIO_ALLOW_YTDLP": "true"}),
+        patch.dict(sys.modules, {"yt_dlp": mock_yt_dlp}),
+    ):
+        result = _download_sync(track, cache_dir, music_dir)
+
+    assert result == cache_dir / f"_failed_{track.cache_key}.mp3"
+    assert result.read_text() == "yt-dlp failed: refused a live stream before download"
+    assert not (cache_dir / f"{track.cache_key}.mp3").exists()
+    assert not (cache_dir / ".ytdlp_tmp" / track.cache_key).exists()
+
+
+def _refusing_youtube_dl(cache_dir, track, *, sibling_downloads):
+    """A fake yt-dlp whose first entry is live; a second feed may still download."""
+
+    class _FakeYoutubeDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def download(self, queries):
+            assert self.opts["match_filter"]({"live_status": "is_live"}, incomplete=False) is not None
+            if sibling_downloads:
+                (cache_dir / f"{track.cache_key}.mp3").write_text("downloaded audio")
+
+    return SimpleNamespace(YoutubeDL=_FakeYoutubeDL)
+
+
+def test_download_ytdlp_keeps_audio_a_sibling_feed_downloaded_after_a_refusal(track, cache_dir):
+    """A refusal never masks audio that did land: the admission checks judge that file."""
+    from mammamiradio.playlist.downloader import _download_ytdlp
+
+    fake = _refusing_youtube_dl(cache_dir, track, sibling_downloads=True)
+    with patch.dict(sys.modules, {"yt_dlp": fake}):
+        out = _download_ytdlp(track, cache_dir)
+
+    assert out == cache_dir / f"{track.cache_key}.mp3"
+    assert out.exists()
+
+
+def test_download_external_sync_raises_refusal_without_leaving_files(track, cache_dir, music_dir):
+    """An explicit request surfaces the refusal to its caller instead of a marker file."""
+    import os
+
+    from mammamiradio.playlist.downloader import (
+        ExternalMediaRefusedError,
+        ExternalMediaTooLongError,
+        _download_external_sync,
+    )
+
+    fake = _refusing_youtube_dl(cache_dir, track, sibling_downloads=False)
+    with (
+        patch.dict(os.environ, {"MAMMAMIRADIO_ALLOW_YTDLP": "true"}),
+        patch.dict(sys.modules, {"yt_dlp": fake}),
+        pytest.raises(ExternalMediaRefusedError, match="refused a live stream before download") as refusal,
+    ):
+        _download_external_sync(track, cache_dir, music_dir)
+
+    # Only a length refusal is final; a live stream can become a normal video later.
+    assert not isinstance(refusal.value, ExternalMediaTooLongError)
+    assert not (cache_dir / f"{track.cache_key}.mp3").exists()
+    assert not (cache_dir / f"_failed_{track.cache_key}.mp3").exists()
+    assert not (cache_dir / ".ytdlp_tmp" / track.cache_key).exists()
+
+
+def _synthetic_extract(**fields):
+    """A minimal extracted-info dict yt-dlp can process without any network."""
+    return {
+        "id": "abc123def45",
+        "title": "Volare",
+        "extractor": "generic",
+        "extractor_key": "Generic",
+        "webpage_url": "https://example.invalid/watch",
+        "formats": [
+            {
+                "format_id": "a",
+                "url": "https://example.invalid/a.m4a",
+                "ext": "m4a",
+                "acodec": "mp4a.40.2",
+                "vcodec": "none",
+            }
+        ],
+        **fields,
+    }
+
+
+@pytest.mark.parametrize(
+    ("fields", "reason"),
+    [
+        ({"is_live": True, "live_status": "is_live"}, "refused a live stream before download"),
+        (
+            {"duration": 3600, "live_status": "not_live"},
+            "refused a result running 60:00 before download (limit 14:00)",
+        ),
+    ],
+)
+def test_real_ytdlp_refuses_before_selecting_or_downloading_a_format(track, tmp_path, fields, reason):
+    """Contract with the installed yt-dlp: the filter runs before any audio request.
+
+    Skipped where yt-dlp is not installed (CI installs no external-media extra).
+    """
+    yt_dlp = pytest.importorskip("yt_dlp")
+    from mammamiradio.playlist.downloader import _refuse_live_or_overlong
+
+    refusals: list[Exception] = []
+    ydl = yt_dlp.YoutubeDL(
+        {
+            "quiet": True,
+            "no_warnings": True,
+            "check_formats": "selected",
+            "outtmpl": str(tmp_path / "%(id)s.%(ext)s"),
+            "match_filter": _refuse_live_or_overlong(track, refusals),
+        }
+    )
+    with (
+        patch.object(yt_dlp.YoutubeDL, "dl", side_effect=AssertionError("audio bytes requested")),
+        patch.object(yt_dlp.YoutubeDL, "process_info", side_effect=AssertionError("download started")),
+    ):
+        ydl.process_ie_result(_synthetic_extract(**fields), download=True)
+
+    assert [str(refusal) for refusal in refusals] == [reason]
+
+
+@pytest.mark.parametrize("relative", [False, True], ids=["absolute-cache", "relative-cache"])
+def test_real_ytdlp_keeps_work_files_in_temp_and_only_the_result_in_the_cache(track, tmp_path, monkeypatch, relative):
+    """Contract with the installed yt-dlp, for absolute and relative cache directories.
+
+    A failed download leaves its `.part` work file where yt-dlp put it, so that
+    must be the temp directory `_download_ytdlp` removes, never the cache. The
+    standalone default cache directory is the relative `cache`.
+    """
+    yt_dlp = pytest.importorskip("yt_dlp")
+    from mammamiradio.playlist.downloader import _download_ytdlp
+
+    if relative:
+        monkeypatch.chdir(tmp_path)
+        cache_dir = Path("cache")
+    else:
+        cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    resolved: dict[str, str] = {}
+
+    class _PathProbe(yt_dlp.YoutubeDL):
+        def download(self, url_list):
+            info = {"id": "abc123def45", "title": "Volare", "ext": "m4a"}
+            resolved["work"] = self.prepare_filename(info, "temp")
+            resolved["result"] = self.prepare_filename(info)
+            (cache_dir / f"{track.cache_key}.mp3").write_text("downloaded audio")
+            return 0
+
+    with patch.dict(sys.modules, {"yt_dlp": SimpleNamespace(YoutubeDL=_PathProbe)}):
+        _download_ytdlp(track, cache_dir)
+
+    assert resolved["work"] == str(cache_dir / ".ytdlp_tmp" / track.cache_key / f"{track.cache_key}.m4a")
+    assert resolved["result"] == str(cache_dir / f"{track.cache_key}.m4a")
+
+
+def test_real_ytdlp_lets_a_normal_extract_reach_download(track, tmp_path):
+    """Contract with the installed yt-dlp: a song-length extract still downloads."""
+    yt_dlp = pytest.importorskip("yt_dlp")
+    from mammamiradio.playlist.downloader import _refuse_live_or_overlong
+
+    refusals: list[Exception] = []
+    ydl = yt_dlp.YoutubeDL(
+        {
+            "quiet": True,
+            "no_warnings": True,
+            "outtmpl": str(tmp_path / "%(id)s.%(ext)s"),
+            "match_filter": _refuse_live_or_overlong(track, refusals),
+        }
+    )
+    with patch.object(yt_dlp.YoutubeDL, "process_info") as process_info:
+        ydl.process_ie_result(_synthetic_extract(duration=215, live_status="not_live"), download=True)
+
+    assert refusals == []
+    process_info.assert_called_once()
 
 
 def test_ytdlp_sets_socket_timeout(track, cache_dir):
@@ -622,6 +1067,37 @@ def test_evict_cache_lru_handles_oserror(cache_dir):
     with patch("pathlib.Path.unlink", side_effect=OSError("permission denied")):
         # Should not raise — logs warning and continues
         evict_cache_lru(cache_dir, 0.0001)
+
+
+def test_evict_cache_lru_survives_file_vanishing_between_glob_and_stat(cache_dir):
+    """A file renamed or removed after the listing is skipped; the pass still evicts the rest.
+
+    Bakes rename ``fm_*.staging_*.mp3`` into place and bans purge cache entries while
+    eviction runs in a worker thread, so the glob can name a file that is already gone.
+    """
+    import time
+    from pathlib import Path
+    from unittest.mock import patch
+
+    from mammamiradio.playlist.downloader import evict_cache_lru
+
+    oldest = cache_dir / "old_download.mp3"
+    newest = cache_dir / "new_download.mp3"
+    oldest.write_bytes(b"x" * 1024 * 1024)
+    time.sleep(0.02)
+    newest.write_bytes(b"x" * 1024 * 1024)
+    vanished = cache_dir / "fm_song_v1_abc.staging_deadbeef.mp3"
+    real_glob = Path.glob
+
+    def glob_with_vanished_entry(self, pattern):
+        # The staging file was listed, then renamed away before eviction could stat it.
+        return [vanished, *real_glob(self, pattern)]
+
+    with patch.object(Path, "glob", glob_with_vanished_entry):
+        evict_cache_lru(cache_dir, 1)  # 2 MB of real files -> 1 MB: evict one
+
+    assert not oldest.exists()
+    assert newest.exists()
 
 
 def test_evict_cache_lru_keeps_processed_audio_over_regular(cache_dir):

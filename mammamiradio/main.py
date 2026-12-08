@@ -11,6 +11,7 @@ import os
 import secrets
 import shutil
 import sqlite3
+import subprocess
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -38,12 +39,15 @@ from mammamiradio.core.first_listen import (
     capture_first_listen_install_origin,
     migrate_first_listen_install_origin,
 )
-from mammamiradio.core.models import PlaylistSource, StationState
+from mammamiradio.core.models import GenerationWasteReason, PlaylistSource, SourceReadinessEvidence, StationState
 from mammamiradio.core.sync import init_db
-from mammamiradio.home.authorization import HomeAuthorization, HomeAuthorizationMode
+from mammamiradio.home.atomic_json import prune_stale_atomic_json_tmp_files
+from mammamiradio.home.authorization import HomeAuthorization
+from mammamiradio.home.compatibility import HomeCompatibility, read_home_compatibility
 from mammamiradio.home.context_director import HomeContextDirector
-from mammamiradio.home.entity_policy import muted_entity_ids
-from mammamiradio.home.evening_memory import EveningLedger
+from mammamiradio.home.entity_policy import muted_entity_ids, policy_path
+from mammamiradio.home.evening_memory import LEDGER_FILENAME, EveningLedger
+from mammamiradio.home.ha_context import _ha_registry_cache_path, invalidate_all_home_context
 from mammamiradio.home.migration import (
     LegacyHomePreflightV1,
     capture_legacy_home_preflight_v1,
@@ -51,10 +55,10 @@ from mammamiradio.home.migration import (
     load_legacy_home_database_preflight_v1,
     persist_legacy_home_database_preflight_v1,
     rewrite_legacy_home_preflight_cold_v1,
-    seal_legacy_home_provenance_v1,
 )
-from mammamiradio.home.moment_receipts import MomentStore
+from mammamiradio.home.moment_receipts import STORE_FILENAME, MomentStore
 from mammamiradio.hosts.persona import PersonaStore
+from mammamiradio.hosts.scriptwriter import has_script_llm
 from mammamiradio.hosts.verbal_gag_ledger import VerbalGagLedger
 from mammamiradio.integrations import router as integrations_router
 from mammamiradio.playlist.blocklist import load_blocklist
@@ -75,13 +79,19 @@ from mammamiradio.playlist.playlist import (
     normalized_track_key,
     read_persisted_heading,
     read_persisted_source,
+    record_recovery_availability,
     write_persisted_heading,
 )
 from mammamiradio.playlist.preferences import load_preferences
 from mammamiradio.release_campaign import ReleaseBeatManifest, ReleaseCampaign, ReleaseCampaignLedger
 from mammamiradio.restart_handoff import admit_restart_handoff_entries, prune_stale_handoff_tmp_files
 from mammamiradio.scheduling.clip import KEEPSAKES_DIRNAME, prune_stale_keepsake_tmp_files
-from mammamiradio.scheduling.producer import _queue_shadow_entry, prewarm_first_segment, run_producer
+from mammamiradio.scheduling.producer import (
+    _queue_shadow_entry,
+    prewarm_first_segment,
+    queue_first_listen_banter,
+    run_producer,
+)
 from mammamiradio.web.listener_requests import router as listener_requests_router
 from mammamiradio.web.media_sources import router as media_sources_router
 from mammamiradio.web.streamer import (
@@ -90,6 +100,7 @@ from mammamiradio.web.streamer import (
     _clear_active_heading,
     _download_direction_track,
     _heading_selection_budget,
+    _persist_home_ambient_consent,
     _register_background_task,
     _session_stopped_flag,
     _stream_chunk_size,
@@ -110,13 +121,17 @@ def _configure_http_logging() -> None:
     # Jamendo authenticates metadata requests with a query-string client_id.
     # httpx logs complete request URLs at INFO, so dependency logging must never
     # be made more verbose than WARNING even when a legacy override remains set.
+    # httpx2, the transport of the Anthropic and OpenAI SDKs, also logs full
+    # request URLs at INFO, so its loggers get the same clamp.
     level = max(level, logging.WARNING)
-    logging.getLogger("httpx").setLevel(level)
-    logging.getLogger("httpcore").setLevel(level)
+    for logger_name in ("httpx", "httpcore", "httpx2", "httpcore2"):
+        logging.getLogger(logger_name).setLevel(level)
 
 
 _configure_http_logging()
 logger = logging.getLogger("mammamiradio")
+_FIRST_LISTEN_OPENING_WAIT_SECONDS = 15.0
+_HOME_COMPATIBILITY_RETRY_SECONDS = 5.0
 
 _producer_task: asyncio.Task | None = None
 _playback_task: asyncio.Task | None = None
@@ -345,9 +360,29 @@ app.include_router(media_sources_router)
 app.include_router(integrations_router)
 
 
+def _runtime_build_label() -> str:
+    """Capture source provenance once at boot; installed wheels may have no Git."""
+    root = Path(__file__).resolve().parent.parent
+    if not (root / ".git").exists():
+        return "build unavailable"
+    try:
+        revision = subprocess.run(
+            ["git", "describe", "--always", "--dirty", "--exclude=*", "--abbrev=12"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=0.5,
+            check=True,
+        ).stdout.strip()
+        return revision.replace("-dirty", " · development changes") if revision else "build unavailable"
+    except (OSError, subprocess.SubprocessError):
+        return "build unavailable"
+
+
 async def startup():
     """Load config, build initial state, and start producer/playback workers."""
     global _producer_task, _playback_task, _prewarm_task
+    app.state._provider_checks_shutting_down = False
 
     config = load_config()
     # A bundled/default ``context_enabled = true`` must not let a fresh
@@ -359,8 +394,7 @@ async def startup():
     home_context_explicit_choice = _explicit_bool_env("MAMMAMIRADIO_HA_CONTEXT_ENABLED")
     if home_context_explicit_choice is None and not config.homeassistant.context_enabled:
         home_context_explicit_choice = False
-    if home_context_explicit_choice is None:
-        config.homeassistant.context_enabled = False
+    config.homeassistant.context_enabled = False
     logger.info("Station: %s (%s)", config.display_station_name, config.station.language)
 
     from mammamiradio.audio.tts import configure_openai_tts_model
@@ -391,6 +425,16 @@ async def startup():
 
     config.tmp_dir.mkdir(parents=True, exist_ok=True)
     config.cache_dir.mkdir(parents=True, exist_ok=True)
+
+    household_json_paths = (
+        _ha_registry_cache_path(config.cache_dir),
+        policy_path(config.cache_dir),
+        config.cache_dir / STORE_FILENAME,
+        config.cache_dir / LEDGER_FILENAME,
+    )
+    pruned_household_json_tmp = prune_stale_atomic_json_tmp_files(config.cache_dir, household_json_paths)
+    if pruned_household_json_tmp:
+        logger.info("Household JSON cleanup: pruned %d stale scratch file(s)", pruned_household_json_tmp)
 
     # Prune stale temp render scratch left by a prior run (crash/restart debris)
     # so the HA add-on's /data/tmp doesn't grow unbounded across restarts.
@@ -513,19 +557,10 @@ async def startup():
             persist_legacy_home_database_preflight_v1(db_path, legacy_preflight)
         except (OSError, sqlite3.DatabaseError, RuntimeError, ValueError) as exc:
             logger.error("Could not verify redundant Home install origin; failing narrow for this boot: %s", exc)
-    home_authorization = (
-        HomeAuthorization.legacy()
-        if load_authoritative_legacy_home_preflight_v1(config.cache_dir / "state", db_path) is not None
-        else HomeAuthorization.narrow()
+    legacy_origin_verified = (
+        load_authoritative_legacy_home_preflight_v1(config.cache_dir / "state", db_path) is not None
     )
-    logger.info("Home context authorization: %s", home_authorization.mode.value)
-    if (
-        home_authorization.allows_label_generation
-        and config.homeassistant.enabled
-        and config.ha_token
-        and config.anthropic_api_key
-    ):
-        logger.info("Label generation sends entity metadata (IDs, names, areas) to LLM provider anthropic")
+    home_authorization = HomeAuthorization.narrow()
     persona_store = PersonaStore(db_path)
     if not await persona_store.prepare_listener_session_process():
         logger.warning("Listener-session receipt preparation will retry at the first station epoch")
@@ -534,33 +569,87 @@ async def startup():
         bridge_app_version = importlib.metadata.version("mammamiradio")
     except importlib.metadata.PackageNotFoundError:  # pragma: no cover - editable installs provide metadata
         bridge_app_version = "0+unknown"
-    provenance_announced = False
-    provenance_task: asyncio.Task | None = None
+    app.state.runtime_identity = f"Version {bridge_app_version} · {_runtime_build_label()}"
+    pending_home_compatibility: HomeCompatibility | None = None
+    home_compatibility: HomeCompatibility | None = None
+    app.state.home_profile_ready = False
+    app.state.home_consent_choice = None
+    app.state.home_compatibility_result = None
+    app.state.legacy_home_provenance_task = None
 
-    async def _seal_home_provenance(entity_ids: frozenset[str]) -> None:
-        nonlocal provenance_announced
-        try:
-            provenance = await asyncio.to_thread(
-                seal_legacy_home_provenance_v1,
-                config.cache_dir / "state",
-                entity_ids,
-                db_path=db_path,
-                bridge_app_version=bridge_app_version,
+    async def _verify_home_compatibility() -> None:
+        nonlocal pending_home_compatibility
+        while True:
+            worker = asyncio.create_task(
+                asyncio.to_thread(read_home_compatibility, config.cache_dir / "state", db_path)
             )
-        except Exception:
-            logger.warning("Legacy Home continuity provenance write failed", exc_info=True)
-            return
-        if provenance is not None and not provenance_announced:
-            provenance_announced = True
-            logger.info("Legacy Home continuity provenance is ready")
+            try:
+                result = await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                # A filesystem worker cannot be cancelled; drain it before shutdown.
+                await asyncio.gather(worker, return_exceptions=True)
+                raise
+            except Exception:
+                logger.warning("Private Home evidence is unavailable; Home remains off")
+                result = HomeCompatibility(HomeAuthorization.narrow(), "unavailable")
+            async with app.state.home_context_choice_lock:
+                if result.resolved and result.requires_consent and app.state.home_consent_choice is False:
+                    # Keep off may have arrived while the evidence was unreadable.
+                    # Revoke a verified cap before publishing it; a recovered legacy
+                    # profile must never acquire a cap because of a failed read.
+                    try:
+                        await _persist_home_ambient_consent(app.state, granted=False)
+                    except (OSError, sqlite3.Error, ValueError):
+                        result = HomeCompatibility(HomeAuthorization.narrow(), "unavailable")
+                    else:
+                        result = HomeCompatibility(result.authorization, "needs_consent", requires_consent=True)
+                pending_home_compatibility = result
+                app.state.home_compatibility_result = result
+            if result.resolved:
+                return
+            await asyncio.sleep(_HOME_COMPATIBILITY_RETRY_SECONDS)
 
-    def _observe_home_entity_ids(entity_ids: frozenset[str]) -> None:
-        nonlocal provenance_task
-        if provenance_announced or (provenance_task is not None and not provenance_task.done()):
+    def _adopt_home_compatibility() -> None:
+        """Called synchronously only at the producer's preparation boundary."""
+        nonlocal pending_home_compatibility, home_compatibility
+        if pending_home_compatibility is not None:
+            home_compatibility = pending_home_compatibility
+            pending_home_compatibility = None
+            state.home_authorization = home_compatibility.authorization
+            state.home_compatibility_status = home_compatibility.status
+            state.home_ambient_consent_required = home_compatibility.requires_consent
+            state.home_ambient_consent_granted = (
+                home_compatibility.consent_granted
+                if app.state.home_consent_choice is None
+                else app.state.home_consent_choice
+            )
+            if state.home_ambient_consent_required and not state.home_ambient_consent_granted:
+                state.home_compatibility_status = "needs_consent"
+            state.home_context_policy_generation += 1
+            state.home_context_director = HomeContextDirector(bindings=home_compatibility.authorization.bindings)
+            state.evening_ledger.bindings = home_compatibility.authorization.bindings
+            invalidate_all_home_context()
+            app.state.home_context_preview_proof = None
+            app.state.home_narrow_audio_confirmed = False
+            app.state.home_profile_ready = home_compatibility.status == "verified"
+        if home_compatibility is None:
             return
-        provenance_task = asyncio.create_task(_seal_home_provenance(entity_ids))
-        app.state.legacy_home_provenance_task = provenance_task
-        _register_background_task(app.state, provenance_task)
+        permitted = home_compatibility.resolved and (
+            not state.home_ambient_consent_required or state.home_ambient_consent_granted
+        )
+        should_enable = state.home_context_requested and permitted
+        if should_enable and not config.homeassistant.context_enabled:
+            if (
+                state.home_authorization.allows_label_generation
+                and config.homeassistant.enabled
+                and config.ha_token
+                and config.anthropic_api_key
+            ):
+                logger.info("Label generation sends entity metadata (IDs, names, areas) to LLM provider anthropic")
+            config.homeassistant.context_enabled = True
+            coordinator = getattr(state, "ha_context_refresh_mailbox", None)
+            if coordinator is not None:
+                coordinator.enable()
 
     # Dependency checks with install hints
     _ffmpeg_found = bool(shutil.which("ffmpeg"))
@@ -596,8 +685,7 @@ async def startup():
     # The mute policy's entity_denylist is static (config-only) and doesn't
     # purge already-persisted buckets on its own, so a mute applied in a prior
     # session (or a purge whose save_if_dirty() failed) would otherwise
-    # survive a restart and still be offerable as a running gag (codex
-    # adversarial review). Merge the current mute policy into the denylist
+    # survive a restart and still be offerable as a running gag. Merge the current mute policy into the denylist
     # AND purge any matching buckets already on disk.
     _muted_at_boot = muted_entity_ids(config.cache_dir)
     evening_ledger = EveningLedger.load(
@@ -656,6 +744,8 @@ async def startup():
         logger.error("Playlist fetch crashed: %s — no unverified music will be loaded", e)
         tracks = []
         playlist_source = starter_source(0)
+        playlist_source.readiness_evidence = SourceReadinessEvidence()
+        record_recovery_availability(playlist_source.readiness_evidence)
         startup_source_error = str(e)
 
     # Persistent operator blocklist: a song the operator banned must never re-enter
@@ -763,7 +853,9 @@ async def startup():
         release_campaign=release_campaign,
         home_context_director=HomeContextDirector(),
         home_authorization=home_authorization,
-        home_entity_ids_observer=_observe_home_entity_ids if home_authorization.allows_household_moments else None,
+        home_compatibility_status="checking",
+        home_context_requested=home_context_explicit_choice is True,
+        home_bindings_adopter=_adopt_home_compatibility,
         session_stopped=_session_stopped,
         chaos_mode_active=_read_persisted_chaos_mode(config),
         immediate_audio_index=_build_immediate_audio_index(
@@ -867,28 +959,82 @@ async def startup():
         # reading a spooled file must never abort startup (INSTANT AUDIO).
         logger.warning("Restart handoff admission failed; continuing without it", exc_info=True)
 
-    # Pre-produce music segments in the background so app startup is instant.
-    # If a listener connects before prewarm finishes, the producer's idle-resume
-    # logic queues a canned clip as an immediate fallback.
-    # Keep prewarm capped at 2 across environments to avoid ffmpeg pileups on
-    # constrained addon hardware while still buffering enough for smooth start.
+    # A fresh recorded station opens music -> third chair -> music. Keep the
+    # producer from overtaking that sequence; playback still starts immediately.
+    # The minimum queue capacity is three, so no listener is needed to fill it.
+    opening = (
+        app.state.first_listen_cold_install
+        and queue.empty()
+        and not state.session_stopped
+        and not config.super_italian_mode
+        and not has_script_llm(config)
+    )
+    opening_pending = opening
+    opening_epochs = (state.source_revision, state.chaos_cutover_epoch, state.continuity_epoch)
+
+    def _opening_stale_reason():
+        if state.session_stopped:
+            return GenerationWasteReason.SESSION_STOPPED
+        if state.source_revision != opening_epochs[0]:
+            return GenerationWasteReason.STALE_SOURCE
+        if state.chaos_cutover_epoch != opening_epochs[1]:
+            return GenerationWasteReason.STALE_CHAOS
+        if (
+            not opening_pending
+            or state.continuity_epoch != opening_epochs[2]
+            or config.super_italian_mode
+            or has_script_llm(config)
+        ):
+            return GenerationWasteReason.STALE_CONTINUITY
+        return None
+
     async def _prewarm_multiple():
-        total = 2
-        for _ in range(total):
+        if opening:
+            # Every leg of the opening carries the same revocation rule, enforced
+            # at its admission boundary rather than only before generation. The
+            # wait below can time out while a render is still in flight, and on a
+            # Pi cold install that is the ordinary path, not a freak event: an
+            # unfenced late track would land after ordinary production started
+            # and skip the third chair.
+            if not await prewarm_first_segment(queue, state, config, stale_check=_opening_stale_reason):
+                return  # Release ordinary production; do not retry the opening.
+            if not await queue_first_listen_banter(queue, state, config, stale_check=_opening_stale_reason):
+                return  # A rejected host break ends the opening; no second track.
+            if _opening_stale_reason() is not None:
+                return  # Revoked while the host break rendered.
+            await prewarm_first_segment(queue, state, config, stale_check=_opening_stale_reason)
+            return
+        # Existing/keyed/stopped stations retain two concurrent music prewarms.
+        for _ in range(2):
             await prewarm_first_segment(queue, state, config)
 
     _prewarm_task = asyncio.create_task(_prewarm_multiple())
 
     _playback_task = asyncio.create_task(run_playback_loop(app))
-    _producer_task = asyncio.create_task(
-        run_producer(
+
+    async def _produce_after_opening():
+        nonlocal opening_pending
+        if opening:
+            try:
+                await asyncio.wait_for(_prewarm_task, timeout=_FIRST_LISTEN_OPENING_WAIT_SECONDS)
+            except Exception:
+                # No shield: the timeout cancels the opening instead of leaving
+                # it racing ordinary production. A render already awaiting a
+                # thread can still finish, which is why every opening admission
+                # is fenced by _opening_stale_reason rather than by this
+                # cancellation alone.
+                logger.warning("Opening preparation did not finish; continuing ordinary production", exc_info=True)
+            finally:
+                opening_pending = False
+        await run_producer(
             queue,
             state,
             config,
             skip_event=app.state.skip_event,
             jamendo_provider=jamendo_provider,
         )
-    )
+
+    _producer_task = asyncio.create_task(_produce_after_opening())
     local_library_task = asyncio.create_task(
         run_local_library_scanner(app.state),
         name="local-library-scanner",
@@ -922,6 +1068,9 @@ async def startup():
     app.state.playback_task = _playback_task
     app.state.producer_task = _producer_task
     app.state.home_context_off_ledger_persist_task = None
+    home_compatibility_task = asyncio.create_task(_verify_home_compatibility(), name="private-home-compatibility")
+    app.state.legacy_home_provenance_task = home_compatibility_task
+    _register_background_task(app.state, home_compatibility_task)
 
     if explicit_home_context_off_purge_pending:
 
@@ -963,7 +1112,7 @@ async def startup():
             return
         if (
             origin.status is FirstListenInstallOriginStatus.EXISTING
-            and home_authorization.mode is not HomeAuthorizationMode.LEGACY
+            and not legacy_origin_verified
             and first_listen_origin_capture.database_bare
         ):
             # A partial cold boot can leave behind a new SQLite file before the
@@ -979,20 +1128,13 @@ async def startup():
         # durable I/O; once classified, the lock makes the explicit-choice
         # latch and runtime enablement one ordered decision.
         async with app.state.home_context_choice_lock:
-            if (
-                home_context_explicit_choice is None
-                and not bool(app.state.home_context_choice_explicit)
-                and origin.status is FirstListenInstallOriginStatus.EXISTING
-            ):
-                # Compatibility is reversible and starts only after both audio
-                # workers have been scheduled.  A coordinator already created
-                # by the producer is explicitly re-enabled; otherwise it will
-                # observe the updated config when it initializes.
-                config.homeassistant.context_enabled = True
-                coordinator = getattr(state, "ha_context_refresh_mailbox", None)
-                if coordinator is not None and hasattr(coordinator, "enable"):
-                    coordinator.enable()
-                logger.info("Restored omitted Home context for a proven pre-feature install")
+            if home_context_explicit_choice is not None or bool(app.state.home_context_choice_explicit):
+                return
+            if origin.status is not FirstListenInstallOriginStatus.EXISTING:
+                return
+            # This is only intent. The producer adopts verified authority
+            # and committed consent before allowing any background Home read.
+            state.home_context_requested = True
 
     first_listen_origin_task = asyncio.create_task(
         _resolve_first_listen_install_origin(),
@@ -1067,6 +1209,7 @@ async def startup():
 
 async def shutdown():
     """Stop background workers and close shared streaming resources."""
+    app.state._provider_checks_shutting_down = True
     tasks_to_cancel = []
     if _prewarm_task:
         _prewarm_task.cancel()
@@ -1085,13 +1228,19 @@ async def shutdown():
     if jamendo_start_task:
         jamendo_start_task.cancel()
         tasks_to_cancel.append(jamendo_start_task)
-    # The provider-verdict probe is created outside the producer/playback set
-    # (startup + credential saves); cancel it so it can't mutate station_state
-    # after teardown begins — same write-after-shutdown race as the downloads.
-    verdict_task = getattr(app.state, "provider_verdict_task", None)
-    if verdict_task:
-        verdict_task.cancel()
-        tasks_to_cancel.append(verdict_task)
+    # Superseded probes remain in background_tasks for cancellation below.
+    for task_name in ("provider_verdict_task", "_setup_recheck_provider_task", "_provider_check_task"):
+        provider_task = getattr(app.state, task_name, None)
+        if provider_task and not provider_task.done():
+            provider_task.cancel()
+            tasks_to_cancel.append(provider_task)
+    # Resume leaves a slow starter verification running rather than cancelling
+    # it mid-request. Teardown is the one place that must, so its late result
+    # cannot run eligibility bookkeeping against a station that is shutting down.
+    resume_prepare_task = getattr(app.state, "resume_starter_prepare_task", None)
+    if resume_prepare_task and not resume_prepare_task.done():
+        resume_prepare_task.cancel()
+        tasks_to_cancel.append(resume_prepare_task)
     listener_session_tasks = getattr(getattr(app.state, "station_state", None), "listener_session_tasks", None)
     if listener_session_tasks:
         for _session_task in list(listener_session_tasks):

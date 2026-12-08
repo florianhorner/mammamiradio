@@ -14,6 +14,32 @@ startup render or network dependency. Because it never enters
 producer remain untouched. Completed and pre-feature installs go straight to
 the live hub.
 
+The Admin's single **Start my station** action opens that real stream, waits for
+its media `playing` event, then reveals sound confirmation and a staged
+weather/daylight proof. Natural completion leaves the scene and Replay in place
+and offers the next recorded example: laundry, arrival, then coffee. Each next
+recording starts only from its own click. The setup action remains available
+after the first example; the listener need not complete the pack. Previous
+examples can be revisited without autoplay. Selection and completed recordings
+belong to the current browser journey and reset for a new sound check. The
+shared narration player retains ownership of playback, interruption and music
+ducking. The richer recordings explicitly disclose that their household
+features are unavailable on new installations; they do not widen the narrow
+weather/daylight authorization. All scenes retain their reviewed transcripts,
+audio hashes and manifest reachability.
+Skipping or continuing opens a compact recorded-versus-fresh writing comparison.
+Writing depends on sound confirmation, not Home consent. Voice auditions are
+optional, and the existing exact Home preview/consent boundary remains separate;
+the staged proof reads no Home state and grants no authorization.
+
+Saved sound proof is not current playback: a reload exposes **Resume station**
+without autoplay, rejoining the live stream without repeating confirmation.
+An explicit new sound check renews the stream; it does not force the packaged
+opening after the server has durable heard proof. Connection status has one UI
+owner, distinguishes saved/unverified from working keys, preserves unfinished
+input during polling, and uses the existing bounded provider-check endpoint for
+an explicit retry. No new backend, Home grant, or Home Profile policy is added.
+
 ## Runtime overview
 
 ```text
@@ -56,6 +82,8 @@ standalone external-media-/  (optional; absent from both add-ons)
                 +-> /status (admin-only anonymous session diagnostics)
 ```
 
+The playback loop may also broadcast one packaged boundary asset immediately before a segment. That asset is not a queue item and is excluded from programme accounting and keepsakes. Both `/status` and `/public-status` report `runtime_health.boundary_imaging` with `enabled`, completed `carts_aired`, and per-reason `skips`.
+
 The listener revalidates `/public-status` with a weak semantic ETag; live/idle/stopped tabs poll every 3/3.5 seconds when visible and 30/60 seconds when hidden.
 Matching validators return bodyless 304s while one monotonic anchor advances listener clocks; payload, anchor, and ETag share a generation guard.
 
@@ -66,13 +94,15 @@ authority for admin modes and pacing. Supervisor materializes
 `/data/options.json` as a generated, read-only startup projection; the runtime
 reads that projection but never writes it directly. A value selected only in
 process memory by a pre-fix build cannot be reconstructed after an upgrade
-rematerializes an older Supervisor value.
+rematerializes an older Supervisor value. Transitions is session-only on the
+add-on, has no Supervisor option, and returns to its configured startup value
+(on by default) after restart.
 
 `mammamiradio.main:startup()` does ten things:
 
 1. Loads `radio.toml` and `.env` through `config.py`.
 2. Validates the config and applies legacy migration like `station.bitrate -> audio.bitrate`.
-3. Purges suspect cache files (< 10 KB, likely failed downloads), scans the cache, trims the configured ceiling to what the disk can hold through `_disk_safe_cache_ceiling_mb`, and evicts old entries to the effective limit.
+3. Purges suspect cache files (< 10 KB, likely failed downloads), scans the cache, trims the configured ceiling to what the disk can hold through `_disk_safe_cache_ceiling_mb`, and evicts old entries to the effective limit. Two best-effort, symlink-checked scratch sweeps run alongside: `prune_stale_tmp_files` (`playlist/downloader.py`) removes `*.mp3` render scratch older than 6h from `tmp_dir` before the producer starts, so nothing is in flight; and `prune_stale_atomic_json_tmp_files` removes stale household JSON scratch for the four owned destinations (HA registry, entity policy, Moment Receipts, evening memory) — unique dotted scratch and the old fixed `*.json.tmp` form, only past a 6h age gate, never a symlinked or out-of-cache path, scanning at most 5000 dotted candidates plus the fixed legacy name and deleting at most 500 per destination per boot — before the Home writers start.
 4. Captures the install-scoped Home context boundary before SQLite initialization, then cross-checks its sidecar witness with a redundant DB-local witness after initialization. Missing, corrupt, or disagreeing R0 witnesses fail narrow; a cold install can therefore never become legacy merely because its database exists on a later boot.
 5. Restores an eligible persisted base selection without scanning local files; otherwise the hash-pinned attributed starter catalog is the offline base. A retired `jamendo://` source is rewritten, and add-on-external selections cannot restore extractor authority. Local discovery starts after audio and overlays future rotation. Mixed starter and local pools use weighted selection with a `2×` local lift, while starter-only pools keep bag order. The continuity bridge restricts recovery selection to starter media.
 6. Initializes the clip ring buffer for WTF clip sharing.
@@ -110,7 +140,7 @@ the shared audio queue:
   (`record_accepted_playback` returns early on `is_complete_listener_proof`).
   Browser-local confirmation presents no attempt id at all.
 - If the audible moment happened but the receipt write failed, the app keeps
-  only a process-local recovery handle so **Restore sound check** can retry the
+  only a process-local recovery handle so **Save my sound check** can retry the
   same fact without replaying audio.
 - Feature-era install origin uses two agreeing witnesses: the owner-only
   `cache/state/first_listen_install_origin_v1.json` sidecar and the private
@@ -124,6 +154,12 @@ the shared audio queue:
   fresh install without audible proof. The `/stream` generator sends it directly
   to that client before joining `LiveStreamHub`; it never becomes a `Segment` or
   changes shared now-playing state.
+
+`FIRST_LISTEN_HOME_PROOF_KEY` selects one day-one scene from the hash-bound
+`HOUSEHOLD_EXAMPLES` map. It is `quiet` while fresh installs expose only weather
+and daylight; a later Home Profile grant can replace the scene without changing
+the arrival, sound-check, key, or consent progression. Validation rejects a
+selected scene that is not day-one reachable.
 
 `StationState.source_readiness` is event evidence, not a filesystem scan on each
 status request. The `golden_path.source_readiness` object from `/status` and the
@@ -238,9 +274,22 @@ always remains best-effort and never blocks or delays audio.
 `scheduler.py` is the single source of truth for pacing:
 
 - the first segment is always music
-- ad breaks trigger when `songs_since_ad >= songs_between_ads`
+- ad breaks trigger when `songs_since_ad >= songs_between_ads` and an active-mode
+  packaged bank or usable live-writing route is available. `ad_programme_block()`
+  is shared by scheduling, `/status`'s `pacing.ad_block`, and manual **Ad break**.
+  Without either source, it names the missing live brand/cast, accepted AI key,
+  or ad model route; the UI shows **Ads paused** and music continues with the
+  natural break held at its due threshold. Availability refreshes on producer
+  ticks, pacing decisions, boot/prewarm, and forced-ad admission. Healthy live
+  writing remains first choice. A key/route outage or failed live render tries
+  an approved packaged ad before continuity recovery; it never synthesizes the
+  old brand/tagline placeholder. Failed or unheard ads remain owed, with failed
+  natural attempts deferred until music. Reservations prevent duplicate pending
+  breaks; only the first listener-accepted chunk commits pacing and ad history.
+  The frozen v1 integration preview retains its existing prediction semantics.
 - banter triggers when `songs_since_banter` crosses the configured threshold, with a small random jitter outside preview mode
 - after a natural pacing decision, `producer.py` applies a runway governor to optional speech (`BANTER`, `AD`, `NEWS_FLASH`, `STATION_ID`, `TIME_CHECK`): if the real queued audio is below 240 seconds and the bounded queue can still build more runway, that pick becomes `MUSIC`; if the queue is effectively saturated below the floor, the due speech is allowed; operator forces, chaos first-strike, release-campaign forced banter, bridges, and error recovery stay outside that gate
+- because a governed `TIME_CHECK` is rendered minutes before it airs, its spoken minute is the projected air moment, not the render moment: the wall clock plus the rest of the segment on air (`now_streaming` `started` + `duration_sec`, zero when unknown, e.g. right after a restart) plus the queued audio ahead of it. A natural time check is appended, so all queued audio counts; an operator air-next time check is front-inserted, so only urgent warnings that keep the head count. Hour and day rollover follow the clock (23:58 plus five minutes is announced as 0 e 3)
 
 `producer.py` turns that pacing decision into actual audio files:
 
@@ -263,7 +312,8 @@ always remains best-effort and never blocks or delays audio.
   - casts speakers by role — duo scenes and testimonials use two distinct voices with role-based resolution
   - uses one quiet bed and at most two timed dry cues for a resolved recipe, keeping only speech and pauses from the LLM output so generic SFX and legacy motifs cannot layer on top
   - preserves generated brand motifs for legacy/custom campaigns with no recipe and for configured recipes that cannot resolve
-  - builds a break from host intro, imaging-pack bumpers/SFX/beds when available, one or more ad spots, and host outro
+  - assembles each break in playback order: host intro, promo tag, opening bumper, one or more ad spots with at most one mid bumper after the first, closing bumper, and host outro; a promo tag that fails to render is left out
+  - takes bumpers, SFX, and beds from the imaging pack (SFX from a configured `[ads].sfx_dir` first) and synthesizes them when missing
   - records per-spot campaign history (format, sonic signature, summary) for format rotation and campaign arc continuity
 
 ### Exact-once music-to-speech handoffs
@@ -306,7 +356,7 @@ packaged or synthetic talk bed, never the outgoing song from its beginning.
 Restart-handoff spooling also ignores a shortened private head, preserving only
 ordinary full music entries for a future boot.
 
-Every finished segment then passes a final **loudness-reconciliation** step: it is
+Every newly rendered segment passes a final **loudness-reconciliation** step: it is
 measured (`measure_lufs`, EBU R128) and nudged with a single corrective `volume`
 gain so music, hosts, beds, and ads all air at one integrated-LUFS target
 (`[audio] lufs_target`, with ads at `ad_lufs_target` — 1 LU hotter). This holds
@@ -321,19 +371,28 @@ on each hit, which reconciles the cached file to the music target on first play 
 stamps a `reconciled_lufs` marker into the norm sidecar so later hits skip both the
 re-encode and the measure. This self-heals files cached before reconciliation
 existed (which otherwise aired at their old, quieter level) one play at a time.
+The marker is written only when `_reconcile_lufs` confirms the level (it returns
+`True` on an in-tolerance skip or a successful re-encode, `False` when the measure
+or re-encode failed), so a transiently failed file stays unmarked and is retried on
+the next hit rather than permanently masked as fixed. The marker is content-specific:
+`save_track_metadata`, only ever called for a freshly (re)normalized file, drops any
+`reconciled_lufs` it finds in a leftover sidecar (eviction unlinks the `.mp3` but
+leaves the `.json`), so a regenerated file must re-earn its marker rather than
+inherit a stale one. Sidecar reads (`_load_sidecar`, `load_track_metadata`) return
+empty on non-UTF8, corrupt or non-dict content rather than raising into the audio path.
 
 ### Egress FX pipeline (the transmitter, applied last)
 
-Every segment reaches the playback queue through one funnel —
-`_enqueue_with_egress()` in `scheduling/producer.py` — so music, dialogue, ads, and
-bridges all leave through a single chokepoint after every mix, concat, and
-transition-sting merge is done. The funnel runs an ordered egress FX pipeline whose
+Segments reach the playback queue through `_enqueue_with_egress()` in
+`scheduling/producer.py`; direct attributed music and approved packaged ads skip
+its FX passes to preserve exact bytes. Other segments leave after every mix and
+concat is done. Boundary stings are added at playback, outside this funnel. The funnel runs an ordered egress FX pipeline whose
 optional final stage is the **FM broadcast chain** (`apply_broadcast_chain()` in
 `audio/normalizer.py`): one extra FFmpeg pass that colours the finished audio like an
 over-the-air FM signal — a gentle pre-emphasis HF shelf, the ~15 kHz channel band-limit,
-and a flat loudness-offset trim (no stereo swirl, no dynamics). Voice and music exit
-through the same final stage, so there is no "FM music next to studio-clean voice"
-seam. Toggle it with `[audio] broadcast_chain` (default off — studio-clean) — or, on the HA add-on,
+and a flat loudness-offset trim (no stereo swirl, no dynamics). Eligible voice and
+music use the same final stage; exact-byte packaged audio remains unchanged.
+Toggle it with `[audio] broadcast_chain` (default off — studio-clean) — or, on the HA add-on,
 the **On-Air Sound** option (`MAMMAMIRADIO_BROADCAST_CHAIN`, env > toml) so operators
 can switch to studio-clean without rebuilding the baked-in `radio.toml`. It is also
 operator-toggleable **live** from the admin Engine Room On-Air Sound dial
@@ -388,7 +447,7 @@ per-play tmp.
 
 **Synthetic layer cache.** Generated ad and imaging layers that do have stable
 inputs are cached separately as `synth_*.mp3` under `cache_dir`: ad music beds,
-environment beds, foley, brand motifs, transition stings, sweeper stings, and
+environment beds, foley, brand motifs, sweeper stings, and
 synthetic talk-bed fallback. The key includes the synthetic kind, generator cache
 version, normalized parameters (the rounded-up duration bucket is one such param),
 MP3 output arguments, and variant. The cache publishes atomically through a hidden
@@ -417,20 +476,29 @@ DSP, and license metadata, plus the selected design and checksum inventory.
 The separate listening board stores the pack-scoped approval receipt. The
 installed manifest omits that receipt and the board previews. CI and add-on
 validation check the installed files against the inventory. `ATTRIBUTION.md`
-is generated from the runtime ledger. The exact inventory is in
+is generated from the runtime ledger. Each project-authored source pins its
+generator inputs to a Git revision that may be reachable from no branch; the
+tag `provenance/audio-pack-<first 8 hex of the revision>` keeps that commit
+fetchable and must never be deleted or moved (see
+[Release process](release-process.md#provenance-tags)). The exact inventory is in
 [`manifest.json`](../mammamiradio/assets/imaging/manifest.json); the local
 audition procedure is in
 [Operations](operations.md#audition-the-modern-night-drive-imaging-pack).
 
 Setting `[imaging].assets_dir` replaces the packaged root with a custom root.
-When the custom root lacks an asset, the runtime uses its procedural or cached
-fallback. It does not read the missing asset from the packaged root. Within the
-selected root, a transition tries `stingers/{from}_{to}.mp3` before the generic
-directional stinger. Talk beds use eligible adjacent music first, followed by a
+Playback boundary carts use only the four fixed paths described below. A
+missing or invalid cart is a clean cut; it never synthesizes or reads from the
+bundled root as a fallback. Producer-rendered beds and live-ad bumpers retain
+their procedural or cached fallbacks within the selected root. Talk beds use
+eligible adjacent music first, followed by a
 bundled bed or synthetic drone. For ads, a configured `[ads].sfx_dir` takes
 priority over the selected root's `sfx/` directory. A resolved recipe uses its
 declared bed and no more than two cue files. A missing or corrupt recipe falls
 back without downloading or rendering source audio.
+
+Boundary carts are not loudness-reconciled at playback. The bundled manifest
+records approximately −16 LUFS (−16.07 to −15.89) against its −16 LUFS target;
+custom packs must be mastered to the station target before installation.
 
 The runtime reads recovery audio from `mammamiradio/assets/demo/` and honors the
 explicit `rescue` flag. Bridge and rescue fills still skip the egress pipeline.
@@ -447,6 +515,14 @@ main-loop epilogue (the `if segment:` block); bridges and the startup prewarm
 enqueue directly through `_enqueue_with_egress()`. The matrix below is pinned by
 `tests/scheduling/test_queue_commit_contract.py`.
 
+The operator air-next row is `_front_insert_queue_and_shadow`: a no-await
+drain → insert → repush that places the forced segment at the next priority
+position, keeps any already-queued urgent warning ahead, and drops the
+furthest-future eligible tail if the bounded queue would overflow. Only operator
+triggers (`operator_force_pending`) use it; the 60s-silence rescue and other
+internal forces append normally, and a second trigger while one is still pending
+is rejected with a way-out message.
+
 | Commit path | stopped discard | stale gate (playlist / chaos) | music eligibility gate | egress (FM) | queue op | up-next shadow row |
 |---|---|---|---|---|---|---|
 | Main-loop commit (music + all generated speech: banter, news flash, ad, station-id, sweeper, time-check) | yes | **yes — pre-egress, shared epilogue** | yes\* (music only) | yes | append | **yes** |
@@ -454,6 +530,8 @@ enqueue directly through `_enqueue_with_egress()`. The matrix below is pinned by
 | Outer error-recovery rescue (`rescue=True`, built in the loop body) | yes | yes (epilogue) | yes\* | **skipped (rescue)** | append | **yes** |
 | Inner bridge / drain-recovery rescue (direct enqueue) | yes | **no** — instant-audio: a fill must air regardless of source state | yes\* | **skipped (rescue)** | append | **yes** |
 | Prewarm (startup pre-roll) | yes | **yes — source_revision + chaos epoch, checked after render AND post-egress** | yes | yes | append | **yes** |
+
+The egress column excludes direct attributed music and approved packaged ads, which preserve their exact bytes.
 
 - The **main-loop** stale gate checks `source_revision` on its own axis, then treats
   `state.playlist_revision` as a cheap pre-filter: a bump only discards when
@@ -630,8 +708,9 @@ half-running session. Startup restores the stopped state from the same marker.
 
 Resume is the inverse, with audio readiness before state publication. While the
 session is still stopped it reserves immediately playable runway: eligible
-norm-cache music first, the manifested `continuity_1.mp3` clip on a cold cache,
-then the manifested two-second `emergency_tone.mp3` last rung. If no readable
+norm-cache music first, a verified starter catalog song when that is the active
+source, the manifested `continuity_1.mp3` clip on a cold cache, then the
+manifested two-second `emergency_tone.mp3` last rung. If no readable
 runway exists, normal Resume returns `503` with `force_available: true` and
 keeps the marker. The admin may then explicitly confirm Force Start, which
 removes the marker before touching live state, clears `session_stopped`, sets
@@ -732,15 +811,16 @@ Script generation never names a model in code. Each call site asks for a model b
 | Profile | Anthropic creative | OpenAI creative | Fast routes |
 | --- | --- | --- | --- |
 | Premium | `opus` | `large` | `haiku` / `small` |
-| Balanced (default) | `sonnet` | `small` | `haiku` / `small` |
+| Balanced (default) | `sonnet` | `mid` | `haiku` / `small` |
 | Economy | `haiku` | `small` | `haiku` / `small` |
 
 - `model_registry.toml` is the canonical place provider model IDs and token prices
   live: a per-provider `catalog`, a `routing` map (task→role), named `profiles`
   (the admin "quality dial": `premium` | `balanced` | `economy`), the OpenAI
-  TTS model, and catalog-keyed pricing. `radio.toml` no longer owns model
-  selection; a legacy `[models]` block is compatibility input only and emits a
-  deprecation warning.
+  TTS model, catalog-keyed pricing, and optional catalog-keyed Anthropic effort.
+  The shipped Opus and Sonnet creative routes use `medium`; fast routes and
+  Haiku omit effort. `radio.toml` no longer owns model selection; a legacy
+  `[models]` block is compatibility input only and emits a deprecation warning.
 - `resolve_model()` is **total** — it tries the active profile, then
   `default_profile`, and returns `None` instead of raising when a registry route
   is unavailable. Callers degrade to stock copy or Edge TTS rather than making an
@@ -765,11 +845,18 @@ Script generation never names a model in code. Each call site asks for a model b
   and no queue purge — only the next generated segment changes model.
 
 Every produced segment becomes a temporary MP3 on disk and is pushed into `asyncio.Queue[Segment]`.
-Before queueing, `mammamiradio/audio/imaging.py` may add transition stings at
-music/speech boundaries or mix an electronic scene recipe around ad dialogue.
-It also mixes identity stings under sweepers. Modern Night Drive is the default
-root, and a custom root can replace it. Generated stings and beds provide the
-legacy fallback and reuse matching `synth_` cache renders.
+Before queueing, `mammamiradio/audio/imaging.py` may mix an electronic scene
+recipe around ad dialogue or identity stings under sweepers. Modern Night Drive
+is the default root, and a custom root can replace it. Live-ad bumpers retain
+their procedural fallback; generated beds reuse matching `synth_` cache renders.
+
+Song/talk boundary stings belong to playback, so the live Transitions dial also
+affects already-queued local talk. `scheduling/boundary_glue.py` selects
+`stingers/music_to_speech.mp3` or `stingers/speech_to_music.mp3`; only packaged
+ad spots receive `bumpers/ad_in.mp3` and `bumpers/ad_out.mp3`, since live breaks
+contain their own bumpers. The cart airs outside programme accounting and
+keepsakes, without FFmpeg or loudness reconciliation. Rescue fills, reserved
+music tails, and urgent interrupts take their existing paths without a cart.
 
 Bounded state lists (`played_tracks`, `running_jokes`, `segment_log`, `stream_log`, `ad_history`, `recent_outcomes`) use `deque(maxlen=N)` for automatic memory management — no manual truncation needed.
 
@@ -781,7 +868,7 @@ counts in memory, so they reset on restart and add no playback-path I/O.
 `/public-status.ad_experiment` exposes the payload, which `/status` reuses.
 These counts are experimental and unsuitable for advertiser analytics.
 
-**Callback Director (cross-domain verbal gags).** A gag planted in DJ banter can resurface once inside an unrelated news flash or ad — a rare, cross-domain "callback". `hosts/verbal_gag_ledger.py` (`VerbalGagLedger`, in-memory, session-ephemeral) holds banter-seeded gags and reuses `home/gag_select.py`'s `weighted_offer` (the same weighted-pick + 0.55 silence roll that `home/evening_memory.py`'s `EveningLedger` uses for HA-event gags). Lifecycle, all at QUEUE time so a discarded segment never plants or burns a gag: banter's `new_joke {text, punch}` is stashed on `state.pending_verbal_gag` and committed to the ledger in the banter success callback; before a flash/ad the producer calls `offer(contrasting_to=...)` and passes at most one gag to the scriptwriter (which injects a "land this here" instruction, or omits the key entirely); the gag is hard-retired after one travel, and only when the generator reports it actually landed (`callback_used`). Durable listener persona and song-cue extraction are a separate post-air path, so queue-time gag bookkeeping can still happen without treating unheard banter as long-term memory. Flash/ad prompts no longer carry the full `running_jokes` list — `running_jokes` stays banter's self-reference + persona-store store.
+**Callback Director (cross-domain verbal gags).** A gag planted in DJ banter can resurface once inside an unrelated news flash or ad — a rare, cross-domain "callback". `hosts/verbal_gag_ledger.py` (`VerbalGagLedger`, in-memory, session-ephemeral) holds banter-seeded gags and reuses `home/gag_select.py`'s `weighted_offer` (the same weighted-pick + 0.55 silence roll that `home/evening_memory.py`'s `EveningLedger` uses for HA-event gags). Banter planting and news-flash reuse commit at queue admission; ad reuse commits only on first listener-accepted audio, so an unheard ad never burns a gag: banter's `new_joke {text, punch}` is stashed on `state.pending_verbal_gag` and committed to the ledger in the banter success callback; before a flash/ad the producer calls `offer(contrasting_to=...)` and passes at most one gag to the scriptwriter (which injects a "land this here" instruction, or omits the key entirely); the gag is hard-retired after one travel, and only when the generator reports it actually landed (`callback_used`). Durable listener persona and song-cue extraction are a separate post-air path, so queue-time gag bookkeeping can still happen without treating unheard banter as long-term memory. Flash/ad prompts no longer carry the full `running_jokes` list — `running_jokes` stays banter's self-reference + persona-store store.
 
 **Evening running gags (HA-event callbacks).** `home/evening_memory.py`'s `EveningLedger` tallies repeated discrete home toggles across an evening and surfaces a deferred, approximate callback ("the coffee machine, on again tonight") into banter via the STASERA prompt block. Gag-candidacy is decided by device **domain** (not hardcoded entity_ids), so it works on any operator's home out of the box: `switch`/`fan`/`lock`/`vacuum`/`binary_sensor` toggles are gag-worthy, while `sensor`/`climate`/`media_player`/`weather`/`light` and `person.*` are not. Operators tune this via `[home.running_gags]` in `radio.toml` (`domain_allowlist` replaces the default domain set; `entity_allowlist` restricts to specific entity_ids; `entity_denylist` silences chatty entities) — parsed into `core/config.EveningGagsSection`, degrade-to-default on malformed input. An evening "session" ends after `EVENING_GAP_SECONDS` (3.5h) with no real home activity — `last_active` advances only on real activity (excluding numeric drift, `person.*`, device-availability flaps, and passive `weather`/`sun` changes), so neither radio-cadence polling nor passive environmental events can keep a quiet evening alive forever — or at the 4am day rollover.
 
@@ -804,13 +891,13 @@ Two features create the illusion of a live radio studio:
 
 A clip expires after 24 hours and the provenance ledger prunes after `MAMMAMIRADIO_LEDGER_RETENTION_DAYS`, so a moment worth keeping is deleted twice over by default. `POST /api/clip/keep` (admin auth) exports the airing voice segment to `{cache_dir}/keepsakes/{id}.mp3` with a `{id}.json` sidecar, and nothing in the system expires it.
 
-Durability is structural rather than a flag: `cleanup_old_clips` and the `CLIP_MAX_SAVED` cap operate on `clips/` alone, every cache pruner globs `cache_dir/*.mp3` without recursing, and `cleanup_old_clips` refuses outright when handed a directory named `keepsakes`. The add-on backup contract includes the directory, so a kept moment survives a restore.
+Durability is structural rather than a flag: `cleanup_old_clips` and the `CLIP_MAX_SAVED` cap operate on `clips/` alone, every cache pruner globs `cache_dir/*.mp3` without recursing, and `cleanup_old_clips` refuses outright when handed a directory named `keepsakes`; `test_cache_eviction_never_reaches_into_keepsakes` guards the non-recursive assumption the other modules provide. The add-on backup contract includes the directory, so a kept moment survives a restore.
 
 **Two eligibility gates, both failing closed** (`is_keepsake_eligible` in `scheduling/clip.py`): the segment type must be in `KEEPSAKE_SEGMENT_TYPES` (banter, ad, news_flash, station_id, sweeper, time_check), and the segment must not carry `has_music_tail`. `commit_music_handoff` crossfades the outgoing song's real master under the opening seconds of the next voice segment, so type alone is not proof of provenance; a tailed segment is refused rather than trimmed, because a keepsake never expires and is served without auth.
 
 **Provenance and byte ownership share one boundary.** The playback loop writes `app.state.clip_segment` (`{type, chunks, title, has_music_tail}`) at every segment boundary and counts the chunks that segment puts into the share ring; the route cuts exactly those chunks (`extract_segment_audio`) rather than deriving a byte length from wall-clock elapsed. The ring holds every voice segment back to back, since music never enters it, so a window one chunk too long would be the previous segment's audio labelled with this one's title and rights check. The same count sizes the `last_shareworthy_clip` lookback snapshot, written for all six keepable types, which lets an operator catch a break that has just ended; the lookback is consulted only when the airing segment is not a keepable type, so `too_early` and `music_tail` stay honest refusals about what is on air now.
 
-Bounds: `KEEPSAKE_MAX_SAVED` (200) and a `KEEPSAKE_MIN_FREE_MB` (256) free-space preflight, run together with the file publication under `_keepsake_write_lock` so two presses cannot both pass at the ceiling. At roughly 4 MB for a long segment a full shelf is about 800 MB on the same volume as the norm cache, and no evictor reclaims it. The write is `mkstemp` + `fsync` + `os.replace`, so a kill mid-write can never publish a truncated keepsake. The scratch such a kill leaves behind is swept at the next startup by `prune_stale_keepsake_tmp_files`, since nothing else in the cache recurses into this directory.
+Bounds: anything shorter than `KEEPSAKE_MIN_SECONDS` of actual audio is refused as `too_early`; `KEEPSAKE_MAX_SAVED` (200) and a `KEEPSAKE_MIN_FREE_MB` (256) free-space preflight run together with the file publication under `_keepsake_write_lock` so two presses cannot both pass at the ceiling. At roughly 4 MB for a long segment a full shelf is about 800 MB on the same volume as the norm cache, and no evictor reclaims it. The write is `mkstemp` + `fsync` + `os.replace`, so a kill mid-write can never publish a truncated keepsake. The leftover `.keepsake-*.tmp` scratch such a kill leaves behind is never listed, served, or counted toward the ceiling, sits in the add-on's `backup_exclude` via `*.tmp`, and is swept at the next startup by `prune_stale_keepsake_tmp_files` (6h age gate, so a write in flight is never the thing pruned), since nothing else in the cache recurses into this directory.
 
 Keepsakes reuse the `/clips/{id}.mp3` and `/clips/{id}` URLs and are checked after `clips/`, so an id can never resolve to a keepsake while a live clip of that id exists. `GET /api/clip/keep` and `DELETE /api/clip/keep/{id}` list and revoke them, surfaced as **Kept moments** in the admin Archivio tab; deleting the file is the whole revocation, since both public routes read from disk per request.
 
@@ -820,6 +907,8 @@ When a standalone operator has deliberately enabled `external-media` and selecte
 charts as the base, the producer may check every 90 minutes and merge new chart
 entries without resetting `played_tracks` history. This path is absent from both
 add-ons and never substitutes for the offline starter release floor.
+A failed refresh (network drop, truncated or malformed feed) merges nothing,
+keeps the current playlist, and is retried at the next interval.
 
 ## Playback and fanout
 
@@ -853,8 +942,17 @@ The timeline is deliberately **continuous across natural segment boundaries**:
 music → station ID → ad → banter → music share one origin, so the lead is not
 re-accrued at each transition (which would add silence and drift). The pacer
 resets only on a true discontinuity — no listeners (including a subsequent
-mid-segment room refill), playback stop/resume, a real queue gap / fallback, or
-an explicit skip — via a named `reset_timeline(reason)` call.
+mid-segment room refill), playback stop/resume, or a real queue gap / fallback —
+via a named `reset_timeline(reason)` call.
+
+An **explicit skip is not one of them**, and that is load-bearing. The socket
+stays open and every already-delivered byte still plays, so the lead the
+listener holds is real; resetting would re-anchor it to zero by fiat and
+re-accrue a second cushion on top of audio already in their queue. At the 32-of-
+128-slot arithmetic above, four consecutive skips reach the 16 s queue ceiling,
+and `LiveStreamHub.broadcast` does not drop the overflowing packet — it drops
+the listener. Skip-to-audible latency would also degrade 4 s → 8 s → 12 s as the
+buffer inflated. Pinned by `test_repeated_skips_do_not_accumulate_delivery_cushions`.
 
 If a pause is longer than the whole lead, the pacer uses **at most a three-packet
 recovery phase**, then rebases the pacing origin once and records the deficit as
@@ -936,7 +1034,8 @@ Two optional expansions sit outside that base:
   is an optional override rather than part of the gate. It reads the API's streaming `audio`
   field with `audioformat=mp32`, admits only validated CC BY 3.0/4.0 candidates,
   and owns one in-memory lease plus one normalized partial/final artifact total.
-  At most one prepared track can follow every two local/starter tracks. Bytes and
+  At most one prepared track can follow every two local/starter tracks, and a
+  miss immediately falls back to base music. Bytes and
   lease metadata never enter cache, SQLite, rescue, handoff, clips, derivatives,
   or restart state, and the artifact is deleted after play or cancellation.
 - **Standalone `external-media`.** The optional package extra supplies `yt-dlp`
@@ -955,6 +1054,25 @@ provider, attribution, and release contract.
 Once playback is running, protected recovery uses only admitted non-transient
 media, packaged recovery audio, the emergency tone, or forced banter. Jamendo is
 never eligible for rescue, and silent audio is never queued intentionally.
+
+Ordinary music preparation also reuses a normalized copy before reacquiring its
+original, which cache eviction may already have removed. This shortcut requires
+a recorded source matching the selected track and the same effective origin
+gate as recovery: local media or enabled standalone external media. Unknown,
+retired, and session-rejected origins still require ordinary source admission.
+An ineligible derivative is replaced from the admitted original, never reused
+merely because its old path still exists.
+Cached bytes pass format and applicable current duration admission before
+loudness reconciliation; the producer and prewarm retain their audio-quality
+gates. A damaged normalized copy is removed and rebuilt from its original when
+available, without denying the whole recording merely for a broken derivative.
+Prepared copies do not inherit the original download’s fixed byte-size floor,
+so lower-bitrate output remains reusable. If eviction removes the copy during
+validation or reconciliation, preparation retries the original source once.
+A timed-out or unavailable probe refuses admission but preserves the prepared
+copy for a later retry; inability to inspect it does not prove corruption.
+That recovery attempt excludes the unverified path from cache and last-known-good
+music, trying another eligible song or the bounded sweeper/tone fallback instead.
 
 ### Operator song blocklist
 
@@ -1003,14 +1121,18 @@ Each host declares a TTS engine in `radio.toml`: `engine = "edge"` (default), `e
 **Edge TTS** (Microsoft): free, no API key. Each host maps to an Azure Neural voice (e.g., `it-IT-GiuseppeNeural`). SSML prosody tags (rate, pitch) are derived from the host's personality axes for voice differentiation.
 
 **OpenAI TTS**: requires `OPENAI_API_KEY` and uses the separately configured
-`[tts.openai]` registry entry. Each host maps to an OpenAI voice (e.g., `onyx`).
+`[tts.openai]` registry entry. The entry is optional, and none ships: a registry
+without it is valid, and every OpenAI voice then renders on its Edge double, key
+or no key. The shipped cast uses no OpenAI or Azure voice; its one paid speech
+key is ElevenLabs (see the speech cast note above `[[ads.voices]]` in `radio.toml`).
+A custom host can map to an OpenAI voice (e.g., `onyx`).
 Personality-aware delivery instructions are generated from the host's energy,
 warmth, and chaos axes — the model interprets these as acting direction, not
 just static parameters.
 
 **Azure Speech TTS**: requires `AZURE_SPEECH_KEY` and `AZURE_SPEECH_REGION`. Useful for official Italian voices and HD voices while keeping the existing Edge voice family as fallback.
 
-**ElevenLabs TTS**: requires `ELEVENLABS_API_KEY` and operator-provided voice IDs. V2 (`eleven_multilingual_v2`) is the default for ads, sweepers, guest bits, and every host. The expressive `eleven_v3` delivery path (with a code-owned `delivery_profile`) is present in the code but disabled by default: Marco and Giulia currently ship on V2 after their V3 host-performance audition was rejected. When a host opts into `eleven_v3`, V3 accepts only `stability`, never V2-only similarity, style, or Speaker Boost controls.
+**ElevenLabs TTS**: requires `ELEVENLABS_API_KEY` and operator-provided voice IDs. V2 (`eleven_multilingual_v2`) is the default for the ElevenLabs ad characters, guest bits, and every host; the shipped station ident and two ad voices are free Edge voices. The expressive `eleven_v3` delivery path (with a code-owned `delivery_profile`) is present in the code but disabled by default: Marco and Giulia currently ship on V2 after their V3 host-performance audition was rejected. When a host opts into `eleven_v3`, V3 accepts only `stability`, never V2-only similarity, style, or Speaker Boost controls.
 
 For selected normal host banter on a V3 host, the script carries one semantic
 cue beside — never inside — the clean spoken text. Marco may be `energetic`, `curious`, or
@@ -1031,6 +1153,50 @@ speech.
 A session's blended TTS estimate records a confirmed paid-provider response before local raw-file I/O or normalization. If that local processing later fails and the role falls back to Edge, the session still includes the paid request; missing credentials, provider errors, and Edge-only synthesis remain uncounted. This is a conservative session estimate, not invoice-level provider reconciliation.
 
 A singleton OpenAI client is reused across OpenAI TTS calls for connection pool efficiency.
+
+### Ad fine print (the fast-talking disclaimer)
+
+**Only brands with lawyers carry fine print.** `brand_has_fine_print()` in
+`hosts/ad_creative.py` is a pure lookup: true when the brand's category is in
+`FINE_PRINT_CATEGORIES` (pharma, health, banking — the categories real radio
+actually buries a legal tail under), or when a campaign's owned character *is*
+the disclaimer voice. The shipped `radio.toml` gives those categories a configured
+weighted share of 12/88 (13.6%). Recent-brand exclusions, break composition and
+generation fallbacks mean this is not a guaranteed aired rate. The gate itself
+has no scheduler state, cooldown or randomness; retuning it means editing one
+frozenset.
+
+The flag drives three things together, and they must never disagree: whether
+`DISCLAIMER_ROLE` appears in the prompt's SPEAKERS block, whether the JSON example
+asks for a fine-print line, and whether the format description carries
+`AD_FORMAT_DISCLAIMER_SUFFIX`. Listing the role without using it, or the reverse,
+is a self-contradicting prompt — the condition that previously made the model
+return roles the cast did not contain. For a brand with no fine print,
+`_cap_disclaimer_parts(..., allowed=False)` then removes any disclaimer the model
+wrote regardless; a script that is *entirely* fine print is demoted to the
+spot's own role instead, since for that brand the lines are simply ad copy.
+
+An earlier release said the opposite. Ad speed was originally scoped by ad format
+(`CHANGELOG.md [2.12.3]`), then #1129 made the tempo gate role-based so the fast
+tail reached every format — correctly fixing a real bug while the prompt still
+requested fine print for every brand. This change keeps #1129's gate
+exactly as it is and moves the decision one level up, to which brands write fine
+print at all.
+
+The parser normalizes decorated model output onto the role token, while
+unrecognized roles retain the existing default-voice fallback. `_FORMAT_ROLES`
+remains the casting contract and is unchanged; formats without a dedicated
+disclaimer voice use their opening voice, and `classic_pitch` still casts a
+goblin that simply has no line when the brand carries no fine print.
+
+`audio/tts.py` applies `DISCLAIMER_TEMPO` through the existing `normalize()`
+FFmpeg pass on every engine. Internal breath gaps are removed before `atempo`,
+whose factors stay within the range supported by older FFmpeg builds. Invalid
+tempo values use the complete normal-speed path, and failed or unusable
+compressed renders retry once without compression. SSML `rate` remains reserved
+for host prosody.
+
+Pharma ads replace model-written fine print with one canonical medicine tail.
 
 ## Compounding station memory and truthful listener sessions
 
@@ -1055,7 +1221,26 @@ The hot `write_banter` contract does not write persona memory. Instead, `scriptw
 
 Instruction-like patterns in persona entries are filtered before storage (matching the `ha_context` sanitizer) to prevent stored prompt injection across sessions.
 
-Packaged speech is a separate fail-closed boundary. `assets/demo/spoken_assets.json` declares each discoverable recovery/banter/First Listen MP3 by relative path, SHA-256, kind, language, and reviewed transcript. Banter rows also declare Normal vs Super Italian Mode, an optional exact predecessor starter id, and whether the clip is a rare fourth-wall special. The release boundary rejects missing, unlisted, changed, malformed, truth-unsafe, undecodable, off-loudness, or oversized inventory; runtime admission parses the policy-valid manifest snapshot and hashes only the selected file, keeping whole-bank I/O off first-byte and recovery paths. Exact-track banter requires both a matching starter queue tail at selection and the same actual listener-audible predecessor at playback. Forced, urgent, fallback, and uncertain paths use evergreen copy, fourth-wall specials are rare natural breaks, and long packaged banter does not repeat after its mode-safe bank is exhausted. Unmanifested directory discovery remains disabled.
+Packaged speech is a separate fail-closed boundary. `assets/demo/spoken_assets.json` declares each discoverable recovery/banter/First Listen/ads MP3 by relative path, SHA-256, kind, language, and reviewed transcript. Banter rows also declare Normal vs Super Italian Mode, an optional exact predecessor starter id, and whether the clip is a rare fourth-wall special. Ad rows declare their mode, title, cast, and a `duration_seconds` inside 25 to 40 seconds that must match the measured audio, and carry no adjacency or special tier. The release boundary rejects missing, unlisted, changed, malformed, truth-unsafe, undecodable, off-loudness, or oversized inventory; runtime admission parses the policy-valid manifest snapshot and hashes only the selected file, keeping whole-bank I/O off first-byte and recovery paths. Exact-track banter requires both a matching starter queue tail at selection and the same actual listener-audible predecessor at playback. Forced, urgent, fallback, and uncertain paths use evergreen copy, fourth-wall specials are rare natural breaks, and long packaged banter does not repeat after its mode-safe bank is exhausted. Unmanifested directory discovery remains disabled. With no LLM key configured (neither Anthropic nor OpenAI), Demo Radio draws without repetition from the 21 reviewed clips in `assets/demo/banter/` before its generated impossible-moment closer: selection stays inside Normal or Super Italian Mode, admits the three track-bound clips only behind a matching starter track verified again at playback, and keeps the three fourth-wall clips rare and natural-only. Pending listener requests use truthful request-aware stock copy and the same deferred queue-admission lifecycle as generated banter, so Demo Radio can acknowledge and settle them without inventing a catalogue failure.
+
+Packaged advertisements live directly under `assets/demo/ads/`: seven English
+Normal spots and four Italian Super Italian spots are required by the release
+inventory. They have no song adjacency or rare-special tier. Each MP3 must be
+25–40 seconds and at most 4 MiB; the frame-measured duration must agree with its
+manifest within 0.1 seconds. The release validator additionally checks 48 kHz
+stereo/192 kbps, -15 LUFS ±1, peak at most -1 dBTP, silence at most 25%, no gap
+over 2.5 seconds, package-resource hash equality, and a 12 MiB ad-bank ceiling.
+These measurements do not replace human approval of the exact voices and mix.
+
+The producer queues the retained file directly with `ephemeral=False`, reviewed
+metadata, packaged provenance, and zero generation cost. No runtime LLM, TTS,
+wrapper, or mix is needed. Selection hashes candidates off-loop; file/manifest
+identities and the active mode are checked again before playback. A changed or
+wrong-mode queued asset cannot air. Admission reserves the spot; discard releases
+it without forgiving the break, and first-audible delivery commits history once.
+Selection avoids the most recently aired spot whenever another unreserved
+candidate exists. Only ads require duration/title/cast fields, so missing ad
+metadata cannot remove a recovery clip from the rescue ladder.
 
 Anonymous listener-session diagnostics and legacy aggregate listener counters appear only on authenticated `/status`. `/public-status` retains its existing schema and exposes neither session diagnostics, cue metadata, nor listener counters.
 
@@ -1073,13 +1258,43 @@ Cue text is sanitized via `_sanitize_prompt_data` on the read path before inject
 
 ## Optional Home Assistant context
 
-If `[homeassistant].enabled = true` and `HA_TOKEN` is present:
+Home access requires the HA connection, an explicit Home-context choice, and
+installation authorization. The compatibility behavior below is part of the
+next update, not published 3.0.0.
 
-- `home/authorization.py` is the R0 choke point. A cold install receives only synthetic `sun.ambient` plus `weather.ambient` when exactly one raw `weather.*` source exists and has a valid condition, explicit C/F unit, and temperature; temperature is converted to Celsius and grouped into 5-degree bands. Zero or multiple weather sources yield no weather. Source labels, exact readings, forecasts, locations, areas, residents, and every other HA entity are discarded before downstream matching.
-- a pre-R0 database keeps the established household feature set through a bounded legacy bridge. `home/migration.py` requires matching durable sidecar and DB-local install-origin witnesses; after an exact migration-only 35-ID manifest is observed, it seals only manifest version/digest, app version, and time. It never persists raw states or labels. Sidecar loss is recovered from the DB witness, while malformed or disagreeing witnesses and transplanted provenance fail narrow.
-- authorization mode travels with every `HomeContext`. Fresh, stale, timeout, and module-cache paths reject a context stamped for the other mode. Hard mutes apply both to a raw ambient source and to its synthetic ID.
-- narrow mode skips registry/name loading, generated labels, event diffs, radio-event and ritual matchers, timer interrupts, mood derivation, weather forecast arcs, first-home directives, evening gags, and Moment Receipt projections. `/public-status` and `/status` do not replay persisted household moments, and the manual label-regeneration route reports no candidates.
-- exact-manifest sealing runs once at a time in a tracked background thread so file and directory `fsync` calls never stall the producer event loop. Only an authoritative legacy install receives that observer.
+- `home/compatibility.py` verifies existing private evidence outside audio startup.
+  `home/profile.py` reads `cache/state/home_profile_v1.json` against the frozen
+  snapshot digest, current-owner permissions, installation provenance, and its
+  SQLite identity/content binding. Runtime no longer exports household maps.
+- A verified profile supplies immutable `HomeBindings`: roles, bilingual labels,
+  priorities, ordered triggers, cooldowns, resident aliases, and coffee/weather
+  bindings. Normal filtering and mute controls remain in force.
+- A pending database binding can finish only when its already-written file fully
+  validates. Missing or conflicting evidence is never reconstructed.
+- The producer adopts verified bindings at a segment-preparation boundary,
+  resets Home-derived state, and invalidates context and preview evidence.
+  Cache validity includes binding identity.
+- Pending or failed verification keeps Home cues and background Home reads off;
+  radio playback continues. An old saved enabled option does not grant access.
+- Unreadable consent, profile, or installation evidence remains unresolved and
+  is retried outside audio startup. It cannot authorize preview, sharing, or a
+  permanent scope write. Keep off wins over delayed verification and adoption.
+- After a completed check, affected older installations can choose daylight/weather after fresh audible
+  proof and a fresh narrow preview. DB-local consent permanently caps this scope,
+  including after revocation or later profile restoration. Already-narrow
+  installations retain their behavior.
+- Narrow authorization admits synthetic `sun.ambient` and, with exactly one
+  usable weather source, `weather.ambient`. Temperature is converted to Celsius
+  and grouped into five-degree bands. It excludes household entities, generated
+  labels, derived moods, event/ritual matching, timer interrupts, forecasts,
+  running gags, and household receipts. Fresh installs fail closed to this
+  synthetic coarse daylight projection. `home/authorization.py` owns the
+  projection and `home/migration.py` owns the paired install-origin/provenance
+  witnesses; cache and timeout fallbacks never cross authorization modes.
+- Hard mutes remain independent of verification and consent. An unlocking door
+  never establishes who arrived.
+
+The broader behavior below applies only while verified Home access is enabled:
 
 - `ha_context.py` polls the Home Assistant REST API state snapshot on the configured prompt-context interval (default 300s, disable with `ha_context_enabled = false`) and filters it through a default-deny privacy layer
 - sensitive domains (`device_tracker`, `camera`, `alarm_control_panel`), free-text helper domains (`input_text`, `text`), and telemetry/config entities are excluded before prompt assembly
@@ -1089,15 +1304,15 @@ If `[homeassistant].enabled = true` and `HA_TOKEN` is present:
 - hand-tuned entity labels (curated tier) remain authoritative; unknown entities resolve through a generated catalog backed by Anthropic (`home/catalog.py`, cached locally), then a sanitized HA display name plus area metadata, and are dropped entirely rather than letting a raw entity ID reach a host prompt
 - event diffing, mood classification, and weather narrative arcs continue to feed the existing scriptwriter fields
 - home mood uses the heuristic ladder by default; an experimental LLM scene-namer can be enabled with `MAMMAMIRADIO_HA_MOOD_LLM=true`, caches names for `MAMMAMIRADIO_HA_MOOD_TTL_SECONDS`, and falls back to the ladder whenever disabled, unavailable, slow, or invalid
-- 7 reactive triggers fire on specific state changes (coffee machine, door unlock, vacuums, verified named-resident transitions, terrace lights); door unlock copy remains identity-neutral and cannot infer who entered
+- 7 reactive triggers fire on specific state changes (coffee machine, door unlock, vacuums, verified named-resident transitions, outdoor lights); door unlock copy remains identity-neutral and cannot infer who entered
 - banter references are tiered: 1 item by default, up to 2 when a mood scene is active (mood counts toward cap)
 - `home/context_director.py` turns the casual ambient slice into one selected, opaque `PromptFact`: an explicit allowlist covers weather, climate, vacuum, sun, and curated coffee; room-presence needs a per-entity opt-in. It groups weather/climate temperatures into one topic, reserves a fact only after queue admission, starts its 30-minute cooldown at stream start, and releases only an unstarted discarded reservation. Reactive directives, rituals, and weather flashes remain separate programming lanes.
 - the director's `home_fact_*` metadata is internal. `/status` receives only count-based `home_context_director` diagnostics; `/public-status`, queue projections, now-playing metadata, and stream logs remove it recursively.
 - weather-mood fusion allows hosts to connect outdoor conditions to indoor activity
 - the weather news flash grounds itself in the real Home Assistant forecast when available, then spins it into absurd local color; with no forecast (HA disconnected or unsupported) it falls back to the fully fictional meteo prompt, so the segment never goes silent. `NEWS_FLASH` shares the same HA-context refresh gate as banter/ad, so the flash reads a freshly refreshed forecast (bounded by the weather cache TTL plus one poll interval) rather than the startup snapshot. The arc follows the station language: Italian stations use `state.ha_weather_arc`, every other language uses `state.ha_weather_arc_en` — never the Italian arc — and the stock fallback line is localized too
-- **temperature normalization.** `home/temperature.py` is the single authority for turning a Home Assistant temperature into Celsius before it reaches a host prompt, the news flash, the Casa card, or the narrow privacy projection. `temperature_unit_of()` reads HA's two conventions (`temperature_unit` for `weather.*`, `unit_of_measurement` for `sensor.*`); `normalize_temperature()` converts °C/°F/K and returns `None` for anything else; `format_celsius()` rounds to one decimal so a converted value is speakable (70 °F airs as `21.1°C`, never `21.111111111111114`) and renders empty for a non-finite value so `inf`/`nan` can never be spoken. `is_plausible_celsius()` filters *physical nonsense only* (−273.15…1000 °C): a Pi's own `sensor.processor_temperature` at 78 °C and a boiler flow at 85 °C are legitimately `device_class: temperature`, and withholding them would delete the entity from `context.scored` entirely, not just drop the number. The narrower "is this a room" judgement stays with the subtractive authorities (`context_director` −90…70, `authorization` −80…60).
+- **temperature normalization.** `home/temperature.py` is the single authority for turning a Home Assistant temperature into Celsius before it reaches a host prompt, the news flash, the Casa card, or the narrow privacy projection. `temperature_unit_of()` reads HA's two conventions (`temperature_unit` for `weather.*`, `unit_of_measurement` for `sensor.*`); `normalize_temperature()` converts °C/°F/K and returns `None` for anything else; `format_celsius()` rounds to one decimal so a converted value is speakable (70 °F airs as `21.1°C`, never `21.111111111111114`) and renders empty for a non-finite value so `inf`/`nan` can never be spoken. `is_plausible_celsius()` filters *physical nonsense only* (−273.15…1000 °C): a Pi's own `sensor.example_processor_temperature` at 78 °C and a boiler flow at 85 °C are legitimately `device_class: temperature`, and withholding them would delete the entity from `context.scored` entirely, not just drop the number. The narrower "is this a room" judgement stays with the subtractive authorities (`context_director` −90…70, `authorization` −80…60).
 - **the missing-unit policy.** `weather.*` publishes `temperature_unit` and `sensor.*` publishes `unit_of_measurement`, so every path reading one of those requires it: `require_unit=True` on the weather state line, both weather arcs, classified temperature sensors (in **both** `_format_state` and `DirectorObservation.from_home_assistant_state`, so the boundary is self-enforcing rather than relying on one module to filter for the other), and `authorization._temperature_c`. A unit is only ever defaulted to Celsius when it is absent or blank; an explicitly supplied non-string is malformed input and fails closed. **Fallback path:** an unresolvable unit withholds the number rather than assuming Celsius — a weather line keeps its condition, a climate line keeps its mode, and a unitless temperature sensor is dropped entirely. `climate.*` is the single genuine exception and the known gap: HA pre-converts climate values into the household's configured unit and publishes no unit attribute at all, so those keep the legacy Celsius assumption. Pinned by `test_format_state_climate_without_a_unit_attribute_reads_as_celsius` and stated plainly in the release notes rather than implied fixed.
-- **forecast unit lookup.** `weather/get_forecasts` carries no unit, so `fetch_weather_forecast` issues a concurrent `GET /api/states/weather.forecast_home` (`asyncio.gather(..., return_exceptions=True)`, bounded by `_WEATHER_UNIT_TIMEOUT`, well under the 5s optional-enrichment budget) and prefers any inline unit over it. A `CancelledError` from that enrichment deadline is re-raised rather than downgraded, so a cancelled fetch never goes on to mutate the cache globals. If the unit cannot be resolved the arc still airs its condition but without a temperature. **Cache TTL:** `_WEATHER_DEGRADED_CACHE_TTL` (5 min) instead of the full `_WEATHER_CACHE_TTL` (1 h) whenever a retry could plausibly recover the number — an unreadable unit, or any transient failure — so one blip costs one poll rather than an hour of weather. An *empty* forecast keeps the full hour: that is a stable property of the integration, and retrying it every 5 minutes would be a permanent double-request treadmill on the Pi. Losing the temperature logs one WARNING on transition (not per poll), because a mis-scoped token would otherwise strip it from every break forever with nothing above DEBUG to explain why.
+- **forecast unit lookup.** `weather/get_forecasts` carries no unit, so `fetch_weather_forecast` issues a concurrent `GET /api/states/<bound-weather-entity>` using the verified profile’s weather binding (`asyncio.gather(..., return_exceptions=True)`, bounded by `_WEATHER_UNIT_TIMEOUT`, well under the 5s optional-enrichment budget) and prefers any inline unit over it. A `CancelledError` from that enrichment deadline is re-raised rather than downgraded, so a cancelled fetch never goes on to mutate the cache globals. If the unit cannot be resolved the arc still airs its condition but without a temperature. **Cache TTL:** `_WEATHER_DEGRADED_CACHE_TTL` (5 min) instead of the full `_WEATHER_CACHE_TTL` (1 h) whenever a retry could plausibly recover the number — an unreadable unit, or any transient failure — so one blip costs one poll rather than an hour of weather. An *empty* forecast keeps the full hour: that is a stable property of the integration, and retrying it every 5 minutes would be a permanent double-request treadmill on the Pi. Losing the temperature logs one WARNING on transition (not per poll), because a mis-scoped token would otherwise strip it from every break forever with nothing above DEBUG to explain why.
 - numeric state passthrough in `ha_enrichment.diff_states()` ensures power sensors generate events
 - the listener dashboard shows a "Casa" card with mood, weather, recent events, and the "Live from your home" strip of recently aired home moments via `ha_moments` (incl. `recent`) in `/public-status`
 - the admin panel shows full HA details (mood, weather arc, events summary, pending directives, scored entities, and privacy filter counts) via `ha_details` in `/status`, plus the Moment Receipts trail via `moments_admin`
@@ -1192,10 +1407,11 @@ to the projection phase without retaining any household data.
 
 ## Album cover artwork
 
-`Track.album_art` drives the now-playing artwork on every surface. The primary,
-already-wired surface is the listener PWA MediaSession (`web/static/listener.js`),
-which shows the cover on the phone lock screen, CarPlay, and Control Center; Home
-Assistant's `entity_picture` (above) is a secondary surface.
+`Track.album_art` supplies the cover beside the current song in the listener
+player and through Media Session on the phone lock screen, CarPlay, and Control
+Center. The player and Media Session show the station icon during host breaks
+and when the cover is missing or fails to load. Home Assistant's
+`entity_picture` (above) is another consumer of the same track metadata.
 
 - **Starter/local tracks** use any admitted track artwork already present, then
   fall back to the station identity; artwork never substitutes for source/license
@@ -1215,31 +1431,46 @@ This is opportunistic context, not a hard dependency. Failures there should not 
 
 ### Timer interrupt flow
 
-When a HA timer fires, the station interrupts playback with a pissed/urgent host
-segment whenever a packaged bridge is available:
+`_fire_interrupt` supports three mechanisms. Configured HA timers reach it from
+the lightweight timer poll and the main segment cycle through
+`check_reactive_triggers`. Both paths share the `timer:<entity_id>` cooldown key.
+The admin-authenticated `POST /api/interrupt` endpoint supports direct and Home
+Assistant automation callers. A third call site accepts caller-supplied ritual
+recipes, but the shipped catalog contains no interrupt-lane recipe.
+
+The retired `safety_saves` recipe treated safety sensors and some door
+transitions as urgent radio cut-ins. An ordinary door could therefore cut a song
+and play the emergency bridge before a host explanation was ready. Home Assistant
+remains responsible for safety alerts. A catalog test keeps the shipped
+`interrupt` lane and `urgent` urgency empty without restricting custom recipe
+sequences.
+
+When a configured HA timer fires, the station interrupts playback with a
+urgent host segment whenever the packaged bridge is available:
 
 ```text
-HA timer fires (timer.xyz → idle, with recent finished_at)
-    ↓
+HA timer fires (timer.xyz -> idle, with recent finished_at)
+    ->
 ha_context.py: lightweight 5s poll detects idle transition (separate from the default 300s full-state prompt-context fetch).
     Cancel/reset filter: only fire when finished_at is set and within the last 30s.
-    ↓
-check_reactive_triggers() → InterruptSpec(directive, urgency, cooldown)
-    ↓
+    ->
+check_reactive_triggers() -> InterruptSpec(directive, urgency, cooldown)
+    ->
 producer.py: _fire_interrupt(state, spec, queue, skip_event)
-  1. Commit assets/sfx/alert.mp3, or the approved packaged emergency tone,
-     to state.interrupt_slot. If neither exists, abort before draining or skipping.
-  2. Drain lookahead queue and clear stale continuity/music adjacency.
-  3. Demote any directive receipt being superseded, then store spec.directive.
-  4. state.chaos_pending = ChaosSubtype.URGENT_INTERRUPT  (pissed tone)
-  5. Clear superseded operator Air Next attribution and set a revision-owned
+  1. Validate the packaged emergency tone. Abort without changing cooldown,
+     continuity, interrupt state, queue contents, or playback when it is unavailable.
+  2. Commit the tone to state.interrupt_slot for every interrupt source.
+  3. Drain lookahead queue and clear stale continuity/music adjacency.
+  4. Demote any directive receipt being superseded, then store spec.directive.
+  5. state.chaos_pending = ChaosSubtype.URGENT_INTERRUPT (pissed tone)
+  6. Clear superseded operator Air Next attribution and set a revision-owned
      BANTER force as the urgent safety belt.
-  6. state.chaos_cutover_epoch += 1; skip_event.set() cuts the current segment.
-    ↓
-run_playback_loop: interrupt_slot checked before queue.get() → bridge plays (≤2s)
-    ↓
+  7. state.chaos_cutover_epoch += 1; skip_event.set() cuts the current segment.
+    ->
+run_playback_loop: interrupt_slot checked before queue.get() -> bridge plays within 2s
+    ->
 Producer generates URGENT_INTERRUPT banter with directive (async, LLM)
-    ↓
+    ->
 Pissed banter plays after bridge
 ```
 
@@ -1249,9 +1480,13 @@ remove any ephemeral bridge, advance the cutover epoch, and mark its Moment
 Receipt dropped. That ownership check never mistakes a newer force for the
 urgent one; Panic then publishes recovery `MUSIC`, while Stop clears all forces.
 
-Timer interrupts are configured via `[[homeassistant.timer_interrupt]]` blocks in `radio.toml`. The dedicated timer poll reads those entity IDs without mutating the module-level HA entity lists.
+Timer interrupts are configured with `[[homeassistant.timer_interrupt]]` blocks
+in `radio.toml`. The parser stores them in the internal `timer_interrupts` field.
+The dedicated timer poll reads those entity IDs without mutating the module-level
+HA entity lists.
 
-The same mechanism is callable directly via `POST /api/interrupt` (admin auth, 60s cooldown) — any HA automation can inject a custom directive without `radio.toml` configuration.
+The admin-authenticated `POST /api/interrupt` endpoint applies a 60-second
+cooldown and accepts custom directives without `radio.toml` configuration.
 
 ## Access model
 
@@ -1314,9 +1549,9 @@ Host or genuine HA-ingress rule described under [CSRF protection](#csrf-protecti
 | `/sw.js` | GET | Public | PWA service worker |
 | `/static/{filename:path}` | GET | Public | PWA static assets (manifest, icons) |
 | `/favicon.ico` | GET | Public | Browser default favicon path; serves the station icon SVG |
-| `/stream` | GET | Public | Infinite MP3 stream; a fresh install without audible proof receives the packaged First Listen mini-show before joining the shared live hub. `?first_listen=1` additionally waits up to `FIRST_LISTEN_RESUME_WAIT_SECONDS` (8s) for an explicit `/api/resume` and returns an empty body if the station stays stopped |
+| `/stream` | GET | Public | Infinite MP3 stream; a fresh install without audible proof receives the packaged First Listen mini-show before joining the shared live hub. `?first_listen=1` additionally waits up to `FIRST_LISTEN_RESUME_WAIT_SECONDS` (8s) for an explicit `/api/resume` and returns an empty body if the station stays stopped. `?first_listen=live` keeps that resume wait but suppresses the packaged prelude, so the browser that already heard the opening rejoins the live hub on an explicit transport click instead of replaying it while human confirmation is still pending |
 | `/healthz` | GET | Public | Runtime-health probe with process uptime; prolonged silence with active listeners returns `503`, while an intentional Stop remains healthy |
-| `/readyz` | GET | Public | Readiness probe with queue depth and explicit `ready`, `starting`, or `stopped` status; listener-accepted audio proves readiness even during startup grace, while a persisted operator stop returns `503 stopped` |
+| `/readyz` | GET | Public | Readiness probe with queue depth and explicit `ready`, `starting`, or `stopped` status; listener-accepted audio proves readiness even during startup grace, while a persisted operator stop returns `503 stopped`. The packaged First Listen prelude counts as accepted audio: it is paced in real time, so on a cold install no listener reaches the shared hub for roughly 23 seconds, and a station audibly covering the speaker must not report `starting` (or trip the silence watchdog) for that whole opening |
 | `/public-status` | GET | Public | Current segment, recent log, the real queued segments only (`upcoming_mode` is `queued` when render-ready audio exists and `building` when no render-ready segment exists yet), process-local `ad_experiment` completion counts, `playback_actions.skip_would_bridge` (whether cutting the current segment right now would have to bridge to forced music — true whenever no immediately playable queued or reserved audio remains, which can diverge from `upcoming_mode` since a queued segment can be render-ready but not itself playable, e.g. banned or stale), and `stream.audio_format` (the canonical encoding contract — see "Stream audio format metadata" below) |
 | `/status` | GET | Admin | Full admin JSON: queue depth, uptime, scripts, `consumption` (session AI cost estimate, unpriced-model flag, and fixed-key cost breakdown for host scripts, transitions, ads, post-air memory extraction, and TTS), anonymous `listener_session` diagnostics (epoch, phase, active duration, pending persona count, and companionship cue state), HA context, errors, `provider_health`, `runtime_status` (normalized provider state, session failover event history, `bridge_health` rescue-bridge telemetry, `rescue_rotation` cached-music cooldown telemetry, `producer_headroom` readiness, bounded `render_timings` diagnostics, and `continuity_slot` — the admin-only projection of any reserved capacity-exempt safety audio, `{label, duration_sec, audio_source, reservation_id}` or `null` — see operations.md), `production` (the live "In produzione" feed — `current` is the phase the producer is building right now, `recent` is a bounded trail of just-finished work; admin-only, never in `/public-status`), `current_track_preference`, `moments_admin` (Moment Receipts full trail, ≤25 rows — see "Moment Receipts"), and `playlist_page` (`{total, offset, limit, has_more, revision}`). Accepts `?playlist_offset=0&playlist_limit=80` (max 200) for lazy loading. |
 | `/api/setup/status` | GET | Admin (active setup) | First-run setup status, detected run mode, station mode, canonical `guided_setup` stages, and `first_listen`, `source_readiness`, `speaker`, `verification`, and `privacy` projections |
@@ -1356,11 +1591,13 @@ Host or genuine HA-ingress rule described under [CSRF protection](#csrf-protecti
 | `/api/chaos` | POST | Admin | Toggle Chaos Mode with `{"enabled": bool}`; persists `chaos_mode_active` to `.env` or Supervisor's stored HA add-on options |
 | `/api/party` | GET | Admin | Return `{"active": bool, "mode": str\|null}` for Festival Mode |
 | `/api/party` | POST | Admin | Toggle Festival Mode with `{"action": "enable"\|"disable", "mode": "festival"}`; persists `festival_mode` to `.env` or Supervisor's stored HA add-on options; purges queue and arms first-strike banter on enable |
+| `/api/boundary-imaging` | GET | Admin | Return the live `boundary_imaging` boolean, `resets_on_restart`, and session `carts_aired` count |
+| `/api/boundary-imaging` | POST | Admin | Set `{"boundary_imaging": true\|false}` for the next seam without purging the queue; standalone persists `MAMMAMIRADIO_BOUNDARY_IMAGING` to `.env`, add-on changes last for the session; records `operator_action` |
 | `/api/quality` | GET | Admin | Return `{"active_profile": str, "profiles": [str]}` for the model quality dial |
 | `/api/quality` | POST | Admin | Set the active model profile with `{"quality_profile": "premium"\|"balanced"\|"economy"}`; hot-swaps live with no restart and no queue purge; persists `MAMMAMIRADIO_QUALITY` to `.env` or `quality_profile` through Supervisor |
 | `/api/trigger` | POST | Admin | Trigger segment production |
 | `/api/stop` | POST | Admin | Persist the stop marker first, then invalidate stale work, cut, purge, and pause producer until `/api/resume`; persistence failure changes nothing |
-| `/api/resume` | POST | Admin | With readable runway, clear the durable stop marker and return `{"ok":true,"recovering":false}`; without assets, remain stopped with `503` + `force_available:true`. Only an explicitly confirmed `?force=true` clears the marker without runway, arms recovery, and returns `{"ok":true,"recovering":true,"runway_source":"none"}` |
+| `/api/resume` | POST | Admin | With readable runway, clear the durable stop marker and return `{"ok":true,"recovering":false}`; without assets, remain stopped with `503` + `force_available:true`. On a starter-catalog source the reservation verifies one starter song off the event loop first, so a Stop accepted during that wait answers `409` and stays paused; any other concurrent control only drops the starter candidate and still reserves the packaged ladder. Verification is bounded at 2 seconds and falls back to that ladder without cancelling the verification or starting a second one, and both Resume entry points share one lock: a second Resume waits up to 3 seconds for the first, then answers `409` without `force_available`, and also answers `409` if a Stop landed while it waited. Only an explicitly confirmed `?force=true` clears the marker without runway, arms recovery, and returns `{"ok":true,"recovering":true,"runway_source":"none"}` |
 | `/api/credentials` | POST | Admin | Update credentials at runtime |
 | `/api/clip` | POST | Public | Capture eligible material; music requires a complete bundled-starter-only window, otherwise `403 music_share_unavailable` |
 | `/api/clip/keep` | POST | Admin | Keep the airing voice segment (or the one just ended) durably in `cache_dir/keepsakes/`. Refusal reasons: `music`, `music_tail`, `not_on_air`, `too_early`, `not_keepable`, `archive_full`, `no_room`, `write_failed` |
@@ -1382,7 +1619,7 @@ Host or genuine HA-ingress rule described under [CSRF protection](#csrf-protecti
 | `/api/playlist/add-external` | POST | Admin | Standalone-only external add; add-ons return actionable `403 external_media_unavailable_in_addon` |
 | `/api/media-sources/jamendo` | PUT | Admin | Retain/replace/clear the client ID and persist explicit enabled + non-commercial acknowledgement intent; returns redacted status |
 | `/api/media-sources/jamendo/retry` | POST | Admin | Coalesce a transient-provider retry (`202` enabled; `409 jamendo_retry_disabled` when off) |
-| `/api/interrupt` | POST | Admin | Immediately interrupt the stream — hosts deliver pissed/urgent banter with a custom directive. Body: `{"directive": str, "urgency": "pissed"\|"urgent"\|"gentle"}`. 60s cooldown enforced; returns 429 on spam. |
+| `/api/interrupt` | POST | Admin | Immediately interrupt the stream — hosts deliver urgent banter with a custom directive. Body: `{"directive": str, "urgency": "pissed"\|"urgent"\|"gentle"}`. 60s cooldown enforced; returns 429 on spam. |
 | `/api/hot-reload` | POST | Admin | Reload `language_policy.py`, `prompt_world.py`, `relationship.py`, `transitions.py`, `fallbacks.py`, `station_name_guard.py`, then `scriptwriter.py` (leaves-first) in-place via `importlib.reload()` — stream continues uninterrupted, next banter uses new code. Requires `--workers 1`. `memory_extractor.py` is deliberately excluded — it holds live in-flight task/apply-lock state a reload would reset mid-extraction. |
 
 Rotation-row mutations use optimistic identity checks rather than trusting a
@@ -1399,18 +1636,11 @@ responses are accepted only for the query generation that started them.
 
 ### Auth rules
 
-Admin access is granted by one of:
-
-- localhost access, unless `ADMIN_PASSWORD` is configured
-- HTTP Basic auth via `ADMIN_USERNAME` and `ADMIN_PASSWORD`
-- token auth via `X-Radio-Admin-Token` header for non-local requests when only `ADMIN_TOKEN` is configured
-- private-network trust (LAN, Tailscale, HA Supervisor) when no credential is configured — reads allowed, writes CSRF-checked; public IPs are always rejected
-
-In standalone mode, a non-loopback bind without a credential is rejected during config validation. The HA add-on is exempt: it boots on `0.0.0.0` with no credential and trusts its own LAN. The full matrix is the single source of truth in [operations.md](operations.md) ("Admin access model").
+`_validate` in `mammamiradio/core/config.py` decides whether the process may boot on its bind address, and `require_admin_access` in `mammamiradio/web/auth.py` authorizes each admin request. Both follow the tables in [operations.md, "Admin access model"](operations.md#admin-access-model), the single source of truth.
 
 ### CSRF protection
 
-Mutating admin requests (POST/PUT/PATCH/DELETE) over non-loopback networks must pass a CSRF check. The dashboard injects a per-session token via `__MAMMAMIRADIO_CSRF_TOKEN__` placeholder replacement. Requests are allowed if any of: the CSRF token header matches, the Origin or Referer is same-origin, the request uses token auth (`X-Radio-Admin-Token`), or the request comes through HA ingress. Loopback clients are exempt.
+Mutating admin requests (POST/PUT/PATCH/DELETE) over non-loopback networks must pass a CSRF check. The dashboard injects a per-session token via `__MAMMAMIRADIO_CSRF_TOKEN__` placeholder replacement. Requests are allowed if any of: the CSRF token header matches, the Origin or Referer is same-origin, the request uses token auth (`X-Radio-Admin-Token`), or the request comes through HA ingress. Loopback clients skip credentials and keep working without any of these when they send no `Origin` and no `Sec-Fetch-Site` header (curl, scripts, HA `rest_command`), but a loopback write that a browser marks as cross-site (`Sec-Fetch-Site: cross-site`, a non-same-origin `Origin`, or an `Origin` with a `Host` that is not `localhost` or a literal loopback/private IP) is refused with `403` unless it carries the CSRF token or the admin token.
 
 First Listen, setup credential actions, speaker playback, and Home entity
 privacy controls use an additional DNS-rebinding boundary. Their setup-status
@@ -1465,6 +1695,15 @@ the `pinned_track_revision` / `force_next_revision` bumps that the guarded clear
 perform, leaving every handoff and pending request that recorded a revision
 unable to clear the slot it owns.
 
+The four admin routes (`/api/playlist/load`, `/api/playlist/enrich`,
+`/api/heading`, `/api/direction`) also return `resume_required: true` when the
+reason was a paused station, which is the narrower half of `metadata_only` (a
+mid-flight epoch move sets `metadata_only` without it); the external/listener
+download commit reports plain status strings instead. The admin reads the flag
+to say the change is saved but nothing new airs until Start, so an operator is
+never told a deferred change landed on air. The normal producer replenishes
+audio after a valid Resume.
+
 **Music admission reservations follow the segment, not the crate.** Every queued
 *rotation* music segment owns a `music_admission_reservations` entry (norm-cache
 rescue, continuity-cache fills, the emergency tone and restart-handoff music are
@@ -1512,9 +1751,9 @@ after the switch.
 This repo is biased toward "keep the station on air."
 
 - producer exceptions never crash the app or queue generated silence — a rescue ladder tries packaged recovery audio, then norm-cache music, then the last-known-good music file, then a bounded branded recovery sweeper, then an emergency tone as the final rung; packaged recovery clips are non-ephemeral package resources and every producer/playback segment-cleanup path guards `mammamiradio/assets/demo/` before unlinking; the segment carries `error_recovery: True` (classified as fallback/rescue audio by `core/segment_status.py`) and `rescue: True` (skips the egress FX pass so the rescue is instant); if even the tone fails to generate the producer logs and retries on the next loop iteration rather than queueing silence
-- script generation failures fall back to OpenAI when configured, then to stock copy; a temporary Anthropic overload or rate limit briefly benches its writer (respecting a bounded `Retry-After` when present) so affected later segments go straight to OpenAI, then retry Anthropic automatically after the short cooldown
+- script generation failures fall back to OpenAI when configured, then to stock copy except for ads, which try approved packaged audio before continuity recovery; a temporary Anthropic overload or rate limit briefly benches its writer (respecting a bounded `Retry-After` when present) so affected later segments go straight to OpenAI, then retry Anthropic automatically after the short cooldown
 - chaos first-strike script failures use subtype-specific stock lines and report `provider_health.chaos.last_degraded_reason = "script_fallback"`; chaos audio failures are counted separately as `audio_failure`
-- required speech fails closed: if every configured provider and Edge fallback is unavailable, partial files are removed and `TTSUnavailableError` reaches the producer rescue ladder; owned dialogue, ID, time-check, and ad fan-outs settle before scratch cleanup, while optional promo tags may still be omitted
+- required speech fails closed: if every configured provider and Edge fallback is unavailable, partial files are removed and `TTSUnavailableError` reaches the producer, which tries approved packaged audio for ads before the rescue ladder; owned dialogue, ID, time-check, and ad fan-outs settle before scratch cleanup, while optional promo tags may still be omitted
 - missing or disabled `external-media` leaves the local-or-starter base untouched;
   external-only standalone operations report the capability boundary, and
   add-ons return the locked actionable `403` without importing or executing
@@ -1522,8 +1761,10 @@ This repo is biased toward "keep the station on air."
 - Jamendo discovery, license, URL, network, normalization, timeout, race,
   cancellation, or restart failures destroy the single-use artifact/lease and
   immediately continue with local/starter music
+- natural optional speech yields to music when real queued audio is below the producer runway floor while queue capacity remains; packaged recovery clips under `mammamiradio/assets/demo/` are durable package resources, never ephemeral scratch
 - missing Home Assistant context is ignored
-- missing ad brands disables ads rather than killing startup
+- idle housekeeping never ends the producer: the hourly cache eviction and the optional chart refresh run while the queue is full, outside the per-segment rescue ladder, so each is wrapped to log a warning and retry at its next interval; `evict_cache_lru` skips a file that is renamed or removed between listing and `stat`, and the chart fetch returns an empty list for a truncated response, a non-UTF-8 or malformed body, or an unexpected feed shape
+- missing ad brands disables live ads; an approved active-mode packaged bank can still fill the break
 - a missing, stale, or corrupt restart handoff manifest (`cache/restart_handoff/`) is a silent no-op — startup falls through to the normal cold-start rescue ladder instead of failing
 
 The rich path is richer, but the failure path still produces a stream.
@@ -1550,10 +1791,11 @@ The rich path is richer, but the failure path still produces a stream.
 | `mammamiradio/playlist/track_rules.py` | Per-track personality rules flagged by admin via `/api/track-rules` |
 | `mammamiradio/scheduling/scheduler.py` | pacing rules and upcoming preview |
 | `mammamiradio/scheduling/producer.py` | segment generation pipeline |
+| `mammamiradio/scheduling/boundary_glue.py` | packaged playback cart selection and validation |
 | `mammamiradio/scheduling/clip.py` | WTF clip extraction from ring buffer, save, cleanup; keepsake eligibility gates, exact-segment extraction, durable keepsake save |
 | `mammamiradio/release_campaign.py` | Packaged release-beat manifest loading and bounded on-air campaign state (`cache/release_campaign_ledger.json`) |
 | `mammamiradio/restart_handoff.py` | Post-restart music continuity spool: producer writes safe recent segments, startup admits them into the queue (`cache/restart_handoff/`) |
-| `mammamiradio/hosts/scriptwriter.py` | Anthropic/OpenAI prompts for banter and ad copy (TODO: split — see cathedral plan PR 6) |
+| `mammamiradio/hosts/scriptwriter.py` | Anthropic/OpenAI prompts for banter and ad copy |
 | `mammamiradio/hosts/prompt_world.py` | Prompt-fiction data: expression banks, host fingerprints, exchange-shape/lore banks, style directives, Chaos/Festival mode blocks |
 | `mammamiradio/hosts/relationship.py` | Roster-aware exchange-shape/lore selection and in-memory recency rotation |
 | `mammamiradio/hosts/transitions.py` | Transition rewrite openers + anti-repeat stem/massage helpers |
@@ -1574,7 +1816,7 @@ The rich path is richer, but the failure path still produces a stream.
 | `mammamiradio/home/context_value.py` | Privacy-safe classification of a detached preview as useful, ambient-only, or empty |
 | `mammamiradio/home/catalog.py` | Generated device-label catalog: curated overrides, Anthropic-backed generation, four-tier resolver |
 | `mammamiradio/home/ha_enrichment.py` | Pure HA event derivation: state diffing, event pruning, numeric passthrough |
-| `mammamiradio/web/streamer.py` | HTTP routes, playback loop, clip endpoints, listener fanout (TODO: split — see cathedral plan PR 5) |
+| `mammamiradio/web/streamer.py` | HTTP routes, playback loop, clip endpoints, listener fanout |
 | `mammamiradio/web/status_payload.py` | Shared admin/listener status payload serializers re-exported by `streamer.py` |
 | `mammamiradio/web/auth.py` | Request-layer admin auth: `require_admin_access`, CSRF enforcement, trusted-network classification |
 | `mammamiradio/web/listener_requests.py` | Listener-request endpoints (submit, public feed, admin queue, dismiss) and the song-wish download background task |

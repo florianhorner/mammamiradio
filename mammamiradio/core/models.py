@@ -891,9 +891,21 @@ class Segment:
     # Provider-owned single-use resources are released only through this hook;
     # queue mutation and playback finalizers call ``release()`` exactly once.
     playback_start_callback: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
+    audible_callback: Callable[[], None] | None = field(default=None, repr=False, compare=False)
     release_callback: Callable[[], None] | None = field(default=None, repr=False, compare=False)
     _playback_started: bool = field(default=False, init=False, repr=False, compare=False)
+    _audible_committed: bool = field(default=False, init=False, repr=False, compare=False)
     _released: bool = field(default=False, init=False, repr=False, compare=False)
+
+    @property
+    def released(self) -> bool:
+        """Whether ``release()`` has run. A released segment can never be admitted.
+
+        ``mark_playback_started`` refuses it, so anything measuring runway must
+        refuse it too; otherwise a released queue head reads as ready audio and
+        the playback loop skips it at the moment it should air.
+        """
+        return self._released
 
     def mark_playback_started(self) -> bool:
         """Synchronously admit a segment and notify its provider before airing.
@@ -922,12 +934,29 @@ class Segment:
         self.playback_start_callback = None
         return True
 
+    def mark_audible(self) -> None:
+        """Run listener-audible bookkeeping at most once without risking audio."""
+        if self._released or self._audible_committed:
+            return
+        self._audible_committed = True
+        callback = self.audible_callback
+        self.audible_callback = None
+        if callback is None:
+            return
+        try:
+            callback()
+        except Exception:
+            # Bookkeeping is subordinate to the live stream. The callback owns
+            # any domain-specific logging or retry state it needs.
+            logger.debug("Segment audible callback failed for %s", self.path, exc_info=True)
+
     def release(self) -> None:
         """Idempotently release any provider-owned resource carried by this segment."""
         if self._released:
             return
         self._released = True
         self.playback_start_callback = None
+        self.audible_callback = None
         callback = self.release_callback
         self.release_callback = None
         if callback is None:
@@ -1330,11 +1359,21 @@ class StationState:
     last_banter_script: list[dict] = field(default_factory=list)
     last_ad_script: dict = field(default_factory=dict)
     ad_history: deque[AdHistoryEntry] = field(default_factory=lambda: deque(maxlen=20))
+    # Queue reservations keep an owed ad break from filling lookahead with
+    # duplicates while pacing/history wait for listener-audible truth.
+    ad_break_reservations: dict[str, str] = field(default_factory=dict)
+    packaged_ad_history: deque[str] = field(default_factory=lambda: deque(maxlen=8))
     # Session-only ad receipts for completed breaks. Stores aggregate counts
     # in memory and resets with the process.
     ad_experiment_completed_breaks: int = 0
     ad_experiment_brand_airings: dict[str, int] = field(default_factory=dict)
     session_stopped: bool = False
+    # Advanced by the operator Stop route, and by nothing else. A Resume that
+    # awaits (starter-catalog verification does) needs to tell "a Stop landed
+    # under me, stay paused" apart from "some other live control ran"; it cannot
+    # read that from ``session_stopped``, which is already True for the whole
+    # resume, nor from ``continuity_epoch``, which every reservation advances.
+    session_stop_revision: int = 0
     # True only after an explicit assetless force-resume, until a listener
     # accepts the first rebuilt segment. Readiness stays "starting" meanwhile.
     force_recovery_active: bool = False
@@ -1482,13 +1521,14 @@ class StationState:
     # Session-only ambient Home Assistant fact rotation. The director is owned
     # by main.py and deliberately resets when the add-on restarts.
     home_context_director: HomeContextDirector | None = None
-    # R0 install-scoped authorization. Cold installs get only normalized
-    # weather/daylight; pre-existing databases retain legacy behavior until the
-    # provenance-gated Home Profile migration lands.
+    # Private bindings are adopted only after off-path verification. These
+    # fields are deliberately absent from public serializers.
     home_authorization: HomeAuthorization | None = None
-    # R0 migration bridge callback. Receives IDs only (never raw states or
-    # labels) after a successful full HA snapshot.
-    home_entity_ids_observer: Callable[[frozenset[str]], None] | None = None
+    home_compatibility_status: str = "narrow"
+    home_ambient_consent_required: bool = False
+    home_ambient_consent_granted: bool = False
+    home_context_requested: bool = False
+    home_bindings_adopter: Callable[[], None] | None = field(default=None, repr=False)
     # Handoff from the scriptwriter to the producer's queue-admission seam.
     # It is cleared on every new banter attempt so a failed render cannot attach
     # an older fact to unrelated speech.
@@ -1543,6 +1583,8 @@ class StationState:
     urgent_interrupt_drained_audio: bool = False
     chaos_cutover_epoch: int = 0
     chaos_script_fallbacks: int = 0
+    language_guard_rejections: int = 0  # First language rejection, followed by a repair attempt.
+    language_guard_failures: int = 0  # Terminal or post-processing language rejection.
     chaos_audio_failures: int = 0
     chaos_last_degraded_reason: str = ""
     # Pinned track: select_next_track returns this immediately then clears it
@@ -1599,6 +1641,12 @@ class StationState:
     _listener_request_rl: dict = field(default_factory=dict)
     # Shareware trial: counts canned banter clips actually streamed to listener
     canned_clips_streamed: int = 0
+    # Whether the station can currently produce a real advertisement: an AI key
+    # and at least one ad brand. False makes the scheduler skip the ad break
+    # instead of filling it with a placeholder, and leaves ``songs_since_ad`` owed
+    # rather than forgiven. The producer settles it during prewarm and again
+    # before every pacing decision.
+    ad_programme_available: bool = True
     # Persona store for compounding listener memory (set by main.py at startup)
     persona_store: PersonaStore | None = None
     # Evening running-gag ledger (Impossible Moments v2 A); set by main.py at startup
@@ -1649,6 +1697,10 @@ class StationState:
     anthropic_last_error: str = ""
     anthropic_last_error_at: float = 0.0
     anthropic_auth_failures: int = 0
+    openai_disabled_until: float = 0.0
+    openai_last_error: str = ""
+    openai_last_error_at: float = 0.0
+    openai_blocked_key_hash: str = field(default="", repr=False)
     # Active key-validation verdict (set by a startup/on-save/on-demand auth ping;
     # distinct from the time-based suspend above). "rejected" means the provider
     # actively refused the key (401) — a persistent "replace the key" condition the
@@ -1698,6 +1750,10 @@ class StationState:
     # Runtime integrity counters for long-lived sessions
     runtime_sync_events: int = 0
     shadow_queue_corrections: int = 0
+    # Playback-seam cart. Session-local: a restart clears the counts. The dial
+    # itself lives on config.audio.boundary_imaging.
+    boundary_carts_aired: int = 0
+    boundary_imaging_skips: dict[str, int] = field(default_factory=dict)
     playback_epoch: int = 0
     # Producer rescue-bridge telemetry (#547 observability). Every time a
     # drain/resume/idle bridge enqueues rescue audio the station is, briefly,
@@ -2903,6 +2959,7 @@ class StationState:
         self.audible_playback_epoch = self.playback_epoch
         self.current_stream_audible = True
         self.force_recovery_active = False
+        segment.mark_audible()
         now = time.time()
         metadata = segment.metadata if isinstance(segment.metadata, dict) else {}
         try:
@@ -3498,6 +3555,27 @@ class StationState:
         self.segments_produced += 1
         label = ", ".join(brands) if brands else "Ad break"
         self._log("ad", f"Ad: {label}")
+
+    def reserve_ad_break(self, reservation_id: str, identity: str = "") -> bool:
+        """Reserve one queued break without crediting it as aired."""
+        token = reservation_id.strip()
+        if not token or token in self.ad_break_reservations:
+            return False
+        self.ad_break_reservations[token] = identity.strip()
+        return True
+
+    def release_ad_break(self, reservation_id: str) -> None:
+        """Release a queued break that left the timeline before audibility."""
+        self.ad_break_reservations.pop(reservation_id, None)
+
+    def commit_ad_break(self, reservation_id: str) -> str | None:
+        """Commit one reserved break at the first listener-audible chunk."""
+        identity = self.ad_break_reservations.pop(reservation_id, None)
+        if identity is None:
+            return None
+        if identity:
+            self.packaged_ad_history.append(identity)
+        return identity
 
     def after_station_id(self) -> None:
         """Advance counters after a station ID stinger."""

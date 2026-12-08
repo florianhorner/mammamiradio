@@ -9,6 +9,17 @@ from unittest.mock import MagicMock
 
 import pytest
 
+# core/config.py:37 runs a bare load_dotenv() at import time, which is during
+# pytest collection, before any fixture. The workspace .env would leak keys such
+# as HA_URL and HA_ENABLED into every test and fail six of them locally while CI
+# (no .env) stays green. python-dotenv honours this switch inside load_dotenv();
+# it needs python-dotenv >= 1.2 and must be a direct assignment: an inherited
+# "0" is a truthy-looking value that python-dotenv treats as "not disabled".
+# Keep this at module level. A fixture runs too late, and the spawned HA
+# projection worker (home/ha_context.py) inherits whatever this process holds.
+# tests/core/test_config_env_overrides.py asserts both the site and the effect.
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+
 
 @pytest.fixture
 def external_media_installed(monkeypatch):
@@ -40,14 +51,23 @@ def external_media_missing(monkeypatch):
 
 @pytest.fixture(autouse=True, scope="session")
 def _isolate_env():
-    """Prevent real operator settings from leaking into tests via load_dotenv."""
+    """Keep exported credentials and runtime overrides out of the session.
+
+    The workspace ``.env`` is already blocked at collection time by the
+    ``PYTHON_DOTENV_DISABLED`` assignment at the top of this file; this fixture
+    covers keys the developer exported in their shell instead.
+    """
     sensitive = [
         "ANTHROPIC_API_KEY",
         "OPENAI_API_KEY",
         "AZURE_SPEECH_KEY",
         "AZURE_SPEECH_REGION",
         "ELEVENLABS_API_KEY",
+        "HA_ENABLED",
         "HA_TOKEN",
+        "HA_URL",
+        "MAMMAMIRADIO_BIND_HOST",
+        "MAMMAMIRADIO_PORT",
         "STATION_NAME",
         "STATION_THEME",
     ]
@@ -67,6 +87,33 @@ def _reset_tts_voice_memoization():
     reset_voice_failures()
     yield
     reset_voice_failures()
+
+
+class _OfflineEdgeCommunicate:
+    """Stands in for ``edge_tts.Communicate``: every render fails at once.
+
+    Edge needs no key, so nothing else stops a test from reaching the real
+    service. A real render makes the suite slow and network-dependent, and its
+    result depends on whether Microsoft accepts today's handshake.
+    """
+
+    def __init__(self, text: str, voice: str, *args: object, **kwargs: object) -> None:
+        self.voice = voice
+
+    async def save(self, *args: object, **kwargs: object) -> None:
+        raise ConnectionError(f"Edge TTS is offline in tests ({self.voice}); patch edge_tts.Communicate to render")
+
+
+@pytest.fixture(autouse=True)
+def _offline_edge_tts(monkeypatch):
+    """Keep every test off the real Edge TTS service.
+
+    A test that renders patches ``edge_tts.Communicate`` itself; its patch is
+    applied after this one, so it wins.
+    """
+    import edge_tts
+
+    monkeypatch.setattr(edge_tts, "Communicate", _OfflineEdgeCommunicate)
 
 
 @pytest.fixture(autouse=True)

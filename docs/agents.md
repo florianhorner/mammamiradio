@@ -20,25 +20,17 @@ This file supplements the global instructions for the `mammamiradio` repository.
   or attach its household/cloud/MQTT devices without explicit authorization in
   the current message. Keep lab state and credentials under gitignored
   `tmp/first-listen-ha-lab/`, never `.context/` or tracked files.
-- Before opening any PR (ANY runtime — Claude, Codex, Cursor): commit and
-  review the implementation, run `scripts/emit-review-evidence.sh`, and commit
-  the immutable receipt it writes under `proof/preship-reviews/v2/`. Integrating
-  the base locally (`git merge origin/main`) does not burn that receipt:
-  verification accepts it when HEAD is exactly the reviewed content cleanly
-  merged with a landed base, so integrate, push, and land. Any other change —
-  a conflict, a hand-edited merge, new work after the review — needs a fresh
-  review and a fresh receipt. `scripts/emit-review-evidence.sh --reattest`
-  applies the same rule and is optional; run it when you want the branch's
-  evidence to name the integrated content, and commit what it changed (the
-  derived receipt plus the superseded branch receipts it removes).
-  Receipts are content-addressed additions, so parallel PRs never conflict on
-  evidence (the legacy fixed-name `proof/preship-review.json` is retired). CI
-  checks the receipt from trusted base code and remains report-only during
-  migration. V2 is process evidence for trusted repository writers, not a
-  signed attestation: CI cannot retrieve the local ledger behind its source
-  hash. The report-only `pull_request` workflow is also PR-controlled; move
-  orchestration to a base-owned exact-head control plane before making the
-  result required.
+- Open PRs through `/ship` and review the implementation (adversarial,
+  test-coverage, and docs/config-consistency) before opening. Review changed
+  code again after fixes or conflict resolution. Local review-ledger entries
+  and committed v2 review receipts are no longer PR or landing admission gates.
+  Historical receipts under `proof/preship-reviews/v2/` and their standalone
+  verifier remain readable; do not emit or refresh them for ordinary PRs.
+  This retires automatic content-binding of the local review record, not code
+  review, required CI, branch freshness, bot-thread or release/HA gates.
+- Run `scripts/pre-lint.sh` before pushing. It is the shared, non-mutating
+  deterministic lint surface used by the pre-push hook and Quality CI; it does
+  not replace the full pytest/coverage, browser, ARM, or release gates.
 - If Conductor lifecycle hooks change, update the `scripts/conductor-*.sh` files (and your Conductor `.conductor/settings.toml`) in the same change
 - On version bumps, keep `CHANGELOG.md` and `ha-addon/mammamiradio/CHANGELOG.md` in sync
 - In engineering reviews, present real alternatives and their trade-offs, then
@@ -72,31 +64,12 @@ Marco and Giulia. Future host-writing changes must preserve these traits:
 
 ## Parallel workspaces
 
-Admission, Path A vs Path B, write-sets, and the "do this now" triage live in
-[`docs/runbooks/parallel-workspaces.md`](runbooks/parallel-workspaces.md).
-Hard rules agents must not invent around:
+Use one writer per worktree. Resolve conflicts in the source checkout, rerun
+affected checks and review the resulting diff. The maintainer merges human and
+feature PRs through `scripts/land-pr.sh`. Queue reports are advisory and cannot
+authorize a merge. See the [merge and queue runbook](runbooks/parallel-workspaces.md)
+for supported commands and shared-file constraints.
 
-- Max 3 active Conductor workspaces for this repo, including an active train.
-  Do not create a fourth to "help" merge, fix conflicts, or orchestrate the
-  others.
-- Do not merge. The maintainer lands with `scripts/land-pr.sh`.
-- Path B workers do not edit shared files listed in that runbook; put a
-  manifest note in the handoff. A dedicated Path A workspace may own those
-  files only when its objective and exclusive write-set name them.
-- Do not spawn workspaces, trains, or extra PRs unless the current message
-  assigned that role.
-
-## PR Landing Queue
-
-- For multi-PR or coordinator landing sessions, run `scripts/pr-queue-status.sh`
-  at the start and again after each confirmed merge so the remaining queue is
-  based on current GitHub/worktree state rather than chat memory.
-- The single landing conductor owns the full output and merge order. Individual
-  PR agents may include the relevant script output as their readiness receipt
-  before handing off.
-- For ordinary single-PR work, `scripts/pr-queue-status.sh` is optional and
-  advisory only. It must not be treated as a merge gate; `scripts/land-pr.sh`
-  remains the only required landing path.
 
 ## Dependabot Batches
 
@@ -119,20 +92,11 @@ Hard rules agents must not invent around:
   dependency break.
 - Treat semver-major GitHub Actions PRs as manual landings: inspect the fresh
   rebased diff, confirm required checks are green, include HA integration checks
-  when workflow changes touch the Home Assistant surface, write review-log
-  coverage for the exact head, then run `scripts/land-pr.sh <pr>`.
+  when workflow changes touch the Home Assistant surface, review the exact
+  head, then run `scripts/land-pr.sh <pr>`.
 - If Dependabot says it cannot rebase a PR because the branch was edited, or a
   dependency PR becomes conflict-dirty after another dependency merge, use
   `@dependabot recreate` from an authenticated maintainer account and re-review
   the recreated head. GitHub Actions must not post Dependabot rebase or recreate
   commands: its bot actor is rejected, and batch-wide nudges create repeated
   comment and CI churn under strict up-to-date checks.
-
-## Integration Trains
-
-- Default ship path, WIP cap, and write-sets:
-  [`docs/runbooks/parallel-workspaces.md`](runbooks/parallel-workspaces.md).
-- When active, `Train/Listener QS` uses `train/listener-qs` from a recorded
-  `origin/main` SHA. Path B stays dormant until the maintainer creates that
-  branch and its dedicated Conductor workspace. Feature worktrees targeting
-  the active train hand off through `docs/listener-qs-train.md`.

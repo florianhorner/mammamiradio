@@ -2,6 +2,15 @@
 
 This repo supports three deployment models: Docker container, Home Assistant add-on, and local Python dev.
 
+For local Python, startup settings come from `.env` and `radio.toml`; changes
+take effect after a restart. Host personality controls in Admin are session-only.
+Under `[brand]`, optional `tagline_en` and `about_en` provide the English Player
+hero copy. Super Italian uses `tagline` and `about`; without English variants,
+existing custom copy remains the fallback. Short Italian atmosphere is retained.
+Motore shows the running package version and startup build when available.
+Application output remains in the terminal or Run panel that started the local
+process, container logs for Docker, or the app's Log tab in Home Assistant.
+
 ## What a real deployment needs
 
 - Python 3.11+
@@ -32,13 +41,12 @@ boundary is [Music sources and rights boundaries](music-sources.md).
 In a standalone installation that deliberately enables the optional
 `external-media` extra, live Italian charts may supplement the base through
 yt-dlp. A missing or failed extractor falls back to local or starter music. On a
-genuine empty-queue gap, the playback loop rescues from the packaged
-`continuity_1.mp3` clip, the norm cache, then eligible bundled starter assets;
-only when no eligible music exists does it repeat packaged recovery, with
-`emergency_tone.mp3` as the neutral two-second cold-cache last rung. After 60
-seconds without any bridge asset it requests forced banter, so the queue recovers
-without crashing or stalling on silence. Quality-rejected and operator-banned
-cache files remain ineligible.
+genuine empty-queue gap, the playback loop starts with packaged
+`continuity_1.mp3`, then tries eligible norm-cache music before repeating packaged
+recovery. If neither is available for 60 seconds, it requests forced banter from
+the producer. Starter-song and emergency-tone recovery belong to the producer
+and control paths described below. Quality-rejected and operator-banned cache
+files remain ineligible.
 
 The `/healthz`–`/readyz` silence gate keys on nothing airing at all, not on an
 empty queue: a station bridging on packaged recovery is on air, so the add-on
@@ -46,11 +54,13 @@ watchdog is not invited to restart it mid-recovery. The required recovery files
 under `mammamiradio/assets/demo/recovery/` are durable package resources, not temp
 renders, and cleanup paths guard them before unlinking anything marked ephemeral.
 On an empty queue the rescue ladder opens after `FIRST_BYTE_GRACE_SECONDS` (1s).
-Resume and idle bridges prefer a cached song, then the short branded continuity
+Normal admin and Home Assistant Resume own their immediate audio reservation;
+the producer starts ordinary programming without adding a second resume clip.
+Only explicit forced start delegates that first bridge to the producer. Forced
+start, idle wake, and drain bridges prefer a cached song, then a verified starter
+catalog song when that is the active source, then the short branded continuity
 clip, with a permissive cache retry before the emergency tone when the clip is
-unavailable. An active-playback drain adds one rung after the strict cache miss:
-when the packaged starter catalog is the active source, it admits a verified
-starter song directly before falling back to the continuity clip. Startup first
+unavailable. Startup first
 tries the restart handoff spool (`cache/restart_handoff/`), admitting
 already-normalized music ahead of the producer/playback tasks (see
 `docs/architecture.md` → "Restart handoff spool"). The producer's multi-segment
@@ -100,13 +110,68 @@ Environment:
 - `ADMIN_USERNAME`
 - `ADMIN_PASSWORD` or `ADMIN_TOKEN` — required for any non-loopback bind in standalone mode; optional for the HA add-on, which trusts its own LAN (see **Admin access model**)
 - `ANTHROPIC_API_KEY`
-- `OPENAI_API_KEY` (optional, used for TTS and as script generation fallback)
+- `OPENAI_API_KEY` (optional, script generation fallback)
+- `ELEVENLABS_API_KEY` (optional, the one premium-voice key for the shipped cast)
 - `HA_TOKEN` if Home Assistant integration is enabled
 
 Static config:
 
 - `radio.toml`
-- `model_registry.toml` — AI model IDs, task routing, OpenAI TTS model, and per-model pricing. Must sit beside `radio.toml`. If missing, the station boots and plays music but degrades to stock host copy and Edge voices until it is restored.
+- `model_registry.toml` — AI model IDs, task routing, an optional OpenAI speech model (none pinned), and per-model pricing. Must sit beside `radio.toml`. If missing, the station boots and plays music but degrades to stock host copy and Edge voices until it is restored.
+
+For cast review, `scripts/audition_tts_voices.py --identity-recalibration` uses the
+configured station announcer route, including Edge, and refuses substituted voices.
+Rebuilding a frozen audio pack still requires that pack's approved provider routes;
+a new identity audition does not recast or reapprove existing packs.
+The speech-cast binding check rejects duplicate ad names involving an airtime voice;
+give those voices unique names so each listening row can be attributed correctly.
+
+### Environment variables (full catalog)
+
+Every variable the station reads, with its default and fallback. Model selection lives in `model_registry.toml` (see [Dynamic LLM routing](architecture.md#dynamic-llm-routing-which-model-voices-each-task)); secrets stay in `.env`.
+
+- `MAMMAMIRADIO_BIND_HOST`, `MAMMAMIRADIO_PORT`: bind address and port
+- `MAMMAMIRADIO_CACHE_DIR`, `MAMMAMIRADIO_TMP_DIR`, `MAMMAMIRADIO_MUSIC_DIR`: override cache, temporary-work, and operator-supplied music directories. The supplied Docker container keeps all three under `/data`. The Home Assistant app keeps cache and tmp under `/data` and sets the music directory in `run.sh`: `/media/<folder>` when `/media` is mounted (Music folder setting, default `mammamiradio`), `/data/music` when Media is not mounted or the chosen folder is a symlink, and `/tmp/mammamiradio-data/music` only when Media is not mounted and `/data` cannot be created.
+- `MAMMAMIRADIO_MAX_CACHE_MB`: maximum size of the normalization cache in MB; defaults, clamps, the add-on option, and the disk-safe ceiling are in [Music cache sizing](#music-cache-sizing) below.
+- `LOG_LEVEL`: override log verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`; default `INFO`)
+- `MAMMAMIRADIO_HTTP_LOG_LEVEL`: log level applied to the HTTP client loggers `httpx`, `httpcore` and the SDK transport loggers `httpx2`, `httpcore2` (default `WARNING`). Levels below `WARNING` are clamped to `WARNING` because Jamendo sends its client id in query strings; `ERROR` or `CRITICAL` raise the threshold; invalid values fall back to `WARNING`.
+- `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_TOKEN`: admin auth
+- `ANTHROPIC_API_KEY`: Claude banter/ad generation
+- `OPENAI_API_KEY`: script generation fallback through the active quality profile when Anthropic is unavailable. It also voices custom `engine = "openai"` voices, but only with a speech model pinned under `[tts.openai]` in `model_registry.toml`; none ships pinned, so those voices air on their Edge double
+- `AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION`: Azure Speech TTS for custom host/sweeper/ad voices routed to `engine = "azure"`; the shipped cast uses none. Both required together; if either is absent the voice falls back to its per-voice Edge fallback (never silence). Listeners never see the downgrade.
+- `ELEVENLABS_API_KEY`: ElevenLabs TTS for voices routed to `engine = "elevenlabs"`, the only paid speech key the shipped cast uses (hosts and ElevenLabs ad characters; the ident and two ad voices are free Edge voices). Absent key falls back to the per-voice Edge fallback. The one-key cast is an interim decision with a review date; see `docs/release-process.md`.
+- `HA_TOKEN`: Home Assistant API token
+- `HA_URL`: Home Assistant API base URL (auto-set by the HA add-on to `http://supervisor/core`; direct Core installs normally use `http://host:8123`)
+- `HA_ENABLED`: force-enable HA integration (`true`/`1`/`yes`)
+- `MAMMAMIRADIO_HA_CONTEXT_ENABLED`: explicit permission for generated host segments to refresh and use the filtered Home Assistant state snapshot (`true`/`1`/`yes` | `false`/`0`/`no`). On a fresh or unclassified install, omission starts **off** until First Listen audio is confirmed and the operator enables a fresh filtered preview; a verified private Home profile may restore broader behavior at a segment boundary. Older installs without valid evidence remain off until fresh sound confirmation and narrow consent; already-narrow installs retain their behavior. The HA add-on exposes the optional choice as `ha_context_enabled`. Turning it off keeps HA entity publishing but stops full-state and timer reads/interrupts plus Home-derived host generation and memory work.
+- `MAMMAMIRADIO_HA_CONTEXT_POLL_INTERVAL`: seconds between full Home Assistant state refreshes for host prompt context (positive integer; default `300`). Maps to `[homeassistant] poll_interval` / add-on `ha_context_poll_interval`; invalid values are ignored with a warning.
+- `MAMMAMIRADIO_HA_CONTEXT_REFRESH_TIMEOUT`: foreground wall-clock wait (seconds, positive float) before a warm prompt-context refresh falls back to the last prompt-safe snapshot (default `2.0`; env > toml). It never cancels the producer-owned request: one request continues in the background for at most 30 seconds total and may be adopted only at the next `BANTER`/`AD`/`NEWS_FLASH` preparation boundary, never into audio already rendering or queued. `/api/states`, optional registry metadata, and optional weather enrichment begin together; the optional calls are individually bounded, best-effort, and cannot extend that same 30-second cap. The first cold registry/weather warm-up waits in the foreground for the larger of the configured wait and 20 seconds (`_HA_CONTEXT_COLD_LOAD_TIMEOUT`); later segments while that request runs reuse the safe snapshot immediately. Failed attempts retry no earlier than the configured poll interval. A snapshot older than `max(2 × poll_interval, 120s)` — including a completed reply that becomes stale while waiting in the mailbox — is retained for diagnostics but withheld from prompts and delayed one-shots; the first fresh result after that gap resynchronizes ambient state without replaying delayed full-context events, directives, interrupts, ritual/radio matches, or running gags. Timer interrupts stay on their separate lightweight entity poll with `timer` provenance, so full-context stale suppression cannot erase a current timer alert. No new HA add-on option exposes the 30-second cap. A non-float or ≤0 configured foreground wait is ignored with a warning.
+- `MAMMAMIRADIO_HA_MOOD_LLM`: enable the experimental Home Assistant home-mood scene namer (`true`/`1`/`yes`; default **off**). Off means `classify_home_mood` uses the local heuristic ladder only. On means the station may ask the configured LLM for a short radio-friendly home mood from the already-budgeted HA context slice; missing keys, timeout, rejected or invalid output, disabled HA, and a tripped Anthropic circuit breaker (auth/usage failures already detected by script generation) all fall back to the heuristic ladder.
+- `MAMMAMIRADIO_HA_MOOD_TTL_SECONDS`: refresh cadence for the experimental HA mood LLM result, in positive seconds. Keeps repeated banter/ad/news refreshes from paying for the same home scene name every time. Past the TTL the last scene keeps airing while a refresh runs (stale-while-revalidate, capped by the built-in `STALE_SCENE_MAX_SECONDS` in `home/scene_namer.py`), so a paid scene is actually heard between minutes-apart consumer segments; beyond the cap the heuristic ladder airs. Invalid or non-positive values fall back to the built-in default.
+- `MAMMAMIRADIO_HA_MEDIA_PLAYER_PUSH`: whether to push the `media_player.mammamiradio` ghost entity to HA via REST (`true`/`1`/`yes` | `false`/`0`/`no`; default **on**). The HA add-on exposes it as the `ha_media_player_push` option (mapped in `run.sh`). Operators who install the HACS `custom_components/mammamiradio` integration turn it **off**: the registered `MediaPlayerEntity` then owns `media_player.mammamiradio`, and a continued REST push to the same id would clobber it (the HA state machine is last-writer-wins) and flap the card. When off, `push_state_to_ha` in `home/ha_context.py` skips only the `media_player` POST and deletes the stale ghost once (so the integration claims a free id, no `_2` suffix); the three `sensor.mammamiradio_*` / `binary_sensor.mammamiradio_on_air` pushes (no registered backing, no collision) keep flowing, with unchanged payloads deduped between bounded recovery heartbeats. See `docs/integrations/ha-integration.md`.
+- **HA add-on option durability:** `/data/options.json` is a Supervisor-generated startup projection; `run.sh` and startup loaders may read it, but runtime code must never write it directly. The one sanctioned write is `run.sh`'s one-time Jamendo secret migration at startup, before the app: guarded by the `/data/.jamendo_client_id_migrated_v1` marker, it atomically rewrites the file once (temp file + rename) to drop the legacy `jamendo_client_id` key, and only after a non-empty value is durably relocated into the owner-only `/config/secrets.env`. The rest of the Supervisor option contract is in [Startup flow](architecture.md#startup-flow).
+- `STATION_NAME`: override the listener-facing station identity from `radio.toml`
+- `STATION_THEME`: override the internal scriptwriter prompt from `radio.toml`
+- **Dynamic LLM routing (`model_registry.toml`)**: script generation never names a model in code; the role, profile, catalog, effort, and pricing contract is in [Dynamic LLM routing](architecture.md#dynamic-llm-routing-which-model-voices-each-task).
+- `MAMMAMIRADIO_QUALITY`: active quality profile (`premium`|`balanced`|`economy`; default `balanced`). Creative work resolves to Opus/Sol for `premium`, Sonnet/Terra for `balanced`, and Haiku/Luna for `economy`; latency-sensitive `fast` work stays on Haiku/Luna in every profile. Operator-toggleable from the admin Engine Room "AI Quality" dial (hot-swaps live with no restart and no queue purge; the current segment finishes airing first). Persisted to `.env` in standalone mode and Supervisor's stored `quality_profile` option in HA add-on mode. The HA add-on option replaced the old `claude_model` dropdown; a stored legacy `claude_model` remains a compatibility input only while no `quality_profile` exists, and any later Supervisor-backed admin save (not just a quality_profile save) safely removes it.
+- `CLAUDE_MODEL` / `CLAUDE_CREATIVE_MODEL` / `OPENAI_SCRIPT_MODEL`: back-compat emergency overrides. Each replaces the registry catalog value its role resolves to under the default profile, so it takes effect under any profile (precedence: env > catalog). `CLAUDE_CREATIVE_MODEL` → anthropic creative-role model; `CLAUDE_MODEL` → anthropic fast-role model; `OPENAI_SCRIPT_MODEL` → every OpenAI catalog entry (one global OpenAI fallback model). The anthropic vars target their role's catalog key under the default profile; `OPENAI_SCRIPT_MODEL` does not affect the separately configured TTS model. `scripts/eval_openai_script_model.py` uses the registry's OpenAI catalog by default; `--models` remains an explicit experiment override.
+- `MAMMAMIRADIO_ALLOW_YTDLP`: standalone-only opt-in for external media resolution (`true`/`1`/`yes`). It is effective only when the optional `external-media` extra supplies the `yt-dlp` distribution/module/executable. The default package and Conductor keep it off; both Home Assistant add-ons force it off and omit the extractor entirely. Capability means `operator_enabled`, never copyright clearance.
+- `JAMENDO_CLIENT_ID`, `MAMMAMIRADIO_JAMENDO_ENABLED`, `MAMMAMIRADIO_JAMENDO_NONCOMMERCIAL_ACKNOWLEDGED`, `MAMMAMIRADIO_JAMENDO_ACK_REVISION`: private facts for the explicit, default-off transient Jamendo source. Enablement requires the current non-commercial-use acknowledgement; a client ID is not part of the gate. The station ships its registered application ID as `BUNDLED_JAMENDO_CLIENT_ID` in `core/config.py`. Jamendo issues one client ID per application, not per listener. `JAMENDO_CLIENT_ID` overrides the bundled value, and malformed overrides fall back to the bundled ID with a warning. `playlist.jamendo_client_id_source` records the resolved credential source (`operator`, `bundled`, or empty). An empty `BUNDLED_JAMENDO_CLIENT_ID` restores operator-only behavior. Since an ID always resolves when bundled access exists, `capabilities.jamendo`, `playlist.py` readiness, and `status_payload.py` source projection use `jamendo_enabled`, not ID presence. Jamendo provider code 6 maps to `rate_limited`; the operator card reports automatic retry with no credential change presented as a remedy. The provider owns at most one lease and one single-use artifact. Neither may enter cache, SQLite, rescue, handoff, clips, derivatives, or restart state. **`JAMENDO_CLIENT_ID` remains separately required by `scripts/starter-catalog.py acquire` for a `provider: jamendo` row.** That bundled starter path is separate from the transient runtime source and uses attribution-only tracks. Jamendo's public track page publishes no licence, so the API is the authority and acquisition needs a free client ID; Incompetech does not. The API response is hashed into the candidate receipt, `check` stays offline, and the recorded URL has its credential stripped. Incompetech hashes two independent documents, the piece page and `pieces.json`; Jamendo has one API response, so `piece_sha256` and `pieces_sha256` contain the same digest.
+- `JAMENDO_COUNTRY`: optional 3-letter uppercase ISO 3166-1 alpha-3 candidate filter (e.g. `ITA`, `DEU`); empty disables the country filter.
+- `JAMENDO_ORDER`: optional Jamendo candidate sort (`popularity_week` | `popularity_month` | `popularity_total` | `releasedate_desc` | empty).
+- `JAMENDO_LIMIT`: bounded candidate-discovery depth, integer `1`-`200`; it does not create a durable Jamendo rotation.
+- `MIN_COOLDOWN_HOURS`: override the release-cooldown window (default `24`, read by `scripts/check-release-cooldown.sh`)
+- `MAMMAMIRADIO_SUPER_ITALIAN`: station personality dial (`true`/`1`/`yes` to enable; default off). When OFF (default), listener UI uses English utility copy with Italian headlines and station-feel words, and AI hosts target roughly 75% English / 25% Italian (English carries the information; Italian carries greetings, exclamations, punchlines, and occasional complete Italian sentences); admin stays English-first. When ON, listener UI is Italian and hosts speak 100% Italian (only song/artist/brand names and the guest host's Bavarian phraselets are exempt). The language policy is centralized in `hosts/language_policy.py` and consumed by `hosts/prompt_world.py`, so every LLM speech surface follows the mode — news and ads no longer stay all-Italian inside an English-led normal-mode show. Operator-toggleable from admin Engine Room (hot-reloadable; persisted to `.env` in standalone mode and Supervisor's stored `super_italian_mode` option in HA add-on mode).
+- `MAMMAMIRADIO_FESTIVAL_MODE`: enable Festival Mode (`true`/`1`/`yes`; default off). Hosts become theatrical music competition MCs — fictional Italian-regional delegations, dramatic scoring, drinking game triggers. Toggleable live from the admin panel without a restart; persisted to `.env` in standalone mode and Supervisor's stored `festival_mode` option in HA add-on mode.
+- `MAMMAMIRADIO_GUEST_HOST`: keep the rotating guest host on the roster (`true`/`1`/`yes` | `false`/`0`/`no`; default **on**). An explicit falsy value drops the guest (`GUEST_HOST_NAME` in `core/config.py`, currently "Hans Günther") from `config.hosts` at load time — so the system prompt, the prompt cache key, and voice validation are all clean with no per-call gating. `config.py` owns the canonical name; `scriptwriter.py` imports it so the roster gate and prompt logic can't drift on the spelling. The HA add-on exposes it as the **Guest host** option (mapped in `run.sh`); applied at the next (add-on) restart, not a live admin toggle.
+- `MAMMAMIRADIO_PACING_SONGS_BETWEEN_BANTER`, `MAMMAMIRADIO_PACING_SONGS_BETWEEN_ADS`, `MAMMAMIRADIO_PACING_AD_SPOTS_PER_BREAK`: pacing overrides read at config load (env > `radio.toml [pacing]`), each clamped to the same bounds as `_validate()` / `PATCH /api/pacing` (banter 2-60, ads 1-60, ad spots 1-5) so a stale value degrades to the clamp instead of failing boot (INSTANT AUDIO). These are how a live admin pacing-slider save survives a restart: `PATCH /api/pacing` persists every present key in one atomic operation — `.env` in standalone mode (`_save_dotenv`), one complete Supervisor option transaction in HA add-on mode (`_save_addon_option_batch`) — persist-first / mutate-second like the Super Italian and On-Air Sound toggles, so a failed write returns 500 and leaves both live and durable config untouched. The HA add-on exposes them as the **Songs between host breaks** / **Songs between ad breaks** / **Ads per break** options (mapped in `run.sh`), and each records an `operator_action` ledger row on change.
+- `MAMMAMIRADIO_BROADCAST_CHAIN`: enable/disable the FM on-air colouring pass (`true`/`1`/`yes` | `false`/`0`/`no`; default `false` — studio-clean; the colour is deliberately subtle and often imperceptible on good speakers). Overrides `[audio] broadcast_chain` in `radio.toml` (env > toml). The HA add-on exposes it as the **On-Air Sound** option (mapped in `run.sh`); standalone operators set it in `.env` or pass it as a container env var. Off = studio-clean output. Operator-toggleable **live** from the admin Engine Room On-Air Sound dial (`POST /api/broadcast-chain`): re-arms the egress chain on the next produced segment with no restart and no queue purge (so an operator can A/B the FM colouring against studio-clean on the live stream), and persists to `.env` in standalone mode or Supervisor's stored `broadcast_chain` option in HA add-on mode.
+- `MAMMAMIRADIO_BOUNDARY_IMAGING`: enable/disable the short packaged station sounds between songs and talk (`true`/`1`/`yes` | `false`/`0`/`no`; default **on**). Overrides `[audio] boundary_imaging` in `radio.toml` (env > toml). An unrecognised value logs a warning and forces the dial on, even when TOML sets it off. The playback loop may broadcast one packaged file (`stingers/music_to_speech.mp3`, `stingers/speech_to_music.mp3`, `bumpers/ad_in.mp3`, or `bumpers/ad_out.mp3`) before the next programme file; a missing or unusable file is a clean cut. The two stingers cover song/talk seams, including locally produced talk; ad-in/ad-out carts apply only to packaged spots because live breaks already contain their own bumpers. Producer rendering does not bake boundary stings into programme files. The cart is not a queue item. Operator-toggleable **live** from the admin Engine Room Transitions dial (`POST /api/boundary-imaging`, recorded as an `operator_action`): the next seam follows the dial, the cart already playing finishes, and the queue is not purged. Standalone persists the value to `.env` before the runtime changes. The HA add-on does not write `.env` or a Supervisor option; the dial returns to its startup setting (on by default) after a restart.
+- `MAMMAMIRADIO_LEDGER_ENABLED`: enable the provenance ledger / Show Memory (`true`/`1`/`yes`; default **off** in standalone, **on** in HA addon via `run.sh`). When on, a best-effort daemon thread records how each aired moment was made — the raw LLM attempts (Tier 1), the final spoken script (Tier 2), and the true aired outcome (Tier 3) — as daily-rotated JSONL under `cache_dir/ledger` (dir `0700`, files `0600`). Station-wide operator toggles (Super Italian, Chaos, Festival, AI quality, On-Air Sound, Transitions) are also recorded as `operator_action` rows (`{action, old_value, new_value, source}`) via `_record_operator_action` in `web/streamer.py`, so a debrief can see what the operator changed and when — FastAPI runs with `--no-access-log`, so without this the toggle POST leaves no trace. Best-effort like every other row (a ledger failure never affects whether the toggle applied). Off by default in standalone because the rows include home + listener context written locally in plaintext. A banter Tier-2 row also carries `line_accounting` (`{authored, aired, dropped_empty, dropped_malformed, dropped_guest_host, dropped_duplicate}`) whenever individual written lines were dropped before air, so a short exchange is distinguishable from a full one without re-parsing the raw model output — `final_script` only ever carries the survivors. The field is absent when nothing was lost. Never raises into the audio path; a saturated queue drops the oldest row and surfaces a `ledger_heartbeat`. The ledger directory is always derived from `MAMMAMIRADIO_CACHE_DIR`, so when set it inherits the addon (`/data/cache`) vs standalone (`./cache`) resolution. **HA addon:** enabled in `run.sh` (operator's own system, data stays local at `/data/cache/ledger/`). Not exposed in the addon options UI — not a user-facing toggle.
+- `MAMMAMIRADIO_LEDGER_RETENTION_DAYS`: days of provenance history to keep before a day-rollover gzips and prunes older files (positive integer; default `14`). The deque cap (`ledger_queue_max`, default `2000` rows) is config-only in `StationConfig` with no env override.
+- `MAMMAMIRADIO_CHAOS_MODE`: the Chaos mode dial (`true`/`1`/`yes`/`on` | `false`/`0`/`no`/`off`). `_read_persisted_chaos_mode` in `mammamiradio/main.py` reads it at startup to restore `chaos_mode_active` without arming a first strike; an unset value on the HA add-on falls back to `chaos_mode_active` in the Supervisor-generated `/data/options.json`, and anything else means off. The admin Chaos toggle writes it to `.env` in standalone mode.
+- `MAMMAMIRADIO_SKIP_QUALITY_GATE`: any non-empty value makes `mammamiradio/scheduling/producer.py` skip its `validate_segment_audio` checks: the music prewarm candidate and the rendered music track (both only for non-starter sources, which are otherwise checked), the rendered banter segment, and the assembled ad break. Nothing else reads it; leave it unset outside tests.
+- `MAMMAMIRADIO_FFMPEG_TIMEOUT_SEC`: wall-clock limit in seconds for each FFmpeg and FFprobe subprocess started by `mammamiradio/audio/normalizer.py` and by the `mammamiradio/audio/audio_quality.py` checks, which import the same `_FFMPEG_TIMEOUT_SEC` (default `180`); a timed-out render or quality probe is logged and treated as failed, while the bed generator's duration probe falls back to 30 seconds.
 
 ## OpenAI fallback evaluator
 
@@ -135,6 +200,74 @@ spoken-text `PASS`/`FAIL`/`N/A` states); provider or JSON failures use `floor: n
 remain separate from those checks. A completed default run is observational and exits `0`
 even when a receipt fails. Use unit tests—not a paid run—as CI enforcement.
 
+## Haiku fast-path benchmark
+
+`scripts/bench_haiku_fast_path.py` is a local operator command for comparing the
+**fast-role model** (transitions and post-air memory extraction) against its candidate
+successor: the registry's Haiku 4.5 pin as arm A, and Haiku 5.5 at effort `low`, effort
+`medium`, and default as arms B, C, and D, plus two arms that change the request shape:
+E sends `thinking={"type": "disabled"}` at the default effort, and F sends effort `low`
+with the transition budget raised from 100 to 300 output tokens (memory extraction keeps
+its 900). E and F exist because Haiku 5.5 thinks by default and the thinking counts
+against `max_tokens`, so at the production transition budget the model can spend the whole
+budget before it writes any text. `--arms A,E,F` runs a subset; arm A is always included
+because the gate compares against it, and a selection that names no candidate arm stops with
+exit `2`, since a run that compares nothing would read as a pass. Rule: a change to the fast-role pin, its request
+shape, or its token budgets ships with a run of this benchmark on the current production
+prompts, and the registry decision quotes the run. Latency and output budgets measured on
+one model generation are not inherited by the next; a benchmark run showed Haiku 5.5
+spending the whole 100-token transition budget on thinking at its default effort, which no
+reading of the model card would have predicted. It makes paid Anthropic calls and is not a CI
+gate, not runtime enforcement, and not a change to `model_registry.toml`. It bypasses the
+registry's Haiku effort guard **on purpose**: the registry loader drops any effort entry
+whose catalog model starts with `claude-haiku` (`EFFORT_UNSUPPORTED_MODEL_PREFIX` in
+`core/config.py`, mirrored by `scripts/validate-addon.sh`) because Haiku 4.5 rejects
+`output_config.effort`, so `effort_for()` never returns an effort for the fast role and the
+production path can never try the candidate at a chosen effort. The benchmark therefore
+calls the Anthropic SDK directly with the same request shape production sends (system
+prompt, `max_tokens`, `max_retries=0`, the production per-attempt timeout), one request in
+flight at a time. Haiku 5.5's documented default effort is `medium`, so arms C and D are
+nominally the same server-side configuration and their spread doubles as a repeatability
+estimate.
+
+Always inspect the no-network preview first:
+
+```bash
+.venv/bin/python scripts/bench_haiku_fast_path.py --dry-run
+```
+
+The preview builds the full corpus through the production prompt builders (50 transition
+prompts captured from `write_transition`, 50 memory-extraction prompts from
+`_build_prompt`), checks that every prompt is distinct, and prints prompt sizes, the
+selected arms, the effort mechanism the installed SDK offers, the planned calls with the output budget each one sends, the timeout,
+the gate, the pricing rows with their source and capture date, and the receipt path. It
+needs no key, and the production config loader runs with every provider key hidden while
+the corpus is built, so neither the shell's key nor one kept in `.env` is read. A real run
+reads `MAMMAMIRADIO_BENCH_ANTHROPIC_API_KEY` first (a bench-specific name, so the benchmark's
+spend can run on its own key rather than the station's) and falls back to `ANTHROPIC_API_KEY`; it stops with exit `2`
+before any other work when neither is set. The command reads the shell environment only,
+not `.env`, so a key kept in `.env` is not seen:
+
+```bash
+MAMMAMIRADIO_BENCH_ANTHROPIC_API_KEY=... .venv/bin/python scripts/bench_haiku_fast_path.py
+MAMMAMIRADIO_BENCH_ANTHROPIC_API_KEY=... .venv/bin/python scripts/bench_haiku_fast_path.py --prompts-per-type 2
+MAMMAMIRADIO_BENCH_ANTHROPIC_API_KEY=... .venv/bin/python scripts/bench_haiku_fast_path.py --arms A,E,F
+```
+
+Each call appends one JSONL receipt row under `tmp/evals/` as it completes (latency,
+attempts, stop reason, tokens, output, usability flags computed with the production
+validators, a timed-out flag, cost); a `.summary.json` and a `.md` report land beside the
+receipts. The gate is latency only: a candidate arm passes a prompt type when its p95
+latency (nearest-rank, the `ceil(0.95*n)`-th sorted value) stays within +10 % of arm A and
+it produces no more unusable or too-long outputs than arm A. Error rows, including calls
+that hit the per-attempt timeout, are excluded from the latency percentiles and counted as
+not usable; the report carries a per-arm timeouts count and says how many timed-out calls
+the percentiles exclude. Cost is reported from the registry price for Haiku 4.5 and the
+documented list price for Haiku 5.5 (with the capture date; a `--pricing-capture` whose
+Haiku 5.5 row is not in the standard model-pricing table leaves the candidate unpriced),
+never gated. Exit `0` means every candidate arm passed both prompt types; `3` means at
+least one did not. A passing run is evidence for a registry proposal, not a bump.
+
 ## Runtime outputs
 
 - `tmp/` rendered segments and temp assets
@@ -154,16 +287,16 @@ hardware, so a small cache makes listeners wait more often.
 add-on defaults to 1500 MB and exposes the **Music cache size (MB)** option
 (`norm_cache_mb`). Explicit environment values outside 200-8000 are clamped; a
 malformed environment value uses the applicable default. Either correction logs
-a warning so config loading can complete. Supervisor validates the add-on option
+a warning so config loading can complete. Supervisor validates the add-on setting
 as an integer in that range before the container starts. If unsupported
 non-positive add-on input nevertheless reaches an internal ingestion path, both
 `run.sh` and the direct fallback silently use the 1500 MB add-on default.
 
-Size the cache for the rotation. A 200-track Jamendo rotation needs about 1 GB.
-Below that, LRU eviction can remove tracks before the rotation returns, which
-causes repeated cold renders. If a few songs repeat while others rarely play,
-increase the cache. **On-Air Sound** roughly doubles the per-track footprint
-because each song keeps a normalized file and a coloured bake.
+Size the cache for the cache-backed music rotation. If LRU eviction removes
+tracks before the rotation returns, a larger cache can avoid repeated cold
+renders. Jamendo transient expansion bypasses this cache: each prepared file is
+deleted after its single use. **On-Air Sound** roughly doubles the per-track
+footprint because each song keeps a normalized file and a coloured bake.
 
 At startup, the station combines free space, reclaimable cache bytes, and a 512 MB
 reserve to choose the effective ceiling. It writes that value back to the config
@@ -255,6 +388,8 @@ and board previews. Pack layout, provenance, and its recovery boundary are in
 Runtime selection precedence and broadcast-chain boundaries are in
 [Architecture](architecture.md#modern-night-drive-imaging-pack).
 
+On air, the Engine Room **Transitions** dial (on by default) controls `stingers/music_to_speech.mp3` and `stingers/speech_to_music.mp3`, plus `bumpers/ad_in.mp3` and `bumpers/ad_out.mp3` around packaged ad spots. It leaves `ad_mid`, bumpers already inside live ad breaks, identity sounds, beds, and music-tail crossfades in place. Song/talk stings are added at playback, including for local-library music, so queued talk follows the current dial. Turn it off to hear the plain cut from the next break; the sound already playing finishes as it is. A Home Assistant add-on does not keep that choice: the dial returns to its startup setting (on by default) after a restart. Standalone keeps it in `.env`.
+
 ## Startup model
 
 The intended local startup path is:
@@ -285,12 +420,38 @@ Stop is persistence-first:
 
 Resume remains paused while it prepares the handoff:
 
-1. Reserve readable immediate audio: eligible norm-cache music, then
+1. Reserve readable immediate audio: eligible norm-cache music, then a
+   verified starter catalog song when that is the active source, then
    `continuity_1.mp3`, then `emergency_tone.mp3`.
+   Starter verification runs off the event loop; ownership is rechecked
+   before admission. Bans, cycle reservations, and pending dedications stay
+   ineligible.
 2. If no playable runway exists, return `503` with `force_available: true` and
    keep the marker.
 3. Remove the marker. If removal fails, return `503` and stay paused.
 4. Clear the runtime stop state and wake producer/playback.
+
+Recovery ownership follows the existing continuity epoch, queue, protected slot
+and active playback segment. At a control or idle wake boundary, the producer
+also acknowledges a reservation that already reached a listener and finished
+before it woke. Selection without listener delivery is not completed evidence.
+This acknowledgement suppresses another idle/drain bridge until ordinary audio
+is admitted; it never disables recovery for a later drain. Both producer bridge
+admission and playback fallback preparation recheck ownership after awaited work.
+New playable runway takes precedence over a prepared fallback. Deliberate Resume
+airplay remains in the informational `continuity` counter, excluded from the
+producer bridge-frequency warning.
+
+A Resume that a Stop overtakes is not the assetless path and must not offer Force
+Start: it answers `409` with "The station was paused again while it was starting"
+and leaves the marker in place. A second Resume sent while the first is still
+starting waits up to 3 seconds for it, then answers `409` with "The station is
+already starting". Starter verification is bounded at 2 seconds so Home
+Assistant's 5-second resume budget holds; a slower verification falls back to
+the packaged clip without marking the starter source failed, keeps running in
+the background, and a retry while it runs skips verification rather than
+starting a second one. A Resume queued behind another still honours a Stop that
+lands while it waits: it answers `409` too.
 
 The assetless path represents a corrupt installation and never starts
 automatically. After the normal `503`, the admin requires explicit operator
@@ -332,7 +493,7 @@ Shared Conductor lifecycle is defined by `scripts/conductor-*.sh`. The committed
 commit and PR writing contract; machine-specific overrides belong in
 `.conductor/settings.local.toml`, which is managed by the Conductor app:
 
-- setup bootstraps `.venv`, installs dev tooling, and links `.env` from `~/.config/mammamiradio/.env` when present, falling back to `$CONDUCTOR_ROOT_PATH/.env`
+- setup bootstraps `.venv`, installs dev tooling and the hash-locked runtime, and links `.env` from `~/.config/mammamiradio/.env` when present, falling back to `$CONDUCTOR_ROOT_PATH/.env`
 - run exports a workspace-specific port and tmp/cache dirs before delegating to
   `./start.sh`; external extraction remains off unless a standalone operator
   installs the extra and opts in
@@ -365,6 +526,12 @@ The read-only sidecar monitor in `scripts/stream_watch_server.py` is intentional
 `POST /api/listener-request` is public and rate-limited per listener identity.
 The identity is used only as input to the HMAC-backed rate-limit key; raw IP
 addresses are not stored in listener-request state or returned by the API.
+A caller still inside the 30-second window gets `429` before any of the body is
+read. The body is capped at 8 KiB before it is buffered or decoded (a larger
+`Content-Length` is refused outright; a chunked or understated body is abandoned
+as soon as it passes the cap), and a raw name over 240 characters or message
+over 2000 characters is refused, never sliced; all three answer `413` in the
+usual `{"ok": false, "error": ...}` shape and queue nothing.
 
 When the app is served through Home Assistant Supervisor ingress, Supervisor
 appends the caller chain in `X-Forwarded-For`. The station trusts forwarded
@@ -379,7 +546,7 @@ them, `X-Forwarded-For` and `X-Real-IP` are ignored and the direct peer address
 is the rate-limit identity. This narrow listener-request trust boundary is
 separate from the `/admin` private-network access model below.
 
-Admin (require `ADMIN_PASSWORD` or `ADMIN_TOKEN` unless on loopback):
+Admin (access follows the [Admin access model](#admin-access-model) below):
 
 - `GET /admin`, `GET /dashboard`
 - `GET /status`, `GET /api/capabilities`
@@ -392,9 +559,10 @@ Admin (require `ADMIN_PASSWORD` or `ADMIN_TOKEN` unless on loopback):
 - `GET /api/pacing`, `PATCH /api/pacing`
 - `GET /api/hosts`, `PATCH /api/hosts/{host_name}/personality`, `POST /api/hosts/{host_name}/personality/reset`
 - `POST /api/credentials`, `POST /api/track-rules`
+  - Standalone credential saves (`POST /api/credentials`, `POST /api/setup/save-keys`) return `422` and write nothing unless every value uses only letters, digits, and `. _ ~ + / = : @ -`. The start scripts `source` the `.env`, so any other character (quotes, `$`, backticks, spaces, `;`, Unicode line separators) could run as shell code on the next start. Existing `.env` lines are split on newlines only, so a hand-edited line the shell reads as one line stays one line. The add-on path is unaffected: it shell-quotes into `/config/secrets.env`, which is parsed and never sourced.
 - `GET /api/listener-requests`, `POST /api/listener-requests/dismiss`
 - `GET /api/search`, `POST /api/playlist/add`, `POST /api/playlist/remove`, `POST /api/playlist/move`, `POST /api/playlist/move_to_next`, `POST /api/playlist/load`, `POST /api/playlist/add-external`
-- `POST /api/hot-reload` — reload `language_policy.py`, `prompt_world.py`, `relationship.py`, `transitions.py`, `fallbacks.py`, `station_name_guard.py`, then `scriptwriter.py` (leaves-first) in-place without stopping the stream. Requires `--workers 1` (importlib reloads only the worker that handles the request; multi-worker deployments get inconsistent results). `memory_extractor.py` is deliberately excluded — it holds live in-flight task/apply-lock state a reload would reset mid-extraction.
+- `POST /api/hot-reload` — reload `language_policy.py`, `prompt_world.py`, `relationship.py`, `transitions.py`, `fallbacks.py`, `station_name_guard.py`, then `scriptwriter.py` (leaves-first) in-place without stopping the stream. Requires `--workers 1` (importlib reloads only the worker that handles the request; multi-worker deployments get inconsistent results). `memory_extractor.py` is deliberately excluded — it holds live in-flight task/apply-lock state a reload would reset mid-extraction. Reload failures return HTTP 500 with `{"ok": false, "error_code": "reload_failed", "stream_status": "unaffected", "retryable": true}`; exception details and tracebacks stay in server logs. Check those logs, correct the module, and retry.
 - `POST /api/homeassistant/labels/regenerate` — force a background refresh of generated device labels; returns `{"scheduled": true}`, `{"scheduled": false, "reason": ...}` when HA context or an Anthropic key is unavailable, or 409 if a refresh is already running.
 - `GET /api/homeassistant/context-candidates` — admin-only sanitized Home Assistant preview; includes additive `entities` rows plus legacy `sent_now`, `candidates`, and `muted` arrays.
 - `PATCH /api/homeassistant/entity-policy` — apply exactly one idempotent `muted` or `personal_moment_enabled` property to one Home Assistant entity; the response returns effective consent, policy revision, and the count of queued host breaks removed by a mute or a personal-moment consent revocation.
@@ -739,11 +907,12 @@ without waiting for a banter or TTS segment to fail. The active checks cover
 `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `AZURE_SPEECH_KEY`/`AZURE_SPEECH_REGION`,
 and `ELEVENLABS_API_KEY`.
 
-- On startup (when any key is configured) and after a key-save, a single secret-safe
+- On startup or a key-save when an Anthropic or OpenAI writing key is configured, a single secret-safe
   provider probe (`check_provider_keys`) runs in the background — fire-and-forget, so it
   never delays boot or the first audio. Anthropic/OpenAI use minimal text probes; Azure Speech
   and ElevenLabs use voice-list endpoints, not billable synthesis. `POST /api/setup/provider-check`
-  runs it on demand.
+  also checks voice keys on demand. Boot, save, and operator checks join the same in-flight probe for the
+  current keys; a quick save-then-check does not send duplicate provider calls.
 - The verdict is cached on the station state and exposed in `GET /api/capabilities`:
   `capabilities.anthropic_key_status` / `capabilities.openai_key_status`, and
   `provider_health.{anthropic,openai,azure_speech,elevenlabs_tts}.key_status`. Each is
@@ -752,6 +921,12 @@ and `ELEVENLABS_API_KEY`.
 - A `"rejected"` key reads in the Engine Room as a persistent **key not working — replace key**
   state, distinct from the transient time-based `anthropic_degraded` "suspended" fallback. When a
   rejected key is the only configured LLM key, `capabilities.next_step` steers toward replacing it.
+- Admin capabilities and provider health expose `provider_probe_in_flight`. An unverified key
+  reads as **Checking** only while a probe is active; an inconclusive completed probe asks the
+  operator to check the AI connection again. OpenAI script failures have their own bounded
+  breaker (`provider_health.openai.degraded` and `retry_after_s`), separate from OpenAI speech.
+  A previously valid OpenAI key does not make AI hosts appear ready while its script breaker
+  is active. `/public-status` does not expose these new diagnostics.
 - The listener side never surfaces key health; if OpenAI is valid the station keeps sounding live.
 
 For voice casting specifically, run
@@ -842,7 +1017,7 @@ design — see the per-request table for what that LAN may then do.
 
 | Caller origin | Creds configured | Result |
 | --- | --- | --- |
-| Loopback | any | Allow (no CSRF — same machine) |
+| Loopback | any | Allow reads, and writes from non-browser callers (no `Origin`, no `Sec-Fetch-Site`: curl, scripts, HA `rest_command`) and from the admin page itself. A browser write is **`403`** when `Sec-Fetch-Site` is `cross-site`, when `Origin` is not same-origin, or when `Origin` is sent and the `Host` is not `localhost` or a literal loopback/private IP, unless it carries a valid `X-Radio-CSRF-Token` or `X-Radio-Admin-Token` |
 | HA Supervisor net, add-on mode | any | Allow (no CSRF — Docker-internal, used by HA automations) |
 | Private network (LAN / Tailscale / IPv6 ULA+link-local) | `ADMIN_TOKEN` set | Require `X-Radio-Admin-Token` header (`401` if missing/wrong) |
 | Private network | `ADMIN_PASSWORD` set | Require Basic auth + CSRF on writes (`401` if wrong) |
@@ -858,6 +1033,12 @@ Two invariants this table preserves:
   "allow read on the LAN" row only applies when no credential is configured.
 - **Public IPs never reach `/admin` without a credential.** The credential-less
   LAN fallback is scoped to private networks; a public client is rejected.
+
+- **Being on the station machine is not proof of a trusted page.** Any website
+  open in a browser on that machine can post to `http://127.0.0.1:<port>`, so
+  loopback writes that a browser marks as coming from another site are refused.
+  If the dashboard itself shows "Cross-site admin write blocked", reload
+  `/admin` and retry.
 
 This model reads `request.client.host` raw, so the bind must not sit behind an
 untrusted reverse proxy — one that rewrites the client address would make every
@@ -907,7 +1088,9 @@ same structured shape under `active_setup_csrf_stale`.
 docker compose up
 ```
 
-The `Dockerfile` builds a standalone image with Python 3.11 and FFmpeg. The container runs as a non-root `radio` user. `docker-compose.yml` maps `.env` variables and mounts a persistent volume at `/data` for cache, temporary work, and operator-supplied music in `/data/music`. Source checkouts default to `./music`; set `MAMMAMIRADIO_MUSIC_DIR` to override either layout. The local-library scanner runs every 60 seconds and **Rotazione → Local music → Scan now** triggers an immediate rescan without restart.
+The `Dockerfile` builds a standalone image with Python 3.14 and FFmpeg. The container runs as a non-root `radio` user. `docker-compose.yml` maps `.env` variables and mounts a persistent volume at `/data` for cache, temporary work, and operator-supplied music in `/data/music`. Source checkouts default to `./music`; set `MAMMAMIRADIO_MUSIC_DIR` to override either layout. The local-library scanner runs every 60 seconds and **Rotazione → Local music → Scan now** triggers an immediate rescan without restart.
+
+Both container builds install hash-verified runtime dependencies from the root `requirements.txt`, then install the application without resolving dependencies again and run `pip check`. Quality CI, the add-on media-proof jobs, and the Conductor workspace bootstrap use that same lock, installed after developer tools; the Mac launcher installs it without them. Regenerate the lock when changing runtime dependencies; changing only a lower bound in `pyproject.toml` is insufficient. The lock is also part of the Edge image-content check, so a previous image cannot represent a newer dependency set. Build-system dependencies are still resolved separately in pip's isolated build environment. The standalone contract-drift workflow remains a separate source-resolution check; the locked Quality suite includes the frozen integration tests.
 
 The container binds to `0.0.0.0`. Set `ADMIN_TOKEN` in `.env` to pin a known
 value. If it is unset, the entrypoint generates one and writes it to
@@ -917,10 +1100,12 @@ value. If it is unset, the entrypoint generates one and writes it to
 
 ## Home Assistant add-on
 
-The `ha-addon/` directory contains a complete Home Assistant app scaffold. Users add the repo URL in **Settings > Apps > App store > Repositories**, then install "Mamma Mi Radio" from the Apps catalog.
+The `ha-addon/` directory contains a complete Home Assistant app scaffold. Users add the repo URL in **Settings → Apps → Install app → ⋮ → Repositories**, then install "Mamma Mi Radio" from the Apps catalog.
 
 Supervisor's stored app options are the sole durable authority for add-on admin
-modes and pacing. Admin saves commit there before live state changes.
+modes and pacing. Durable admin saves commit there before live state changes.
+Transitions is the session-only exception: it has no Supervisor option and resets
+to the configured startup value, on by default, after a restart.
 `/data/options.json` is a Supervisor-generated, read-only startup projection:
 the add-on entrypoint (`ha-addon/mammamiradio/rootfs/run.sh`) reads it, maps the
 Supervisor-injected `$SUPERVISOR_TOKEN` to `HA_TOKEN`, overlays AI/TTS provider
@@ -942,16 +1127,54 @@ and trusts its own LAN for admin access (see **Admin access model**); set
 
 The dashboard is accessible via HA ingress (sidebar). First Listen shows source readiness, plays the station on the current browser device, asks the operator to confirm audible sound, and only then exposes the filtered Home context preview and choice. Home Assistant speakers and AI-host keys are optional later enhancements.
 
-Operator local music remains under `/data/music`. Populate it through the deployment's supported storage tooling; Mamma Mi Radio scans recursively every 60 seconds and exposes **Rotazione → Local music → Scan now** for an immediate refresh.
+Operator local music in the Home Assistant app is the Media panel folder named by Music folder (default `mammamiradio`) when Media is mounted, and `/data/music` when it is not. Local Media songs are in a Home Assistant backup when that backup includes Media; a NAS library needs its own backup. `/data/music` stays in the app backup. Populate the folder the control room names; do not patch files into a running app container. The scanner runs every 60 seconds and **Rotazione → Local music → Scan now** refreshes it immediately.
 
-First Listen progress is owner-only setup metadata under `/data/cache/state` in
-add-on mode. Its receipt records factual milestones, not the live Home-context
-policy; the privacy choice remains in the normal add-on configuration path.
-Receipt and install-origin I/O runs asynchronously outside the startup audio
-path. Unreadable or disagreeing evidence leaves setup incomplete and privacy
-narrow instead of blocking the producer or widening Home access.
+First Listen progress is owner-only setup metadata under `/data/cache/state`
+in add-on mode. Its receipt records milestones. The normal configuration path
+stores the requested Home option; in the next update, affected older
+installations additionally require DB-local narrow consent before that option
+can enable Home access. Receipt and compatibility I/O stay outside audio
+startup. Unreadable or disagreeing evidence keeps Home reads off without
+blocking radio playback.
 
 When HA context is enabled, the station reads the Home Assistant state snapshot opportunistically before banter, ad, and news-flash generation (so the weather flash grounds in a freshly refreshed forecast), with a default full-state refresh interval of 300 seconds. A normal refresh gets a 2-second foreground wait (20 seconds on the first cold label/weather warm-up); when that wait expires, audio generation immediately uses the last prompt-safe snapshot while one producer-owned HA request continues for up to 30 seconds total. `/api/states`, optional registry metadata, and optional weather enrichment begin together; the optional calls are individually bounded, best-effort, and cannot extend that same total cap. A late valid reply is adopted only before a later eligible host segment, never into rendering or queued audio. At that adoption boundary its age is checked again: a completed snapshot that became older than `max(2 × poll interval, 120 seconds)` while waiting in the mailbox remains visible to the admin as stale, but its ambient prompt details and delayed one-shots stay withheld. The next fresh reply is a resynchronization and deliberately drops delayed full-context events, directives, interrupts, ritual/radio matches, and running gags. Timer interrupts use their independent lightweight entity poll and `timer` provenance, so stale full-context suppression cannot erase a current timer alert while Home context remains enabled. The add-on exposes **Host home context** (`ha_context_enabled`) separately from HA entity publishing: turning it off suspends full-state and timer polling, cancels Home-derived label/scene/memory work, removes unstarted Home-derived breaks, and clears public Casa moments while station entities can continue publishing. Audio already on air may finish to avoid dead air, but a revoked Home-derived segment cannot write post-air memory afterward. It does not send every entity to the script prompt: telemetry/config entities, unavailable states, free-text helpers (e.g. `input_text`), and sensitive domains such as trackers, cameras, and alarms are filtered first. Resident presence (`person.*`) is kept as home/away only, with GPS and identity attributes stripped, so the empty-home mood and explicitly sourced named-resident facts can work without leaking location; stream connections never authorize arrival or return copy. The admin Home context preview shows a sanitized slice of what hosts may use; Mute for future host use stores a local policy under `cache/state/ha_entity_policy.json` and removes that entity from future prompts, public Casa moments, reactive/timer triggers, label generation candidates, and running-gag inputs. It never interrupts audio already on air; when a muted entity — or one whose room-presence personal-moment permission is turned back off — supplied a selected Home Context Director fact, its matching unstarted host break is removed from the queue. The director gives casual banter one allowlisted ambient fact at most, holds its topic for 30 minutes after stream start, and can use a room-presence binary sensor only after the explicit preview permission; no extra HA polling is performed. This holds even when a HA refresh times out and the producer airs on a last-known context (`apply_entity_mute_policy` re-applies the live policy to that stale copy, since it bypasses `fetch_home_context`'s own filtering), and muting also purges any running-gag material already tallied for that entity before the mute, so a moment observed pre-mute cannot still be offered as a callback afterward. The remaining entities are scored and capped before prompt assembly. That same filtered interaction slice can also be included in the post-air memory extractor after generated banter streams cleanly, so future host memory is based on the final station script instead of queued drafts. The practical privacy/performance levers are muting specific entities, turning Host home context off when house state should not enter prompts or timer reads, increasing `ha_context_poll_interval`, or running without script-provider credentials to avoid durable AI memory extraction. When Home context, HA access, and an Anthropic key are all active, the display names and room assignments for non-sensitive, unmuted entities can also be sent to Anthropic once to generate radio-friendly labels; no sensor values, presence, or location are included, and the results are cached locally (`cache/ha_label_catalog.json`, owner-only) so each device is only looked up once. Home mood naming stays on the local heuristic ladder unless `MAMMAMIRADIO_HA_MOOD_LLM=true`; that experimental LLM path uses only the budgeted HA context slice, refreshes the generated scene name at most once per `MAMMAMIRADIO_HA_MOOD_TTL_SECONDS` (keeping the last scene on air while a refresh runs, with bounded staleness), and falls back to the ladder on disabled config, missing keys, timeout, rejection, invalid output, or while the station's Anthropic circuit breaker is tripped. The admin Engine Room shows fact-free director diagnostics and privacy filter counts; `/public-status` exposes listener-safe Casa moments only while Home context is enabled.
+
+### Private Home compatibility: next update
+
+Published 3.0.0 prepared private compatibility evidence for eligible existing
+installations. The next update consumes that evidence; it does not export new
+profiles or reconstruct missing household mappings.
+
+Verification checks `cache/state/home_profile_v1.json`, its current-owner
+permissions, installation evidence, and the matching database identity/content
+binding. It runs outside audio startup. An interrupted export can finish only
+when its existing file fully matches the database's pending intent. An old
+success log or file existence alone does not establish readiness.
+
+While verification is pending or unsuccessful, radio playback continues with
+Home cues and background Home reads off. **Motore → Setup** shows the private
+compatibility notice. Eligible installations may recover matching private
+evidence; other older installations need later Home Profile support. Installing
+3.0.0 alone does not guarantee recoverable evidence.
+
+Unreadable evidence remains unresolved and is retried in the background.
+Preview and sharing remain blocked until the read completes. Keep Home private
+disables runtime access immediately; a pending check or failed write is reported
+honestly and cannot create a permanent scope cap. A later successful read
+preserves that explicit disabled choice.
+
+After a completed check finds no usable profile, an affected installation can
+choose daylight and weather after fresh
+sound confirmation and a fresh narrow preview. This records a permanent narrow
+scope that remains after revocation and takes precedence over any later profile
+restoration. **Keep Home private** stops Home work immediately, revokes consent,
+and saves the disabled option; persistence failures remain visible. Existing
+installations already using narrow consent retain that behavior.
+
+Keep `cache/mammamiradio.db` and `cache/state/` together in private backups.
+Preserve the profile's owner-only permissions. Never transplant a profile from
+another installation, edit conflicting evidence to force acceptance, or include
+the private profile in shared diagnostics.
 
 ## Home Assistant entities
 
@@ -961,12 +1184,34 @@ The preferred HA surface is the HACS integration under
 Repairs, and adds `media-source://mammamiradio/live` for casting.
 
 The add-on also pushes a basic `media_player.mammamiradio` plus sensor state
-after each segment transition. The media-player heartbeat continues every 30
-seconds for add-on-only setups; unchanged auxiliary sensor payloads are deduped
-between bounded recovery heartbeats to reduce HA Core REST churn. When the HACS
+after each segment transition. The media-player heartbeat waits 30 seconds
+before its first attempt; failures back off to 60, 120, 240, and at most
+300 seconds until a real successful attempt resets it to 30 seconds. Skipped
+heartbeats (debounced or with no due entity writes) keep the current interval.
+Immediate playback-selection and stop-transition pushes run immediately; they
+are not gated on the heartbeat timer. Unchanged auxiliary sensor payloads are
+deduped between bounded recovery heartbeats to reduce HA Core REST churn. When the HACS
 integration is installed, turn `ha_media_player_push` off so its registered
 `media_player.mammamiradio` owns the id instead of the REST-pushed ghost; the
 sensors keep flowing either way.
+
+**Publishing health (admin-only diagnostics):** the admin-authorized `GET /status`
+response carries `runtime_health.ha_publish`, an operator-safe summary of the
+heartbeat above. Access follows the [Admin access model](#admin-access-model).
+It is never present on `/public-status`, `/healthz`, or `/readyz`. Shape:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `enabled` | bool | Home Assistant is turned on in config |
+| `status` | string | `disabled` / `unconfigured` / `idle` / `ok` / `degraded` |
+| `reason` | string | `""` for `disabled` / `unconfigured` / `idle`; `"ok"` for `ok`; one of `transport` / `http_error` / `auth_denied` / `unexpected` for `degraded` |
+| `failure_streak` | int | consecutive failed heartbeat/push cycles |
+| `last_success_at` / `last_failure_at` / `last_attempt_at` | float \| null | unix timestamps |
+| `message` / `next_step` | string | operator-safe copy and a concrete recovery action, worded for standalone vs. add-on installs |
+
+The fields are sanitized: no raw Home Assistant response body, exception
+text, token, or credential-bearing URL ever reaches this payload or the logs
+behind it. Only the fixed reason/copy vocabulary above does.
 
 These entities answer a much looser question than the control room does.
 `binary_sensor.mammamiradio_on_air` reports only "has the operator stopped the
@@ -974,7 +1219,8 @@ station" — it derives from the persisted stop marker alone, so it stays `on`
 through queue starvation, a dead playback task, and even prolonged silence with
 listeners connected. `media_player.mammamiradio` is nearly as loose: its state
 derives from the stop marker plus a sticky `now_streaming` row that survives the
-end of a segment, republished by a 30-second heartbeat. The control room's
+end of a segment, republished by the heartbeat (and immediately on playback
+selection or a stop transition). The control room's
 `station_on_air` requires a listener to have actually accepted audio (see
 "Diagnosing provider fallbacks" above), so the entity and the admin header can
 disagree for as long as a failure lasts, not just for a moment. For automations
@@ -993,7 +1239,7 @@ All four entities are labelled with the resolved station identity (`Mamma Mi Rad
 
 `entity_picture` is always an absolute image URL: the real album cover while a track plays, and the station logo for host talk, ads, and idle. The logo fallback matters because the HA media card keeps the last cover when `entity_picture` is removed — so without it the previous track's art would linger through a news flash. Override the logo per station with `artwork_url` under `[brand]` in `radio.toml` (must be an absolute `http(s)` URL; a relative path is rejected because HA resolves `entity_picture` against its own origin). Blank uses the bundled station logo.
 
-**Cold-start note:** after a HA or addon restart, the media player reappears within 30 seconds via the heartbeat. Unchanged auxiliary sensors are republished by the bounded recovery heartbeat, or sooner when their state changes. Automations triggering on `state_changed` may miss the first segment after restart — add an `initial_state: playing` guard if needed.
+**Cold-start note:** after a HA or addon restart, the media player reappears on the next successful heartbeat (30 seconds when publishing is healthy). Unchanged auxiliary sensors are republished by the bounded recovery heartbeat, or sooner when their state changes. Automations triggering on `state_changed` may miss the first segment after restart — add an `initial_state: playing` guard if needed.
 
 **Lovelace media card:**
 
@@ -1026,9 +1272,12 @@ The interactive explainer (`docs/explainer/`) publishes to GitHub Pages at
 The one-time setup (**Settings → Pages → Source: "GitHub Actions"**) is
 already done; it is listed here because a deploy job fails with a
 Pages-not-enabled error if it is ever switched back. The deploy job also
-carries `if: github.ref == 'refs/heads/main'`, so a `workflow_dispatch` from
-any other ref builds and tests but does not publish. The page is static, reads
-no Home Assistant data, and streams nothing — it is not the live station.
+carries
+`if: github.ref == 'refs/heads/main' && github.repository == 'florianhorner/mammamiradio'`,
+so a `workflow_dispatch` from any other ref builds and tests but does not
+publish, and a fork or other copy of the repository never deploys. The page is
+static, reads no Home Assistant data, and streams nothing — it is not the live
+station.
 
 **The trigger is a path filter, so a change outside it publishes nothing.**
 The filter is `docs/explainer/**` plus the workflow's own path, matching
@@ -1055,5 +1304,19 @@ main-only deploy gate and the path filter, and runs on every pull request.
 
 - no systemd unit
 - no launchd plist
-- no nginx or Caddy config
-- no Fly/Render/Netlify config (public preview deployment is a future idea — blocked on cost and music copyright)
+- no production nginx or Caddy config (`start.sh` generates a temporary Caddy config for local development)
+- no Fly/Render/Netlify config
+
+
+## Model registry decisions
+
+The weekly model watch honors explicit, dated legacy/unlisted holds in
+`model_registry.toml` under `[model_watch.holds."provider.key"]`. Each decision
+binds an exact model ID and status to a reason and a review deadline of at most
+45 days. `python3 scripts/check_model_registry.py --report` shows accepted holds
+alongside new findings; `--providers` still shows all raw drift. Deprecation,
+retirement, unreadable sources and overdue reviews remain visible. Repeated
+unchanged findings do not add weekly issue comments. The release gate still
+checks review age and pin liveness separately. See [the release
+contract](release-process.md#practical-sequencing-soak-hygiene) for the fields
+and renewal rules.

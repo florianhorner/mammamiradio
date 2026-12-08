@@ -1,7 +1,7 @@
 # Design System — Mamma Mi Radio
 
 ## Product Context
-- **What this is:** AI-powered Italian radio station engine with live MP3 streaming, Claude-written banter, and AI-generated ads
+- **What this is:** AI-powered Italian radio station engine with live MP3 streaming, generated banter, and AI-generated ads
 - **Who it's for:** Listeners (guests who tap a link) and operators (the person running the station from /admin)
 - **Space/industry:** Internet radio, AI audio, Home Assistant add-ons
 - **Project type:** Web app (listener player + admin dashboard)
@@ -358,7 +358,7 @@ Golden with three-layer glow. Blue when playing.
 
 ### Status system — canonical, 5 states × 3 visual forms
 
-**One status system. Five states. Three visual forms.** Every state declaration pairs color with a unique SHAPE — color alone is never sufficient. Red-green colorblindness rules: `--ok` is blue, never green; `--warning` is amber, not orange; `--error` is red with ✗ shape.
+**One status system. Five states. Three visual forms.** Every state declaration pairs color with a unique SHAPE — color alone is never sufficient. Status accessibility rules: `--ok` is blue, never green; `--warning` is amber, not orange; `--error` is red with ✗ shape.
 
 Lives in `static/base.css`. Replaces the ad-hoc Engine Room green-button-vs-blue-check inconsistency, the admin sidebar `.pipeline-dot` class family, and any per-surface status chips.
 
@@ -372,7 +372,7 @@ Lives in `static/base.css`. Replaces the ad-hoc Engine Room green-button-vs-blue
 | `blocked` | `--error` (red) | ✗ | Failed. Not functioning. Needs attention. |
 | `idle` | `--muted` (gray) | ○ | Not running, not failed. Waiting or off. |
 
-**Rationale for the 5:** Before this spec, the project's status UI conflated "ready" and "degraded" (green button showing ready while fallback was active was the operator-dishonest case that Florian flagged twice). A "degraded" state distinct from "ready" makes the operator-honesty principle mechanically visible: if the UI says ✓, the thing is actually ready. If it's on fallback, you see △.
+**Rationale for the 5:** Before this spec, the project's status UI conflated "ready" and "degraded". A "degraded" state distinct from "ready" makes the operator-honesty principle mechanically visible: if the UI says ✓, the thing is actually ready. If it's on fallback, you see △.
 
 **The 3 visual forms (same states, different density):**
 
@@ -551,6 +551,14 @@ labels flatten the hierarchy (`Status` and `Systems` start reading as peers).
 panel → Sistemi / Runtime / Capacità / Configurazione). Each subsection gets
 one label.
 
+**Motore utility labels:** inside `#drawer-diagnostics`, `.card-label` and
+`.ttl-eyebrow` use Outfit (`--font-body`) with `0.18em` tracking, retaining each
+selector's existing size, weight, and color. Only `.card-label` has the divider
+treatment above; `.ttl-eyebrow` remains unlined. The restart action
+and its settings reassurance share a wrapping row with 13px Outfit copy and
+24px separation before Pipeline. Technical readouts keep JetBrains Mono;
+the Motore heading keeps Playfair italic.
+
 **When NOT to use:**
 - Card-level eyebrow above the card's `<h2>` (use `.ttl-eyebrow` — no
   underline, it's part of the title block, not a divider).
@@ -607,7 +615,7 @@ under the `production` key — never the listener `/public-status`.
 
 ## Listener site composition — canonical
 
-The listener surface (served at `/` and `/listen`) is a radio station website, not a player widget. Five-band vertical composition, designed for desktop first (1440px), scales down gracefully. Reference wireframe: `.context/designs/unified-player-20260421/site-v1.html` (approved 2026-04-21).
+The listener surface (served at `/` and `/listen`) is a radio station website, not a player widget. Five-band vertical composition, designed for desktop first (1440px), scales down gracefully. Interaction and state rules for these pages live in [listener-contract.md](listener-contract.md).
 
 **Ordering is normative. Each band can be edited independently, but the order and presence of all five cannot.**
 
@@ -693,7 +701,22 @@ Swappable listener strings live in `mammamiradio/web/ui_copy.py` (single source 
 
 Write **Mamma Mi Radio** as three words in prose. Reserve `mammamiradio` for URLs, file paths, package names, environment variables, entity IDs, and container names. Earlier First Listen recovery copy used the joined spelling.
 
-`tests/web/test_ui_copy.py::test_station_brand_name_is_never_misspelled` scans tracked text files. It excludes the test file, which defines the banned string, and four generated audio-pack files: the committed `manifest.json` and `ATTRIBUTION.md`, their generator, and the test that pins their hashes. Three exact-line allowances defer corrections in one dated plan and one upstream-proposal document to dedicated docs changes. All other lines in those files remain covered. The suite rejects stale allowances. Changelogs and docs must describe the typo without repeating it.
+`tests/web/test_ui_copy.py::test_station_brand_name_is_never_misspelled` scans tracked text files. It excludes the test file, which defines the banned string, and four generated audio-pack files: the committed `manifest.json` and `ATTRIBUTION.md`, their generator, and the test that pins their hashes. The suite rejects stale exclusions. Changelogs and docs must describe the typo without repeating it.
+
+## Sonic identity
+
+The sonic identity must translate beyond full-range speakers.
+
+Keep a default station signature recognizable on phones, laptops, small smart
+speakers, and ordinary car systems. Bass may reinforce the cue on full-range
+equipment. It must not carry the identifying rhythm, contour, or answer by
+itself. Keep the identifying energy in the midrange. Test it on a small speaker
+as well as the Mac and target speaker.
+
+Modern Night Drive uses **Neon Relay** as its station signature. **Velvet
+Horizon** sets the atmosphere for separately authored transitions. Use it as a
+production style. Reserve the station signature for Neon Relay, and do not
+reuse the Velvet Horizon prototype as transition material.
 
 ## Rules and anti-patterns
 
@@ -701,7 +724,7 @@ Write **Mamma Mi Radio** as three words in prose. Reserve `mammamiradio` for URL
 |------|--------|
 | Never semi-transparent card backgrounds | Warm bg bleeds through, causes blur |
 | Never multiple radial glow blobs on body | Same blur effect — use single directional glow |
-| Never green for success / connected / playing | Red-green colorblind. Use `--ok` (#2563EB) |
+| Never green for success / connected / playing | Keep success distinct from errors. Use `--ok` (#2563EB) |
 | Never cold grey or charcoal as the dominant background | The warmth of #14110F is the Italian identity |
 | Never Inter/Roboto/Arial for body text | Use Outfit. Inter is the old system. |
 | Never Outfit for the station name | Always Playfair Display italic |
@@ -712,7 +735,7 @@ Write **Mamma Mi Radio** as three words in prose. Reserve `mammamiradio` for URL
 
 ## Colorblind accessibility
 
-This design system is built for **red-green colorblind accessibility**. This affects all UI work:
+Every semantic state must remain distinguishable by shape and label when red and green hues appear alike. This affects all UI work:
 
 - Success / connected / active: `#2563EB` (blue), never green
 - Error: `#c44a4a` (red — only for errors, not active states)
@@ -727,10 +750,12 @@ All semantic states must pair a color with a **shape**: checkmark (✓), triangl
 |-------|------|
 | Admin | `mammamiradio/web/templates/admin.html` |
 | Listener | `mammamiradio/web/templates/listener.html` |
-| Logo SVG | `mammamiradio/assets/logo.svg` |
+| Logo SVG | `mammamiradio/assets/logo.svg` (canonical vector source, variant G: classic radio with Italian flag stripe and sound waves) |
+| Favicon | `mammamiradio/web/static/favicon.svg` (byte-for-byte copy of the logo, enforced by `tests/web/test_route_smoke.py`; browser fallback route `/favicon.ico`) |
+| Hero banner / social card | `docs/banner.png` and `docs/social-card.png` (matching 1280×640 README hero and social preview) |
+| Hero composite template | `docs/hero-composite.html` (regeneration instructions in its comment header) |
 | HA add-on icon | `ha-addon/mammamiradio/icon.png` (256px) |
 | HA logo | `ha-addon/mammamiradio/logo.png` (512px) |
-| Design preview | `/tmp/design-preview-volare-refined.html` (local only, not committed) |
 
 To regenerate HA add-on PNGs from SVG:
 
@@ -738,6 +763,8 @@ To regenerate HA add-on PNGs from SVG:
 cairosvg mammamiradio/assets/logo.svg -o ha-addon/mammamiradio/icon.png -W 256 -H 256
 cairosvg mammamiradio/assets/logo.svg -o ha-addon/mammamiradio/logo.png -W 512 -H 512
 ```
+
+The hero banner and social card composite a warm Home Assistant-native room background with Playfair italic typography and the "La Casa Ti Ascolta" overlay. The temporary background image (`banner-bg.png`) is generated externally and not committed to git.
 
 
 ## Decisions Log
@@ -747,10 +774,10 @@ cairosvg mammamiradio/assets/logo.svg -o ha-addon/mammamiradio/logo.png -W 512 -
 | 2026-04-11 | Kept Playfair Display italic for display | Brand equity from live tests — "Mamma Mi Radio" in Playfair italic IS the identity |
 | 2026-04-11 | Replaced Inter with Outfit for body | Inter is overused and generic. Outfit is warmer, more geometric, with enough personality for an Italian radio station |
 | 2026-04-11 | Added JetBrains Mono for technical readouts | Timestamps, bitrates, queue depth, diagnostics. Clear signal that this data is for the operator. |
-| 2026-04-11 | Reviewed by Codex (GPT-5.4) and Claude subagent | Both independently converged on the same core direction: warm dark, serif display, unified palette. Codex proposed Fraunces, subagent proposed Cormorant Garamond. User chose to keep Playfair. |
-| 2026-04-21 | Waveform spec formalized: one component, two variants (hero / strip), four states (tuning / playing / paused / stopped) | Before: four divergent waveform implementations across listener, dashboard, admin sidebar, admin now-playing. Consolidation dictated by `/design-consultation` during the three-surfaces-to-two migration. |
+| 2026-04-21 | Waveform spec formalized: one component, two variants (hero / strip), four states (tuning / playing / paused / stopped) | Before: four divergent waveform implementations across listener, dashboard, admin sidebar, admin now-playing. Use the same waveform contract across both maintained surfaces. |
 | 2026-04-21 | Status system formalized: 5 states × 3 visual forms with color + shape pair per state | Engine Room "AI ready = green button" while Anthropic auth was suspended was the operator-dishonest lie flagged in live tests. `degraded` state (amber △) now exists as a first-class state. |
-| 2026-04-21 | Listener surface re-scoped from "player widget" to "radio station website" | Perplexity-generated Italian-radio mockups (Sole / Bella Italia / Notturno) made visible that "cohesive, not disjointed" means the full website: nav + persistent now-playing strip + hero with image + palinsesto + dediche. Florian approved `site-v1.html` direction. Role-play schedule ("Stasera in Onda") + magazine pull-quote Dediche pattern are net-new sections. |
-| 2026-04-21 | Accent-word pattern extends Gold-Mi | One italic accent-word per Playfair heading, always in `--sun`, always the emotional anchor. Extends the brand signature from the station name to every major heading. Confirmed by Perplexity Bella Italia variant ("*della vera Italia*" pattern). |
+| 2026-04-21 | Listener surface re-scoped from "player widget" to "radio station website" | The chosen direction combines navigation, a persistent now-playing strip, a hero, palinsesto and dediche. Role-play schedule ("Stasera in Onda") + magazine pull-quote Dediche pattern are net-new sections. |
+| 2026-04-21 | Accent-word pattern extends Gold-Mi | One italic accent-word per Playfair heading, always in `--sun`, always the emotional anchor. Extends the brand signature from the station name to every major heading. |
 | 2026-07-09 | Reversed "Track title change: no animation" — now rolls up on a real change | Part of the Teatro del Movimento motion pass. The static-presence rationale (Playfair at 22px) held for a page that otherwise never moved; once the rest of the listener page gained motion (page entrance, play-button pulse, dedica send), a silent title swap read as a missed beat rather than restraint. New `--transition-track` token (600ms, deliberately longer than `--transition-slow`) gives the swap read-time; `renderNowPlayingStrip()` diffs against the last rendered key so an unchanged 3s poll re-render never replays it. |
 | 2026-07-10 | Two Teatro del Movimento durations intentionally exceed the documented long(400ms) ceiling | `tt-wake` (page entrance, 700ms) and the dedica `tt-stamp-press`→`tt-card-lift` sequence (~1.72s total) are both one-shot, non-looping choreography — not hover/focus transitions, which is what the 400ms ceiling is calibrated for. A page waking up or a physical object being stamped and mailed reads as unhurried at this length; compressing either into 400ms would feel clipped, not restrained. Both still collapse instantly under `prefers-reduced-motion`. |
+| 2026-09-06 | The admin live deck's sticky backdrop is state-driven, and deviates from the sticky-nav treatment in two named ways | The deck sits where the Sun Glow atmosphere is warmest, so the flat `var(--bg)` fill it used to paint permanently stamped a hard-edged rectangle over the glow and grain, measured as a 17/255 step at its bottom edge. It is now transparent at rest and opaque only while pinned. Two deviations from the listener sticky-nav spec, both measured: (1) no `backdrop-filter: blur(12px)`, because behind the admin deck it is espresso on espresso, and blurred vs flat differed by 6/255, which does not pay for a compositing layer on a 271px element that repaints every scroll frame; the blur keeps earning its place on the listener page, where artwork and the brighter `--card*` surfaces pass underneath. (2) no 1px `--line` bottom border, because the tab bar already ends in its own `--line-strong` rule 16px above the deck's edge, so the hairline rendered as a railroad track; the pinned cue is `box-shadow: 0 6px 16px -12px rgba(0,0,0,.85)` instead, which reads as elevation without a competing line. The fill is excluded from the `transition`: the tab bar has no background of its own, so a cross-faded fill would let the page scroll through the tab row for the length of the fade. That narrows the bleed to each pin crossing instead of removing it. |

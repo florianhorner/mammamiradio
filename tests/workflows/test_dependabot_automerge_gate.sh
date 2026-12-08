@@ -119,8 +119,10 @@ def runs():
 
 if a[:2] == ['pr', 'view']:
     fail('view')
+    if a[a.index('--json') + 1] == 'baseRefName':
+        output({'baseRefName': 'main'})
     if 'baseRefOid' in ' '.join(a):
-        output({'state': e.get('PR_STATE', 'OPEN'), 'headRefOid': e['LAND_HEAD'], 'baseRefOid': e['LAND_BASE'],
+        output({'state': e.get('PR_STATE', 'OPEN'), 'headRefOid': e['LAND_HEAD'], 'baseRefOid': e['LAND_BASE'], 'baseRefName': 'main',
                 'mergeStateStatus': e.get('MERGE_STATE', 'CLEAN'), 'commits': [{'committedDate': '2026-09-06T12:00:00Z'}]})
     armed = 'false' if a[2] in s['disarmed'] else e.get('ARMED', 'true')
     if s.get('late_armed') and a[2] not in s['disarmed']:
@@ -403,7 +405,7 @@ bash "$REPO_ROOT/scripts/check-advertised-version.sh" --config >/dev/null 2>&1 &
 pass "thaw validates current release proof, blocks pending cuts and reports ambiguous enable without claiming success"
 
 # Exercise the actual landing wrapper against immutable version fixtures.
-# Only GitHub, the evidence checker and the ledger reader are mocked.
+# GitHub calls are mocked; retired evidence inputs must remain unused.
 FIXTURE="$TMP/landing"
 mkdir -p "$FIXTURE/ha-addon/mammamiradio"
 git -C "$FIXTURE" init -q
@@ -445,19 +447,21 @@ run_landing() {
 no_merge() { ! grep -q '^pr merge .*--auto' <<< "$LOG" || fail "blocked landing attempted merge"; }
 run_landing "$ORDINARY_COMMIT"; succeeded
 ! grep -q 'built-in: git fetch' "$TMP/git.trace" || fail "complete history must not fetch"
-grep -q "^pr merge 7 --squash --auto --match-head-commit $ORDINARY_COMMIT$" <<< "$LOG" || fail "ordinary PR must still land"
+grep -q "^pr merge 7 --squash --auto --match-head-commit $ORDINARY_COMMIT --delete-branch --repo florianhorner/mammamiradio$" <<< "$LOG" || fail "ordinary PR must still land"
 ! grep -q '/actions/' <<< "$LOG" || fail "ordinary config change must not read freeze state"
 run_landing "$CUT_COMMIT"; failed; no_merge
 WF_STATE=disabled_manually ARMED=false run_landing "$CUT_COMMIT"; succeeded
 "$PY" - "$TMP/gh.log" "$CUT_COMMIT" <<'PYEOF'
 import pathlib, sys
 calls = pathlib.Path(sys.argv[1]).read_text().splitlines()
-evidence = next(i for i, s in enumerate(calls) if s.startswith('evidence '))
+assert not any(s.startswith('evidence ') for s in calls)
 admission = next(i for i, s in enumerate(calls) if '/actions/workflows/dependabot-automerge.yml' in s)
-merge = calls.index(f'pr merge 7 --squash --auto --match-head-commit {sys.argv[2]}')
-assert evidence < admission < merge
+merge = calls.index(f'pr merge 7 --squash --auto --match-head-commit {sys.argv[2]} --delete-branch --repo florianhorner/mammamiradio')
+assert admission < merge
 PYEOF
-for invalid in EVIDENCE_RC=1 MERGE_STATE=BEHIND; do
+EVIDENCE_RC=1 WF_STATE=disabled_manually ARMED=false run_landing "$CUT_COMMIT"; succeeded
+! grep -q '^evidence ' <<< "$LOG" || fail "retired evidence checker must not run"
+for invalid in MERGE_STATE=BEHIND MERGE_STATE=DIRTY; do
   export "${invalid?}"
   WF_STATE=disabled_manually ARMED=false run_landing "$CUT_COMMIT"; failed; no_merge
   ! grep -q '/actions/' <<< "$LOG" || fail "existing gate failure must precede freeze admission"
@@ -469,9 +473,9 @@ done
 # Failed object reads are tested directly: ensure_head_local would try to fetch
 # an unavailable PR head in the wrapper, which is intentionally not simulated.
 (cd "$FIXTURE" && GH_REPO=florianhorner/mammamiradio bash "$HOLD" check-cut missing "$CUT_COMMIT" >/dev/null 2>&1) && fail "missing base object must refuse"
-pass "real landing path gates pinned version changes after evidence; ordinary PRs retain existing behavior"
+pass "real landing path gates pinned version changes without receipts; ordinary PRs retain existing behavior"
 
-# A base-object fetch alone does not repair ancestry across a shallow boundary.
+# Cut admission needs only the exact base/head objects across a shallow boundary.
 # These clones use a local file transport; no GitHub or network access.
 FULL_FIXTURE="$FIXTURE"
 git -C "$FULL_FIXTURE" update-ref refs/heads/ordinary "$ORDINARY_COMMIT"
@@ -486,7 +490,7 @@ for kind in ordinary cut; do
   ! git -C "$FIXTURE" cat-file -e "${BASE_COMMIT}^{commit}" 2>/dev/null || fail "base must start missing"
   head="$CUT_COMMIT"; [ "$kind" != ordinary ] || head="$ORDINARY_COMMIT"
   WF_STATE=disabled_manually ARMED=false run_landing "$head"; succeeded
-  grep -q "^pr merge 7 --squash --auto --match-head-commit $head$" <<< "$LOG" || fail "shallow $kind must recover"
+  grep -q "^pr merge 7 --squash --auto --match-head-commit $head --delete-branch --repo florianhorner/mammamiradio$" <<< "$LOG" || fail "shallow $kind must recover"
 done
 shallow_fixture base-present cut
 git -C "$FIXTURE" fetch -q origin "$BASE_COMMIT"
@@ -495,7 +499,7 @@ WF_STATE=disabled_manually ARMED=false run_landing "$CUT_COMMIT"; succeeded
 shallow_fixture unavailable-origin cut
 git -C "$FIXTURE" remote set-url origin "$TMP/missing-origin"
 WF_STATE=disabled_manually ARMED=false run_landing "$CUT_COMMIT"; failed; no_merge
-grep -q 'could not fetch head' <<< "$OUT" || fail "history fetch failure must explain recovery"
-! grep -q '^evidence\|/actions/' <<< "$LOG" || fail "history fetch failure must precede evidence and freeze checks"
-pass "landing hydrates shallow history before evidence and refuses unavailable history"
+grep -q 'base .* could not be fetched' <<< "$OUT" || fail "missing base object must explain recovery"
+! grep -q '^evidence\|/actions/' <<< "$LOG" || fail "object fetch failure must precede freeze checks; evidence stays retired"
+pass "landing hydrates exact objects for shallow cut admission and refuses unavailable objects"
 echo "All dependabot automerge gate cases passed."

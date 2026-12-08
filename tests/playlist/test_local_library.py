@@ -8,7 +8,7 @@ import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -24,8 +24,8 @@ from mammamiradio.playlist.local_library import (
 )
 
 
-def _config(root: Path):
-    return SimpleNamespace(music_dir=root)
+def _config(root: Path, *, is_addon: bool = False):
+    return SimpleNamespace(music_dir=root, is_addon=is_addon)
 
 
 def _track(title: str, *, source="starter", path: Path | None = None) -> Track:
@@ -182,6 +182,30 @@ def test_scan_keeps_file_when_ffprobe_is_unavailable(tmp_path):
     assert result.tracks[0].title == "No Tags Here"
 
 
+def test_scan_reaps_failed_probe_and_retries_metadata_on_next_scan(tmp_path):
+    path = tmp_path / "Filename Title.mp3"
+    path.write_bytes(b"audio")
+    process = MagicMock()
+    process.__enter__.return_value = process
+    process.stdout.read.side_effect = OSError("probe pipe failed")
+    with patch.object(local_library_module.subprocess, "Popen", return_value=process):
+        failed_probe = scan_local_library(_config(tmp_path))
+
+    assert failed_probe.complete
+    assert failed_probe.tracks[0].title == "Filename Title"
+    process.kill.assert_called_once()
+    process.wait.assert_called_once()
+
+    with patch.object(
+        local_library_module.subprocess,
+        "Popen",
+        side_effect=_probe_popen({"format": {"tags": {"title": "Recovered Title"}}}),
+    ) as retry:
+        recovered = scan_local_library(_config(tmp_path))
+    retry.assert_called_once()
+    assert recovered.tracks[0].title == "Recovered Title"
+
+
 @pytest.mark.parametrize(
     "response",
     [
@@ -235,6 +259,55 @@ def test_scan_rejects_a_symlinked_configured_root(tmp_path):
     assert result.complete is False
     assert result.tracks == []
     assert result.warnings == [f"Symlinked music folder skipped: {linked_root}. Use its real path; tracks kept."]
+
+
+def test_addon_scan_rejects_a_parent_link_that_appears_after_startup(tmp_path, monkeypatch):
+    media = tmp_path / "media"
+    media.mkdir()
+    root = media / "jump" / "songs"
+    monkeypatch.setattr(local_library_module, "ADDON_MEDIA_ROOT", media)
+    source = _config(root, is_addon=True)
+
+    before = scan_local_library(source)
+    assert before.tracks == []
+    assert before.complete is False
+    assert before.status_payload()["folder_missing"] is True
+
+    outside = tmp_path / "outside"
+    songs = outside / "songs"
+    songs.mkdir(parents=True)
+    (songs / "Outside.mp3").write_bytes(b"audio")
+    (media / "jump").symlink_to(outside)
+
+    after = scan_local_library(source)
+    assert after.tracks == []
+    assert after.complete is False
+    assert after.status_payload()["folder_missing"] is False
+    assert "Choose a real folder inside Media" in after.warnings[0]
+
+
+def test_addon_scan_keeps_a_real_nested_media_folder(tmp_path, monkeypatch):
+    media = tmp_path / "media"
+    root = media / "nas" / "songs"
+    root.mkdir(parents=True)
+    (root / "Inside.mp3").write_bytes(b"audio")
+    monkeypatch.setattr(local_library_module, "ADDON_MEDIA_ROOT", media)
+
+    result = scan_local_library(_config(root, is_addon=True))
+
+    assert result.complete is True
+    assert len(result.tracks) == 1
+    assert result.tracks[0].local_path == root / "Inside.mp3"
+
+
+def test_scan_does_not_call_an_existing_file_a_missing_folder(tmp_path):
+    root = tmp_path / "music"
+    root.write_text("not a directory", encoding="utf-8")
+
+    result = scan_local_library(_config(root))
+
+    assert result.complete is False
+    assert result.status_payload()["folder_missing"] is False
 
 
 def test_scanned_track_cannot_escape_library_after_symlink_swap(tmp_path):
@@ -475,6 +548,7 @@ def test_metadata_probe_is_single_flight_across_concurrent_scans(tmp_path, monke
 
     started = threading.Event()
     release = threading.Event()
+    waiting = threading.Event()
     probes = []
 
     def _slow_probe(_path: Path):
@@ -492,11 +566,22 @@ def test_metadata_probe_is_single_flight_across_concurrent_scans(tmp_path, monke
         first = threading.Thread(target=_worker)
         first.start()
         assert started.wait(timeout=5)
+        inflight = local_library_module._local_metadata_inflight[local_library_module._path_key(path)]
+        original_wait = inflight.wait
+
+        def _observe_wait(timeout: float | None = None) -> bool:
+            waiting.set()
+            return original_wait(timeout)
+
+        monkeypatch.setattr(inflight, "wait", _observe_wait)
         second = threading.Thread(target=_worker)
         second.start()
-        release.set()
-        first.join(timeout=5)
-        second.join(timeout=5)
+        try:
+            assert waiting.wait(timeout=5), "the second scan must wait for the in-flight probe"
+        finally:
+            release.set()
+            first.join(timeout=5)
+            second.join(timeout=5)
 
     assert probes == ["shared.mp3"], "the second scan must reuse the in-flight probe"
     assert results == [("Tagged Artist", "Tagged Title")] * 2

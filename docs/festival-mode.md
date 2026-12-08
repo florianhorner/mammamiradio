@@ -8,7 +8,7 @@ Turn it on for music-competition watch parties, Sanremo screenings, or any gathe
 
 ### From the admin panel (recommended)
 
-1. Open `/admin` and scroll to the **Speciali** section.
+1. Open `/admin`, select **Diretta**, and find **Modalità live**.
 2. Click the **★ Festival Mode** toggle.
 3. When fresh replacement audio is ready, the station replaces the upcoming
    normal segments and schedules the next festival-flavored banter. Otherwise,
@@ -136,24 +136,27 @@ reconstructed after an update rematerializes an older Supervisor value.
 
 ## Verification
 
+Each command prompts for the admin password. Replace `admin` if you configured
+a different username.
+
 ```bash
 # Check current state
-curl -s -u admin:YOUR_PASSWORD http://localhost:8000/api/party
+curl -s --user admin http://localhost:8000/api/party
 
 # Enable Festival Mode
 curl -s -X POST http://localhost:8000/api/party \
   -H "Content-Type: application/json" \
-  -u admin:YOUR_PASSWORD \
+  --user admin \
   -d '{"action":"enable","mode":"festival"}'
 
 # Confirm active
-curl -s -u admin:YOUR_PASSWORD http://localhost:8000/api/party
+curl -s --user admin http://localhost:8000/api/party
 # → {"active":true,"mode":"festival"}
 
 # Disable
 curl -s -X POST http://localhost:8000/api/party \
   -H "Content-Type: application/json" \
-  -u admin:YOUR_PASSWORD \
+  --user admin \
   -d '{"action":"disable"}'
 ```
 
@@ -163,6 +166,6 @@ The prompt block explicitly forbids the terms "Eurovision", "ESC", and "EBU". Do
 
 ## Related
 
-- [Adding a new party mode theme](party-mode-extension.md) — how to implement a second theme (e.g. Hitster, World Cup)
+- [Adding a new party mode theme](party-mode-extension.md) — how to implement a second theme (e.g. music quizzes, fictional sports tournaments)
 - [Architecture → `/api/party` route](architecture.md) — route table entry for the toggle endpoint
 - [Chaos Mode](architecture.md#segment-production) — similar first-strike + idempotent toggle pattern

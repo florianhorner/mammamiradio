@@ -7,7 +7,7 @@
 #
 # Run locally:    bash scripts/check-pr-body-lint.sh <body-file>
 # CI invocation:  see .github/workflows/pr-body-lint.yml
-# Local hook:     ~/.claude/hooks/verify-proof-block.sh chains this in when present
+# Local hook:     an optional local pre-PR hook may chain this in when present
 #                 in the project's scripts/ directory at gh pr create time.
 
 set -euo pipefail
@@ -59,7 +59,7 @@ for PAT in "${LINT_PATTERNS[@]}"; do
     exit 2
   fi
   while IFS= read -r line; do
-    echo "FAIL: PR body: $line  [pattern: $PAT]"
+    echo "FAIL: PR body:${line%%:*}  [pattern: $PAT]"
     HITS=$((HITS + 1))
   done <<< "$MATCHES"
   FAIL=1
