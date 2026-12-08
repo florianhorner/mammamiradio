@@ -161,8 +161,11 @@ Open **Motore -> Setup -> Music sources** and use the persistent Jamendo row:
   language instead of a running total, so a provider that keeps failing no
   longer reads as healthy.
 - **Jamendo on standby** follows an unused track that expired. Nothing is
-  downloading; the station prepares a new track at the next music slot, and
-  starter/local music continues. No action is needed.
+  downloading. The station prepares a new track at the next music slot that
+  may carry Jamendo: after two starter/local tracks, or at once when there is
+  no starter or local music, in which case that slot airs recovery banter
+  while the track is prepared. **Check again** wakes it early. No action is
+  needed.
 - **Jamendo temporarily unavailable** is a transient provider/network/audio
   failure, and the row names the dominant reason for the last attempt. Use
   **Check again** once; concurrent retries are coalesced.
