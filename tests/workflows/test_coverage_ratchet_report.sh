@@ -23,7 +23,7 @@ reports = [s for s in steps if s.get("name") == "Report unlanded coverage floors
 assert len(ratchets) == len(reports) == 1, "expected exactly one ratchet and reporter"
 report = reports[0]
 assert report["if"] == "always() && !cancelled()", "report failures, suppress cancellation"
-assert job["if"] == "github.ref == 'refs/heads/main' && github.event_name == 'push'"
+assert job["if"] == "github.ref == 'refs/heads/main' && github.event_name == 'push' && github.repository == 'florianhorner/mammamiradio'"
 assert job["permissions"]["issues"] == "write"
 for name, value in {
     "GH_REPO": "${{ github.repository }}",

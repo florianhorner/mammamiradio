@@ -190,7 +190,11 @@ body[data-stopped="true"] .mmr-radio.is-playing .mmr-speaker .ring { animation: 
   position: absolute; top: 0; left: 0; right: 0; height: 1px;
   background: linear-gradient(90deg, transparent 0%, rgba(236,204,48,0.5) 50%, transparent 100%);
 }
-.mmr-stage-header .mmr-np-meta { flex: 1; min-width: 0; }
+.mmr-stage-header .mmr-np-meta { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-2); }
+.mmr-np-text { min-width: 0; }
+.mmr-np-sleeve { flex: 0 0 48px; height: 48px; }
+.mmr-np-sleeve:has(> img[hidden]) { background: url("icon-192.svg") center / contain no-repeat; }
+.mmr-np-sleeve img { width: 100%; height: 100%; object-fit: contain; }
 .mmr-stage-header .mmr-np-meta .eyebrow { font-size: 9px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: var(--brand-primary, var(--sun2)); margin-bottom: 4px; font-family: var(--font-body); }
 .mmr-stage-header .mmr-np-meta .title {
   font-family: var(--font-display);

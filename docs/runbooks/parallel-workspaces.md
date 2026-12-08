@@ -110,7 +110,8 @@ history.
 ## Shadow land queue (report-only)
 
 `.github/workflows/land-queue.yml` runs `scripts/land-queue-plan.sh` every 30
-minutes and writes to the job summary the one thing an auto-land controller
+minutes, in `florianhorner/mammamiradio` only (a fork or other copy skips the
+job), and writes to the job summary the one thing an auto-land controller
 would do next: which PR it would integrate or arm, and why every other open PR
 is not that PR. **It changes nothing.** No push, no comment, no arm, no merge,
 no edge move. The workflow requests `contents: read`, `pull-requests: read` and
