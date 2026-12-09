@@ -7,7 +7,7 @@
 [models]
 default_profile = "balanced"
 # The day a maintainer last decided these pins, bump or hold; the comment says which.
-# last_reviewed 2026-12-09: hold every pin. Anthropic's lifecycle table lists Opus 5.5,
+# last_reviewed 2026-12-09: keep every pin. Anthropic's lifecycle table lists Opus 5.5,
 # Sonnet 5.5, Fable 5.1 and Haiku 4.5 as active. OpenAI's models page no longer lists
 # the 5.6 ladder, and its deprecations page schedules no shutdown for it; keep it until
 # gpt-6 is benchmarked. The provider check could not read OpenAI's deprecations page,

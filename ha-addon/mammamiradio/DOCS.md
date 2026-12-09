@@ -382,7 +382,7 @@ you repair generated speech.
 3. A working Anthropic or OpenAI writing key is needed for new conversations.
    Without one, Home context is not sent to a writer.
 4. Inspect provider status in **Motore → Setup** and check for HA authentication
-   or connection errors. The 3.1.0 private-profile notice is explained
+   or connection errors. The next update's private-profile notice is explained
    in the upgrade note below.
 
 `HA_URL` is set to `http://supervisor/core` by `run.sh`; the app appends
@@ -398,9 +398,9 @@ errors without sharing credentials. If the stream itself becomes inaudible,
 follow the audio-recovery checks above; an exhausted demo allowance is not the
 expected explanation.
 
-## Upgrade note: 3.1.0, not part of 3.0.0
+## Upgrade note: next update, not part of 3.0.0
 
-3.1.0 reads a verified private Home profile instead of a built-in
+The next update reads a verified private Home profile instead of a built-in
 home map. Eligible installations can recover a matching profile together
 with its original installation evidence and database binding. Installing 3.0.0
 alone does not guarantee recovery for every older installation. Missing or

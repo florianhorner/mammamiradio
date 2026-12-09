@@ -1259,8 +1259,8 @@ Cue text is sanitized via `_sanitize_prompt_data` on the read path before inject
 ## Optional Home Assistant context
 
 Home access requires the HA connection, an explicit Home-context choice, and
-installation authorization. The compatibility behavior below is part of
-3.1.0, not published 3.0.0.
+installation authorization. The compatibility behavior below is part of the
+next update, not published 3.0.0.
 
 - `home/compatibility.py` verifies existing private evidence outside audio startup.
   `home/profile.py` reads `cache/state/home_profile_v1.json` against the frozen

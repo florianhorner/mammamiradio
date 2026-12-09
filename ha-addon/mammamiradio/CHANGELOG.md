@@ -6,18 +6,17 @@ Dates for published releases use Europe/Berlin.
 
 ### Before you update
 
-If Azure or OpenAI keys voiced your cast, they stop voicing it in 3.1.0. The
+If Azure or OpenAI keys voiced your cast, they stop voicing it after this update. The
 shipped cast now needs one optional key, ElevenLabs; without it, every voice
-uses its free counterpart. Azure still voices custom voices you configure in
-`radio.toml`. No OpenAI speech model is pinned any more, so a custom OpenAI
-voice airs on its free counterpart and the control room shows it as switched
-off.
+uses its free counterpart.
 
 Home sharing now reads a private profile verified for this installation instead
-of a built-in home map. If you ran 3.0.0, the station recovers the profile 3.0.0
-prepared. If no profile can be verified, which includes installations updating
-straight from 2.x, the radio keeps playing with Home cues off, the Setup panel in
-**Motore** explains why, and daylight and weather sharing wait for a fresh yes.
+of a built-in home map. If 3.0.0 prepared a profile for this installation, the
+station recovers it. Fresh installations that share only daylight and weather
+keep that choice. When an older installation has no profile that can be
+verified, which includes installations updating straight from 2.x, the radio
+keeps playing with Home cues off, the Setup panel in **Motore** explains why,
+and daylight and weather sharing wait for a fresh yes.
 Turning Home sharing off stops Home work at once.
 
 ### Sound and voices
@@ -31,7 +30,7 @@ Turning Home sharing off stops Home work at once.
   14:11, across midnight too.
 - When the station rewrites a host exchange that made an unsupported claim about
   a listener, the rewrite now gets the same language retry as any other exchange.
-  In Normal Mode it used to drop straight to recorded audio. The retry can add a
+  With Super Italian Mode off, it used to drop straight to recorded audio. The retry can add a
   little generation time and provider cost.
 - Premium and balanced scripts come from Opus 5.5 and Sonnet 5.5; the fast Haiku
   route stays as it was. The admin cost counter uses the current Opus price,
@@ -42,9 +41,9 @@ Turning Home sharing off stops Home work at once.
 
 ### Listening and the control room
 
-- The listener page shows the cover of the song on air, next to its title and in
-  your phone's or computer's media controls. Host breaks, and songs without a
-  usable cover, show the station icon.
+- The listener page shows the cover of the song on air next to its title.
+  During host breaks, or when a song's cover is missing or fails to load, it
+  shows the station icon instead.
 - Close the control room's local player with its × button; **This device** in
   the header brings it back. Playback and your setup choices stay as they were,
   and a new sound check reopens the controls.
