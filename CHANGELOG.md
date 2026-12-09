@@ -10,20 +10,19 @@ Dates for published releases use Europe/Berlin.
 
 ### Before you update
 
-If Azure or OpenAI keys voiced your cast, they stop voicing it after this update. The
-shipped cast now needs one optional key, ElevenLabs; without it, every voice
-uses its free counterpart. Azure still voices custom voices you configure in
-`radio.toml`. No OpenAI speech model is pinned any more, so a custom OpenAI
-voice airs on its free counterpart and the control room shows it as switched
-off.
+If Azure or OpenAI keys voiced your cast, they stop voicing it after this
+update. The shipped cast now needs one optional key, ElevenLabs; without it,
+every voice uses its free counterpart. Azure still voices custom voices you
+configure in `radio.toml`. No OpenAI speech model is pinned any more, so a
+custom OpenAI voice airs on its free counterpart and the control room shows it
+as switched off.
 
 Home sharing now reads a private profile verified for this installation instead
 of a built-in home map. If 3.0.0 prepared a profile for this installation, the
 station recovers it. Fresh installations that share only daylight and weather
 keep that choice. When an older installation has no profile that can be
-verified, which includes installations updating straight from 2.x, the radio
-keeps playing with Home cues off, the Setup panel in **Motore** explains why,
-and daylight and weather sharing wait for a fresh yes.
+verified, the radio keeps playing with Home cues off, the Setup panel in
+**Motore** explains why, and daylight and weather sharing wait for a fresh yes.
 Turning Home sharing off stops Home work at once.
 
 ### Sound and voices
@@ -37,8 +36,8 @@ Turning Home sharing off stops Home work at once.
   14:11, across midnight too.
 - When the station rewrites a host exchange that made an unsupported claim about
   a listener, the rewrite now gets the same language retry as any other exchange.
-  With Super Italian Mode off, it used to drop straight to recorded audio. The retry can add a
-  little generation time and provider cost.
+  With Super Italian Mode off, it used to fall back to a stock exchange. The
+  retry can add a little generation time and provider cost.
 - Premium and balanced scripts come from Opus 5.5 and Sonnet 5.5; the fast Haiku
   route stays as it was. The admin cost counter uses the current Opus price,
   4 dollars in and 20 out per million tokens.
@@ -58,12 +57,17 @@ Turning Home sharing off stops Home work at once.
   inside the 30-second wait between requests gets an answer straight away, and
   an oversized request comes back with a note to shorten it and send it again.
   One huge request can no longer make the stream stutter for other listeners.
-- Background upkeep tries again later when it fails. A dropped connection during
-  a chart refresh, or a cached song moved at the wrong moment, used to leave
-  the station looping fallback audio until a restart.
+- Background upkeep tries again later when it fails. A failed refresh or a
+  cached song moved at the wrong moment used to leave the station looping
+  fallback audio until a restart.
 - A song whose original download was cleared plays from its verified prepared
   copy instead of being fetched again. Source permissions and audio checks still
   apply.
+
+### Security
+
+- The bundled multidict library is updated to fix a reference leak
+  (GHSA-54p9-h82j-f925).
 
 ### Standalone installs
 
@@ -75,17 +79,21 @@ Turning Home sharing off stops Home work at once.
 - A pasted key with characters real keys never use is refused with a plain
   message, and nothing is written to `.env`, where the start scripts would have
   run it as shell code. Copy the key again from your provider and paste it in.
-- Downloads stop before any audio transfers when the result is longer than the
-  current music window. The window follows the rotation's typical track length
-  and the **Banter every** setting, with a seven-minute floor; the existing limit
-  of four times the recorded track length still applies.
+- Docker Compose now passes `ELEVENLABS_API_KEY` to the container, so the
+  premium cast can be voiced there too.
+- Optional external-media downloads stop before any audio transfers when the
+  result is longer than the current music window. The window follows the
+  rotation's typical track length and the **Banter every** setting, with a
+  seven-minute floor; the existing limit of four times the recorded track length
+  still applies.
 - `Start Radio.command` on a Mac no longer starts an environment whose first
-  setup failed or was interrupted. It records a finished setup and runs setup
-  again until that record exists, lets one window install at a time, and moves
-  environments from the old launcher onto `requirements.txt`. A moved checkout is
-  prepared again in place. If an update cannot be downloaded and needs no new
-  components, the station you already have keeps playing. Every failure says
-  what to do next, and the README covers the first run and how to start over.
+  setup failed or was interrupted. It needs Python 3.11 or newer and says so when
+  that is missing. It records a finished setup and runs setup again until that
+  record exists, lets one window install at a time, and moves environments from
+  the old launcher onto `requirements.txt`. A moved checkout is prepared again in
+  place. If an update cannot be downloaded and needs no new components, the
+  station you already have keeps playing. Every failure says what to do next, and
+  the README covers the first run and how to start over.
 
 ## [3.0.0] - 2026-10-01
 
