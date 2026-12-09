@@ -72,7 +72,7 @@ from your home. Select **Keep Home private** without reading Home state, or
 **Set up AI and Home** after the scene (**Skip this example** goes straight
 there). In AI setup, add a writing key and select **Choose my Home details**,
 or select **Skip AI, choose Home details**; then select **Preview my Home**
-before **Share these details**. On a fresh 3.0.0 install, sharing is limited to
+before **Share these details**. On a fresh install (3.0.0 and later), sharing is limited to
 daylight and one unambiguous weather source, with temperatures rounded to five
 degrees Celsius. Laundry and arrival sharing need later Home Profile support.
 The preview is a fresh, detached Home
@@ -374,15 +374,15 @@ you repair generated speech.
 
 **Check**:
 
-1. Integration access and Home sharing are separate. On a fresh 3.0.0 install,
-   Home stays off until you confirm sound, select **Preview my Home**, and
+1. Integration access and Home sharing are separate. On a fresh install
+   (3.0.0 and later), Home stays off until you confirm sound, select **Preview my Home**, and
    explicitly choose **Share these details**.
 2. Fresh sharing covers daylight and one weather source. The preview may be
    empty or contain only daylight; it does not unlock laundry or arrival cues.
 3. A working Anthropic or OpenAI writing key is needed for new conversations.
    Without one, Home context is not sent to a writer.
 4. Inspect provider status in **Motore → Setup** and check for HA authentication
-   or connection errors. The next update's private-profile notice is explained
+   or connection errors. The 3.1.0 private-profile notice is explained
    in the upgrade note below.
 
 `HA_URL` is set to `http://supervisor/core` by `run.sh`; the app appends
@@ -398,9 +398,9 @@ errors without sharing credentials. If the stream itself becomes inaudible,
 follow the audio-recovery checks above; an exhausted demo allowance is not the
 expected explanation.
 
-## Upgrade note: next update, not part of 3.0.0
+## Upgrade note: 3.1.0, not part of 3.0.0
 
-The next update reads a verified private Home profile instead of a built-in
+3.1.0 reads a verified private Home profile instead of a built-in
 home map. Eligible installations can recover a matching profile together
 with its original installation evidence and database binding. Installing 3.0.0
 alone does not guarantee recovery for every older installation. Missing or

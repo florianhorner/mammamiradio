@@ -4,20 +4,60 @@ Dates for published releases use Europe/Berlin.
 
 ## Unreleased
 
-- **The station keeps making new programming when background upkeep hits a snag.** A connection cut off while refreshing the charts, or a cached song file moved at the wrong moment, could leave Mamma Mi Radio repeating its fallback audio until a restart. Now that upkeep simply tries again later and the show goes on.
+### Before you update
 
-- **Song requests are size-checked before the station reads them.** A listener still waiting out the 30-second pause between requests is answered straight away, and an oversized request is turned away with a friendly note to trim it and send it again. One huge request can no longer make the stream stutter for everyone listening.
+If Azure or OpenAI keys voiced your cast, they stop voicing it in 3.1.0. The
+shipped cast now needs one optional key, ElevenLabs; without it, every voice
+uses its free counterpart. Azure still voices custom voices you configure in
+`radio.toml`. No OpenAI speech model is pinned any more, so a custom OpenAI
+voice airs on its free counterpart and the control room shows it as switched
+off.
 
-- **Admin controls are protected from other websites open on the same computer.** On a standalone install, a page from another site in your browser can no longer stop, skip or purge the station or change your API keys behind your back. The dashboard, curl, scripts and Home Assistant automations keep working as before; if the dashboard ever says a change was not accepted, reload /admin and try again.
+Home sharing now reads a private profile verified for this installation instead
+of a built-in home map. If you ran 3.0.0, the station recovers the profile 3.0.0
+prepared. If no profile can be verified, which includes installations updating
+straight from 2.x, the radio keeps playing with Home cues off, the Setup panel in
+**Motore** explains why, and daylight and weather sharing wait for a fresh yes.
+Turning Home sharing off stops Home work at once.
 
-- **Time checks name the minute you actually hear them.** Mamma Mi Radio prepares each time check a few minutes ahead, so the host used to announce a clock time that was already 4 to 15 minutes old by the time it aired. The station now counts the song on air and everything queued ahead, so "Sono le 14 e 11" really means 14:11, including across midnight.
+### Sound and voices
 
-- **Saved keys can no longer run commands when the station starts.** On a standalone install, a pasted key containing anything other than the letters, digits and punctuation real keys use is now turned away with a plain message instead of being written to `.env`, where the start scripts would have treated it as shell code. Nothing is saved until the key is clean; copy it again from your provider and paste it in.
+- Free voices work again. The free Edge voice service stopped accepting the
+  station's handshake, so free voices could not be rendered. edge-tts 7.3.1
+  sends a handshake the service accepts.
+- Time checks name the minute you hear. The station writes each time check a few
+  minutes ahead, so hosts used to announce a time 4 to 15 minutes old. It now
+  counts the song on air and everything queued ahead, so "Sono le 14 e 11" means
+  14:11, across midnight too.
+- When the station rewrites a host exchange that made an unsupported claim about
+  a listener, the rewrite now gets the same language retry as any other exchange.
+  In Normal Mode it used to drop straight to recorded audio. The retry can add a
+  little generation time and provider cost.
+- Premium and balanced scripts come from Opus 5.5 and Sonnet 5.5; the fast Haiku
+  route stays as it was. The admin cost counter uses the current Opus price,
+  4 dollars in and 20 out per million tokens.
+- The station talks to Anthropic and OpenAI through their current Python SDKs,
+  Anthropic 1.x and OpenAI 3.x. Their HTTP transport, httpx2, logs no more at the
+  default level than the old one did.
 
-- **Ready-to-play songs no longer need their original download.** When a song’s original download has been cleared, the station can reuse its verified prepared copy instead of trying to fetch it again. Source permissions and audio checks still apply.
+### Listening and the control room
 
-- **Hosts and voices talk to Anthropic and OpenAI through the current SDKs.** The station now runs the Anthropic 1.x and OpenAI 3.x Python SDKs, which bring their own HTTP transport (httpx2). Request logging from that transport is quietened the same way as before, so nothing new appears in the logs at the default level.
-- **The creative hosts move to Opus 5.5 and Sonnet 5.5.** Premium and balanced scripts are written by the newer models, and the admin cost counter uses the current Opus price (4 dollars in, 20 dollars out per million tokens). The fast Haiku route is unchanged.
+- The listener page shows the cover of the song on air, next to its title and in
+  your phone's or computer's media controls. Host breaks, and songs without a
+  usable cover, show the station icon.
+- Close the control room's local player with its × button; **This device** in
+  the header brings it back. Playback and your setup choices stay as they were,
+  and a new sound check reopens the controls.
+- Song requests are size-checked before the station reads them. A listener still
+  inside the 30-second wait between requests gets an answer straight away, and
+  an oversized request comes back with a note to shorten it and send it again.
+  One huge request can no longer make the stream stutter for other listeners.
+- Background upkeep tries again later when it fails. A dropped connection during
+  a chart refresh, or a cached song moved at the wrong moment, used to leave
+  the station looping fallback audio until a restart.
+- A song whose original download was cleared plays from its verified prepared
+  copy instead of being fetched again. Source permissions and audio checks still
+  apply.
 
 ## 3.0.0 - 2026-10-01
 
