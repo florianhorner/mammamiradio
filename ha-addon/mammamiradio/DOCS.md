@@ -72,7 +72,7 @@ from your home. Select **Keep Home private** without reading Home state, or
 **Set up AI and Home** after the scene (**Skip this example** goes straight
 there). In AI setup, add a writing key and select **Choose my Home details**,
 or select **Skip AI, choose Home details**; then select **Preview my Home**
-before **Share these details**. On a fresh 3.0.0 install, sharing is limited to
+before **Share these details**. On a fresh install (3.0.0 and later), sharing is limited to
 daylight and one unambiguous weather source, with temperatures rounded to five
 degrees Celsius. Laundry and arrival sharing need later Home Profile support.
 The preview is a fresh, detached Home
@@ -374,8 +374,8 @@ you repair generated speech.
 
 **Check**:
 
-1. Integration access and Home sharing are separate. On a fresh 3.0.0 install,
-   Home stays off until you confirm sound, select **Preview my Home**, and
+1. Integration access and Home sharing are separate. On a fresh install
+   (3.0.0 and later), Home stays off until you confirm sound, select **Preview my Home**, and
    explicitly choose **Share these details**.
 2. Fresh sharing covers daylight and one weather source. The preview may be
    empty or contain only daylight; it does not unlock laundry or arrival cues.

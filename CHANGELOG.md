@@ -8,22 +8,97 @@ Dates for published releases use Europe/Berlin.
 
 ## [Unreleased]
 
-- **Log lines now carry a date and time.** App, web server and add-on startup lines in the Home Assistant log tab start with `YYYY-MM-DD HH:MM:SS+ZZZZ`, so you can match them to what you heard on air.
+### Before you update
 
-- **The station keeps making new programming when background upkeep hits a snag.** A connection cut off while refreshing the charts, or a cached song file moved at the wrong moment, could leave Mamma Mi Radio repeating its fallback audio until a restart. Now that upkeep simply tries again later and the show goes on.
+If Azure or OpenAI keys voiced your cast, they stop voicing it after this
+update. The shipped cast now needs one optional key, ElevenLabs; without it,
+every voice uses its free counterpart. The station ident is now a free voice for
+everyone, so installs without an Azure speech key hear a female ident where
+they used to hear a male one. Azure still voices custom voices you
+configure in `radio.toml`. No OpenAI speech model is pinned any more, so a
+custom OpenAI voice airs on its free counterpart and the control room shows it
+as switched off.
 
-- **Song requests are size-checked before the station reads them.** A listener still waiting out the 30-second pause between requests is answered straight away, and an oversized request is turned away with a friendly note to trim it and send it again. One huge request can no longer make the stream stutter for everyone listening.
+Home sharing now reads a private profile verified for this installation instead
+of a built-in home map. Installations where 3.0.0 recorded matching evidence
+recover their profile. Fresh installations that share only daylight and weather
+keep that choice. When an older installation has no profile that can be
+verified, the radio keeps playing with Home cues off, the Setup panel in
+**Motore** explains why, and daylight and weather sharing wait for a fresh yes.
+Turning Home sharing off stops Home work at once.
 
-- **Admin controls are protected from other websites open on the same computer.** On a standalone install, a page from another site in your browser can no longer stop, skip or purge the station or change your API keys behind your back. The dashboard, curl, scripts and Home Assistant automations keep working as before; if the dashboard ever says a change was not accepted, reload /admin and try again.
+### Sound and voices
 
-- **Time checks name the minute you actually hear them.** Mamma Mi Radio prepares each time check a few minutes ahead, so the host used to announce a clock time that was already 4 to 15 minutes old by the time it aired. The station now counts the song on air and everything queued ahead, so "Sono le 14 e 11" really means 14:11, including across midnight.
+- Free voices work again. The free Edge voice service stopped accepting the
+  station's handshake, so free voices could not be rendered. edge-tts 7.3.1
+  sends a handshake the service accepts.
+- Time checks name the minute you hear. The station writes each time check a few
+  minutes ahead, so hosts used to announce a time 4 to 15 minutes old. It now
+  counts the song on air and everything queued ahead, so "Sono le 14 e 11" means
+  14:11, across midnight too.
+- When the station rewrites a host exchange that made an unsupported claim about
+  a listener, the rewrite now gets the same language retry as any other exchange.
+  With Super Italian Mode off, it used to fall back to a stock exchange. The
+  retry can add a little generation time and provider cost.
+- Premium and balanced scripts come from Opus 5.5 and Sonnet 5.5; the fast Haiku
+  route stays as it was. The admin cost counter uses the current Opus price,
+  4 dollars in and 20 out per million tokens.
+- The station talks to Anthropic and OpenAI through their current Python SDKs,
+  Anthropic 1.x and OpenAI 3.x. Their HTTP transport, httpx2, logs no more at the
+  default level than the old one did.
 
-- **Saved keys can no longer run commands when the station starts.** On a standalone install, a pasted key containing anything other than the letters, digits and punctuation real keys use is now turned away with a plain message instead of being written to `.env`, where the start scripts would have treated it as shell code. Nothing is saved until the key is clean; copy it again from your provider and paste it in.
+### Listening and the control room
 
-- **Ready-to-play songs no longer need their original download.** When a song’s original download has been cleared, the station can reuse its verified prepared copy instead of trying to fetch it again. Source permissions and audio checks still apply.
+- The listener page shows the cover of the song on air next to its title.
+  During host breaks, or when a song's cover is missing or fails to load, it
+  shows the station icon instead.
+- Close the control room's local player with its × button; **This device** in
+  the header brings it back. Playback and your setup choices stay as they were,
+  and a new sound check reopens the controls.
+- Song requests are size-checked before the station reads them. A listener still
+  inside the 30-second wait between requests gets an answer straight away, and
+  an oversized request comes back with a note to shorten it and send it again.
+  One huge request can no longer make the stream stutter for other listeners.
+- Background upkeep tries again later when it fails. A failed refresh or a
+  cached song moved at the wrong moment used to leave the station looping
+  fallback audio until a restart.
+- A song whose original download was cleared plays from its verified prepared
+  copy instead of being fetched again. Source permissions and audio checks still
+  apply.
+- Log lines carry a date and time. App, web server and add-on startup lines in
+  the Home Assistant log tab start with `YYYY-MM-DD HH:MM:SS+ZZZZ`, so you can
+  match them to what you heard on air.
 
-- **Hosts and voices talk to Anthropic and OpenAI through the current SDKs.** The station now runs the Anthropic 1.x and OpenAI 3.x Python SDKs, which bring their own HTTP transport (httpx2). Request logging from that transport is quietened the same way as before, so nothing new appears in the logs at the default level.
-- **The creative hosts move to Opus 5.5 and Sonnet 5.5.** Premium and balanced scripts are written by the newer models, and the admin cost counter uses the current Opus price (4 dollars in, 20 dollars out per million tokens). The fast Haiku route is unchanged.
+### Security
+
+- The bundled multidict library is updated to fix a reference leak
+  (GHSA-54p9-h82j-f925).
+
+### Standalone installs
+
+- Admin controls ignore requests from other websites open in the same browser,
+  so a page from another site can no longer stop, skip or purge the station or
+  change your API keys. The dashboard, curl, scripts and Home Assistant
+  automations work as before. If the dashboard says a change was not accepted,
+  reload /admin and try again.
+- A pasted key with characters real keys never use is refused with a plain
+  message, and nothing is written to `.env`, where the start scripts would have
+  run it as shell code. Copy the key again from your provider and paste it in.
+- Docker Compose now passes `ELEVENLABS_API_KEY` to the container, so the
+  premium cast can be voiced there too.
+- Optional external-media downloads stop before any audio transfers when the
+  result is longer than the current music window. The window follows the
+  rotation's typical track length and the **Banter every** setting, with a
+  seven-minute floor; the existing limit of four times the recorded track length
+  still applies.
+- `Start Radio.command` on a Mac no longer starts an environment whose first
+  setup failed or was interrupted. It requires Python 3.11 or newer. It records
+  a finished setup and runs setup again until that record exists, lets one window
+  install at a time, and moves environments from
+  the old launcher onto `requirements.txt`. A moved checkout is prepared again in
+  place. If an update cannot be downloaded and needs no new components, the
+  station you already have keeps playing. Every failure says what to do next, and
+  the README covers the first run and how to start over.
 
 ## [3.0.0] - 2026-10-01
 
