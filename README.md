@@ -69,7 +69,7 @@ subscription, or project-operated analytics upload. Provider keys are optional:
 add them for freshly written dialogue or premium voices.
 
 **Status:** single maintainer; runs daily on the maintainer's own station.
-Stable 3.0.0 is available. The First Listen steps and screenshots below describe this release.
+Stable 3.1.0 is available. The First Listen steps and screenshots below describe this release.
 
 ## First listen
 

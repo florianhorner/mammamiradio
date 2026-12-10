@@ -4,6 +4,8 @@ Dates for published releases use Europe/Berlin.
 
 ## Unreleased
 
+## 3.1.0 - 2026-12-10
+
 ### Before you update
 
 If Azure or OpenAI keys voiced your cast, they stop voicing it after this
