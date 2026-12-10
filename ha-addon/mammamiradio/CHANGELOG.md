@@ -4,6 +4,13 @@ Dates for published releases use Europe/Berlin.
 
 ## Unreleased
 
+### Listening and the control room
+
+- A prepared Jamendo song nobody plays within 30 minutes no longer sets off a
+  fresh download every half hour. The station waits until music is actually
+  needed before preparing the next one, and the control room shows Jamendo on
+  standby meanwhile.
+
 ## 3.1.0 - 2026-12-10
 
 ### Before you update
@@ -60,10 +67,6 @@ Turning Home sharing off stops Home work at once.
 - A song whose original download was cleared plays from its verified prepared
   copy instead of being fetched again. Source permissions and audio checks still
   apply.
-- A prepared Jamendo song nobody plays within 30 minutes no longer sets off a
-  fresh download every half hour. The station waits until music is actually
-  needed before preparing the next one, and the control room shows Jamendo on
-  standby meanwhile.
 
 ### Security
 
