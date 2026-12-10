@@ -205,6 +205,8 @@ def test_standby_chip_never_reads_off_while_jamendo_is_enabled() -> None:
     presentation = _function_block(html, "jamendoPresentation")
     standby_line = next(line for line in presentation.splitlines() if "s.standby===true" in line)
     assert "chipWord:'standby'" in standby_line
+    # Standby offers Check again so the operator can wake Jamendo early.
+    assert "actions:['retry']" in standby_line
     # The chip must use the override for both visible text and aria-label.
     assert "mediaSourceStatusChip(presentation.state,presentation.chipWord)" in _function_block(
         html, "jamendoStatusChip"

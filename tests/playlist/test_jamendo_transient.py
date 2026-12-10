@@ -98,6 +98,15 @@ async def _wait_for_state(provider: jt.JamendoStreamProvider, expected: str, *, 
     raise AssertionError(f"provider did not reach {expected}: {provider.status()}")
 
 
+async def _wait_for_task_cleared(provider: jt.JamendoStreamProvider, *, attempts: int = 300) -> None:
+    """Wait for the done callback, which can run after the state reads ready."""
+    for _ in range(attempts):
+        if provider._task is None:
+            return
+        await asyncio.sleep(0.005)
+    raise AssertionError("provider task was not cleared")
+
+
 @pytest.mark.asyncio
 async def test_default_start_is_inert_and_redacted(tmp_path):
     requests: list[httpx.Request] = []
@@ -2826,6 +2835,7 @@ async def test_unused_expired_lease_parks_until_music_is_requested(tmp_path):
     try:
         await provider.start(enabled=True, client_id=_CLIENT_ID, noncommercial_acknowledged=True)
         await _wait_for_state(provider, "ready")
+        await _wait_for_task_cleared(provider)
         lease = provider._lease
         assert lease is not None
         provider._expire_ready_lease(lease.lease_id)
@@ -2857,6 +2867,7 @@ async def test_parked_provider_makes_no_requests_and_wakes_once(tmp_path):
     try:
         await provider.start(enabled=True, client_id=_CLIENT_ID, noncommercial_acknowledged=True)
         await _wait_for_state(provider, "ready")
+        await _wait_for_task_cleared(provider)
         lease = provider._lease
         assert lease is not None
         provider._expire_ready_lease(lease.lease_id)
@@ -2883,6 +2894,7 @@ async def test_retry_wakes_a_parked_provider(tmp_path):
     try:
         await provider.start(enabled=True, client_id=_CLIENT_ID, noncommercial_acknowledged=True)
         await _wait_for_state(provider, "ready")
+        await _wait_for_task_cleared(provider)
         lease = provider._lease
         assert lease is not None
         provider._expire_ready_lease(lease.lease_id)
@@ -2923,6 +2935,7 @@ async def test_aged_out_lease_on_take_wakes_in_the_same_request(tmp_path):
     try:
         await provider.start(enabled=True, client_id=_CLIENT_ID, noncommercial_acknowledged=True)
         await _wait_for_state(provider, "ready")
+        await _wait_for_task_cleared(provider)
         now[0] += 1801
         assert provider.take_ready_segment() is None
         assert provider._task is not None

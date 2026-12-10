@@ -13098,6 +13098,12 @@ async def _start_parked_jamendo(work_dir: Path, client):
     provider = jt.JamendoStreamProvider(work_dir, lambda: 0, http_client=client, stream_worker=_parked_jamendo_worker)
     await provider.start(enabled=True, client_id="client_id_12345678", noncommercial_acknowledged=True)
     await _wait_for_jamendo_state(provider, "ready")
+    # The done callback can clear the preparation task after the state reads ready.
+    for _ in range(400):
+        if provider._task is None:
+            break
+        await asyncio.sleep(0.005)
+    assert provider._task is None
     lease = provider._lease
     assert lease is not None
     provider._expire_ready_lease(lease.lease_id)
@@ -13309,4 +13315,45 @@ async def test_restarted_jamendo_provider_is_not_parked_and_airs(tmp_path):
         assert seg.metadata.get("audio_source") == "jamendo_transient"
     finally:
         await restarted.stop()
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_parked_jamendo_miss_with_empty_playlist_airs_recovery_banter_and_wakes(tmp_path):
+    """A Jamendo-only station: the parked miss airs recovery banter and wakes the provider."""
+    client = _parked_jamendo_client()
+    provider = await _start_parked_jamendo(tmp_path / "jamendo", client)
+    try:
+        state = StationState(playlist=[], listeners_active=1, jamendo_base_music_since_last=2)
+        assert state.jamendo_insert_eligible()
+        config = _make_config()
+        config.tmp_dir = tmp_path
+        config.cache_dir = tmp_path
+        config.music_dir = tmp_path / "empty-music"
+        queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=8)
+        host = config.hosts[0]
+        banter_lines = [(host, "Restiamo in onda.")]
+
+        with (
+            patch(f"{PRODUCER_MODULE}.next_segment_type", return_value=SegmentType.MUSIC),
+            patch(f"{SCRIPTWRITER_MODULE}.has_script_llm", return_value=True),
+            patch(f"{SCRIPTWRITER_MODULE}.write_banter", new_callable=AsyncMock, return_value=(banter_lines, None)),
+            patch(
+                f"{SCRIPTWRITER_MODULE}.write_transition",
+                new_callable=AsyncMock,
+                return_value=(host, "Allora...", None),
+            ),
+            patch(f"{PRODUCER_MODULE}.synthesize", new_callable=AsyncMock, return_value=_fake_path()),
+            patch(f"{PRODUCER_MODULE}.synthesize_dialogue", new_callable=AsyncMock, return_value=_fake_path()),
+            patch(f"{PRODUCER_MODULE}._try_crossfade", new_callable=AsyncMock, return_value=_fake_path()),
+            patch(f"{PRODUCER_MODULE}.concat_files", return_value=_fake_path()),
+            patch(f"{PRODUCER_MODULE}.fetch_home_context", new_callable=AsyncMock),
+        ):
+            await _run_until_queued(queue, state, config, jamendo_provider=provider, timeout=2.0)
+
+        assert queue.get_nowait().type == SegmentType.BANTER
+        assert provider.status()["standby"] is False
+        await _wait_for_jamendo_state(provider, "ready")
+    finally:
+        await provider.stop()
         await client.aclose()
