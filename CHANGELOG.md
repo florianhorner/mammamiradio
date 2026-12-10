@@ -13,8 +13,8 @@ Dates for published releases use Europe/Berlin.
 If Azure or OpenAI keys voiced your cast, they stop voicing it after this
 update. The shipped cast now needs one optional key, ElevenLabs; without it,
 every voice uses its free counterpart. The station ident is now a free voice for
-everyone, so installs without a paid speech key hear a female ident where they
-used to hear a male one. Azure still voices custom voices you
+everyone, so installs without an Azure speech key hear a female ident where
+they used to hear a male one. Azure still voices custom voices you
 configure in `radio.toml`. No OpenAI speech model is pinned any more, so a
 custom OpenAI voice airs on its free counterpart and the control room shows it
 as switched off.
@@ -89,8 +89,9 @@ Turning Home sharing off stops Home work at once.
   seven-minute floor; the existing limit of four times the recorded track length
   still applies.
 - `Start Radio.command` on a Mac no longer starts an environment whose first
-  setup failed or was interrupted. It requires Python 3.11 or newer. It records a finished setup and runs setup again until that
-  record exists, lets one window install at a time, and moves environments from
+  setup failed or was interrupted. It requires Python 3.11 or newer. It records
+  a finished setup and runs setup again until that record exists, lets one window
+  install at a time, and moves environments from
   the old launcher onto `requirements.txt`. A moved checkout is prepared again in
   place. If an update cannot be downloaded and needs no new components, the
   station you already have keeps playing. Every failure says what to do next, and

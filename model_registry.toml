@@ -9,9 +9,10 @@ default_profile = "balanced"
 # The day a maintainer last decided these pins, bump or hold; the comment says which.
 # last_reviewed 2026-12-09: keep Opus 5.5, Sonnet 5.5 and Haiku 4.5; drop the unused
 # Fable 5.1 entry. Anthropic's lifecycle table lists Haiku 4.5 as active with no
-# retirement date, but its models overview no longer lists it, so the provider check
-# reads it as unlisted while the hold below records legacy. The next release replaces
-# Haiku 4.5. OpenAI's models page no longer lists the 5.6 ladder and its deprecations
+# deprecation announced. Its models overview dropped the legacy-models line the provider
+# check reads, so the live check reads Haiku 4.5 as unlisted while the hold below
+# (matching the committed fixtures) records legacy. The next release decides Haiku's
+# replacement after measuring the fast path. OpenAI's models page no longer lists the 5.6 ladder and its deprecations
 # page schedules no shutdown for it; keep it until gpt-6 is benchmarked. The provider
 # check could not read OpenAI's deprecations page, so these statuses were read by hand.
 last_reviewed = "2026-12-09"

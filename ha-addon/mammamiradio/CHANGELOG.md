@@ -9,8 +9,8 @@ Dates for published releases use Europe/Berlin.
 If Azure or OpenAI keys voiced your cast, they stop voicing it after this
 update. The shipped cast now needs one optional key, ElevenLabs; without it,
 every voice uses its free counterpart. The station ident is now a free voice for
-everyone, so installs without a paid speech key hear a female ident where they
-used to hear a male one.
+everyone, so installs without an Azure speech key hear a female ident where
+they used to hear a male one.
 
 Home sharing now reads a private profile verified for this installation instead
 of a built-in home map. Installations where 3.0.0 recorded matching evidence

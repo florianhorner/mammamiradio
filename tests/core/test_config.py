@@ -625,7 +625,7 @@ def test_shipped_profiles_never_resolve_to_fable(monkeypatch):
     tasks = ("banter", "news_flash", "ad", "transition", "home_mood", "memory_extract")
     for profile in ("premium", "balanced", "economy"):
         for task in tasks:
-            assert "fable" not in resolve_model(config.models, task, "anthropic", profile=profile), (
+            assert "fable" not in (resolve_model(config.models, task, "anthropic", profile=profile) or ""), (
                 f"{profile}/{task} resolved to a gated Fable model"
             )
 
