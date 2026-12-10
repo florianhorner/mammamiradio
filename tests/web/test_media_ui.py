@@ -190,3 +190,26 @@ def test_admin_leads_with_included_access_and_only_clears_operator_owned_ids() -
     assert guard < clear.index("confirm(prompt)")
     assert guard < clear.index("mediaSourceRequest(")
     assert "clear_client_id:true" in clear
+
+
+def test_admin_shows_parked_jamendo_as_standby_not_preparing() -> None:
+    block = _function_block(ADMIN_HTML.read_text(encoding="utf-8"), "jamendoPresentation")
+    standby = block.index("s.standby===true")
+    working = block.index("Preparing one Jamendo track")
+    assert standby < working
+    assert "Jamendo on standby" in block
+
+
+def test_standby_chip_never_reads_off_while_jamendo_is_enabled() -> None:
+    html = ADMIN_HTML.read_text(encoding="utf-8")
+    presentation = _function_block(html, "jamendoPresentation")
+    standby_line = next(line for line in presentation.splitlines() if "s.standby===true" in line)
+    assert "chipWord:'standby'" in standby_line
+    # The chip must use the override for both visible text and aria-label.
+    assert "mediaSourceStatusChip(presentation.state,presentation.chipWord)" in _function_block(
+        html, "jamendoStatusChip"
+    )
+    chip = _function_block(html, "mediaSourceStatusChip")
+    assert "const word=wordOverride||mediaSourceStateWord(state);" in chip
+    assert "'status: '+word" in chip
+    assert "chip.textContent=word" in chip

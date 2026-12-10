@@ -13047,3 +13047,266 @@ def test_a_forced_ad_on_a_refused_key_is_dropped():
 
     assert _drop_unmakeable_forced_ad(state, config) is True
     assert state.operator_force_pending is None
+
+
+# ---------------------------------------------------------------------------
+# Parked Jamendo lease at the producer boundary
+# ---------------------------------------------------------------------------
+
+
+def _parked_jamendo_client():
+    import httpx
+
+    item = {
+        "id": "12345",
+        "name": "Una Canzone",
+        "artist_name": "Artista Aperto",
+        "duration": 180,
+        "shareurl": "https://www.jamendo.com/track/12345/example",
+        "audio": "https://storage.jamendo.com/download/track.mp3?token=private",
+        "license_ccurl": "https://creativecommons.org/licenses/by/4.0/",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = {"headers": {"status": "success", "code": 0}, "results": [item]}
+        return httpx.Response(200, json=payload, request=request)
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+def _parked_jamendo_worker(candidate, operation_dir: Path, on_normalizing):
+    from mammamiradio.playlist import jamendo_transient as jt
+
+    on_normalizing()
+    final = operation_dir / "normalized.mp3"
+    final.write_bytes(b"normalized-jamendo-audio")
+    return jt._PreparedArtifact(final, hashlib.sha256(final.read_bytes()).hexdigest(), 180.0, 4096)
+
+
+async def _wait_for_jamendo_state(provider, expected: str) -> None:
+    for _ in range(400):
+        if provider.status()["state"] == expected:
+            return
+        await asyncio.sleep(0.005)
+    raise AssertionError(f"provider did not reach {expected}: {provider.status()}")
+
+
+async def _start_parked_jamendo(work_dir: Path, client):
+    """Start a real provider, let its prepared track go unused, and park it."""
+    from mammamiradio.playlist import jamendo_transient as jt
+
+    provider = jt.JamendoStreamProvider(work_dir, lambda: 0, http_client=client, stream_worker=_parked_jamendo_worker)
+    await provider.start(enabled=True, client_id="client_id_12345678", noncommercial_acknowledged=True)
+    await _wait_for_jamendo_state(provider, "ready")
+    lease = provider._lease
+    assert lease is not None
+    provider._expire_ready_lease(lease.lease_id)
+    assert provider.status()["standby"] is True
+    return provider
+
+
+@pytest.mark.asyncio
+async def test_parked_jamendo_miss_queues_base_music_and_wakes_provider(tmp_path):
+    """Normal: a parked miss must air base rotation at once and start one preparation."""
+    from mammamiradio.scheduling.producer import RenderedMusicTrack
+
+    rendered_path = tmp_path / "rendered.mp3"
+    rendered_path.write_bytes(b"audio")
+
+    async def _render(track, *_args, **_kwargs):
+        return RenderedMusicTrack(track=track, path=rendered_path, cache_path=rendered_path, cache_hit=True)
+
+    client = _parked_jamendo_client()
+    provider = await _start_parked_jamendo(tmp_path / "jamendo", client)
+    try:
+        state = StationState(
+            playlist=[Track(title="Canzone Uno", artist="Artista", duration_ms=200_000, spotify_id="demo1")],
+            listeners_active=1,
+            jamendo_base_music_since_last=2,
+        )
+        assert state.jamendo_insert_eligible()
+        config = _make_config()
+        config.tmp_dir = tmp_path
+        config.cache_dir = tmp_path
+        queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=8)
+
+        with (
+            patch(f"{PRODUCER_MODULE}.next_segment_type", return_value=SegmentType.MUSIC),
+            patch(f"{PRODUCER_MODULE}._render_music_track", side_effect=_render),
+            patch(f"{PRODUCER_MODULE}._probe_segment_duration", return_value=200.0),
+            patch(f"{PRODUCER_MODULE}.fetch_home_context", new_callable=AsyncMock),
+        ):
+            await _run_until_queued(queue, state, config, jamendo_provider=provider)
+
+        seg = queue.get_nowait()
+        assert seg.type == SegmentType.MUSIC
+        assert seg.metadata.get("audio_source") != "jamendo_transient"
+        assert seg.metadata.get("title_only") == "Canzone Uno"
+        # The miss is the demand signal: the provider leaves standby and prepares.
+        assert provider.status()["standby"] is False
+        await _wait_for_jamendo_state(provider, "ready")
+    finally:
+        await provider.stop()
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_parked_jamendo_miss_with_no_usable_audio_reaches_recovery_sweeper(tmp_path):
+    """Empty fallback: parked Jamendo, failed render, no canned clips, no norm cache.
+
+    The parked miss must not stall or queue silence: the producer still reaches
+    the bounded recovery sweeper, and the miss wakes Jamendo for the next slot.
+    """
+    from mammamiradio.scheduling import producer
+
+    client = _parked_jamendo_client()
+    provider = await _start_parked_jamendo(tmp_path / "jamendo", client)
+    recovery_path = tmp_path / "recovery.mp3"
+    recovery_path.write_bytes(b"recovery")
+    recovery = Segment(
+        type=SegmentType.SWEEPER,
+        path=recovery_path,
+        metadata={"type": "sweeper", "rescue": True, "error_recovery": True, "title": "Recovery sweeper"},
+    )
+    orig_last_music = producer._last_music_file
+    producer._last_music_file = None
+    try:
+        state = StationState(
+            playlist=[Track(title="Canzone Uno", artist="Artista", duration_ms=200_000, spotify_id="demo1")],
+            listeners_active=1,
+            jamendo_base_music_since_last=2,
+        )
+        config = _make_config()
+        config.tmp_dir = tmp_path
+        config.cache_dir = tmp_path
+        config.music_dir = tmp_path / "empty-music"
+        queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=8)
+
+        with (
+            patch(f"{PRODUCER_MODULE}.next_segment_type", return_value=SegmentType.MUSIC),
+            patch(
+                f"{PRODUCER_MODULE}._render_music_track", new_callable=AsyncMock, side_effect=RuntimeError("no audio")
+            ),
+            patch(f"{PRODUCER_MODULE}._pick_canned_clip", return_value=None),
+            patch(f"{PRODUCER_MODULE}.select_norm_cache_rescue", return_value=None),
+            patch(f"{PRODUCER_MODULE}._build_recovery_sweeper_segment", new_callable=AsyncMock, return_value=recovery),
+            patch(
+                f"{PRODUCER_MODULE}.generate_silence",
+                side_effect=AssertionError("silence is never a producer recovery fallback"),
+                create=True,
+            ) as mock_silence,
+            patch(f"{PRODUCER_MODULE}._prefetch_next", new_callable=AsyncMock),
+            patch(f"{PRODUCER_MODULE}.fetch_home_context", new_callable=AsyncMock),
+        ):
+            await _run_until_queued(queue, state, config, jamendo_provider=provider)
+
+        seg = queue.get_nowait()
+        assert seg.type == SegmentType.SWEEPER
+        assert seg.metadata.get("error_recovery") is True
+        mock_silence.assert_not_called()
+        assert provider.status()["standby"] is False
+    finally:
+        producer._last_music_file = orig_last_music
+        await provider.stop()
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_parked_jamendo_after_stopped_session_resumes_with_audio(tmp_path):
+    """Post-restart: a stopped session with a parked provider queues nothing until resume,
+    then a reconnecting listener gets base music at once while Jamendo wakes.
+    """
+    from mammamiradio.scheduling.producer import RenderedMusicTrack
+
+    rendered_path = tmp_path / "rendered.mp3"
+    rendered_path.write_bytes(b"audio")
+
+    async def _render(track, *_args, **_kwargs):
+        return RenderedMusicTrack(track=track, path=rendered_path, cache_path=rendered_path, cache_hit=True)
+
+    client = _parked_jamendo_client()
+    provider = await _start_parked_jamendo(tmp_path / "jamendo", client)
+    state = StationState(
+        playlist=[Track(title="Canzone Uno", artist="Artista", duration_ms=200_000, spotify_id="demo1")],
+        listeners_active=1,
+        jamendo_base_music_since_last=2,
+        session_stopped=True,
+    )
+    parked_on_stop = asyncio.Event()
+
+    class ObservedResume(asyncio.Event):
+        async def wait(self):
+            parked_on_stop.set()
+            return await super().wait()
+
+    state.resume_event = ObservedResume()
+    config = _make_config()
+    config.tmp_dir = tmp_path
+    config.cache_dir = tmp_path
+    queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=8)
+
+    with (
+        patch(f"{PRODUCER_MODULE}.next_segment_type", return_value=SegmentType.MUSIC),
+        patch(f"{PRODUCER_MODULE}._pick_canned_clip", return_value=None),
+        patch(f"{PRODUCER_MODULE}._render_music_track", side_effect=_render),
+        patch(f"{PRODUCER_MODULE}._probe_segment_duration", return_value=200.0),
+        patch(f"{PRODUCER_MODULE}._prefetch_next", new_callable=AsyncMock),
+        patch(f"{PRODUCER_MODULE}.fetch_home_context", new_callable=AsyncMock),
+    ):
+        task = asyncio.create_task(run_producer(queue, state, config, jamendo_provider=provider))
+        try:
+            await asyncio.wait_for(parked_on_stop.wait(), timeout=2)
+            # Stopped: nothing queued and Jamendo stays parked (no demand yet).
+            assert queue.empty()
+            assert provider.status()["standby"] is True
+            state.session_stopped = False
+            state.resume_event.set()
+            seg = await asyncio.wait_for(queue.get(), timeout=5)
+            assert seg.type == SegmentType.MUSIC
+            assert seg.metadata.get("audio_source") != "jamendo_transient"
+            assert seg.metadata.get("title_only") == "Canzone Uno"
+            assert provider.status()["standby"] is False
+        finally:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            await provider.stop()
+            await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_restarted_jamendo_provider_is_not_parked_and_airs(tmp_path):
+    """A provider started fresh after a stop is not parked: it prepares and airs."""
+    from mammamiradio.playlist import jamendo_transient as jt
+
+    client = _parked_jamendo_client()
+    parked = await _start_parked_jamendo(tmp_path / "jamendo", client)
+    await parked.stop()
+    restarted = jt.JamendoStreamProvider(
+        tmp_path / "jamendo", lambda: 0, http_client=client, stream_worker=_parked_jamendo_worker
+    )
+    try:
+        await restarted.start(enabled=True, client_id="client_id_12345678", noncommercial_acknowledged=True)
+        await _wait_for_jamendo_state(restarted, "ready")
+        assert restarted.status()["standby"] is False
+        state = StationState(playlist=[], listeners_active=1)
+        config = _make_config()
+        config.tmp_dir = tmp_path
+        config.cache_dir = tmp_path
+        config.music_dir = tmp_path / "empty-music"
+        queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=8)
+
+        with (
+            patch(f"{PRODUCER_MODULE}.next_segment_type", return_value=SegmentType.MUSIC),
+            patch(f"{PRODUCER_MODULE}.fetch_home_context", new_callable=AsyncMock),
+        ):
+            await _run_until_queued(queue, state, config, jamendo_provider=restarted)
+
+        seg = queue.get_nowait()
+        assert seg.type == SegmentType.MUSIC
+        assert seg.metadata.get("audio_source") == "jamendo_transient"
+    finally:
+        await restarted.stop()
+        await client.aclose()
