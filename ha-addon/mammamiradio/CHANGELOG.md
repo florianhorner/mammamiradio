@@ -8,11 +8,13 @@ Dates for published releases use Europe/Berlin.
 
 If Azure or OpenAI keys voiced your cast, they stop voicing it after this
 update. The shipped cast now needs one optional key, ElevenLabs; without it,
-every voice uses its free counterpart.
+every voice uses its free counterpart. The station ident is now a free voice for
+everyone, so installs without a paid speech key hear a female ident where they
+used to hear a male one.
 
 Home sharing now reads a private profile verified for this installation instead
-of a built-in home map. If 3.0.0 prepared a profile for this installation, the
-station recovers it. Fresh installations that share only daylight and weather
+of a built-in home map. Installations where 3.0.0 recorded matching evidence
+recover their profile. Fresh installations that share only daylight and weather
 keep that choice. When an older installation has no profile that can be
 verified, the radio keeps playing with Home cues off, the Setup panel in
 **Motore** explains why, and daylight and weather sharing wait for a fresh yes.

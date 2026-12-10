@@ -12,14 +12,16 @@ Dates for published releases use Europe/Berlin.
 
 If Azure or OpenAI keys voiced your cast, they stop voicing it after this
 update. The shipped cast now needs one optional key, ElevenLabs; without it,
-every voice uses its free counterpart. Azure still voices custom voices you
+every voice uses its free counterpart. The station ident is now a free voice for
+everyone, so installs without a paid speech key hear a female ident where they
+used to hear a male one. Azure still voices custom voices you
 configure in `radio.toml`. No OpenAI speech model is pinned any more, so a
 custom OpenAI voice airs on its free counterpart and the control room shows it
 as switched off.
 
 Home sharing now reads a private profile verified for this installation instead
-of a built-in home map. If 3.0.0 prepared a profile for this installation, the
-station recovers it. Fresh installations that share only daylight and weather
+of a built-in home map. Installations where 3.0.0 recorded matching evidence
+recover their profile. Fresh installations that share only daylight and weather
 keep that choice. When an older installation has no profile that can be
 verified, the radio keeps playing with Home cues off, the Setup panel in
 **Motore** explains why, and daylight and weather sharing wait for a fresh yes.
@@ -87,8 +89,7 @@ Turning Home sharing off stops Home work at once.
   seven-minute floor; the existing limit of four times the recorded track length
   still applies.
 - `Start Radio.command` on a Mac no longer starts an environment whose first
-  setup failed or was interrupted. It needs Python 3.11 or newer and says so when
-  that is missing. It records a finished setup and runs setup again until that
+  setup failed or was interrupted. It requires Python 3.11 or newer. It records a finished setup and runs setup again until that
   record exists, lets one window install at a time, and moves environments from
   the old launcher onto `requirements.txt`. A moved checkout is prepared again in
   place. If an update cannot be downloaded and needs no new components, the

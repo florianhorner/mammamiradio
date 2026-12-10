@@ -610,12 +610,10 @@ def test_audio_section_loaded():
     )
 
 
-def test_shipped_profiles_never_resolve_to_unmapped_fable(monkeypatch):
-    """The `fable` catalog entry is deliberately unmapped: a gated model resolving
-    anywhere would 404 and silently fall back to OpenAI (English-code-switched
-    output). Guards both the profile mappings and resolve_model's deterministic
-    floor — `fable` sorts lexicographically first in the anthropic catalog, so a
-    future catalog slimming could otherwise pin broken-profile resolution to it."""
+def test_shipped_profiles_never_resolve_to_fable(monkeypatch):
+    """The shipped catalog carries no Fable model: a gated model resolving anywhere
+    would 404 and silently fall back to OpenAI (English-code-switched output).
+    Guards both the catalog and every profile mapping."""
     # This guard exercises shipped profile mappings, not the documented
     # per-session model overrides used by showreel captures.
     monkeypatch.delenv("CLAUDE_CREATIVE_MODEL", raising=False)
@@ -623,11 +621,12 @@ def test_shipped_profiles_never_resolve_to_unmapped_fable(monkeypatch):
     toml_path = Path(__file__).resolve().parents[2] / "radio.toml"
     config = load_config(str(toml_path))
 
+    assert not any("fable" in model_id for model_id in config.models.catalog.get("anthropic", {}).values())
     tasks = ("banter", "news_flash", "ad", "transition", "home_mood", "memory_extract")
     for profile in ("premium", "balanced", "economy"):
         for task in tasks:
-            assert resolve_model(config.models, task, "anthropic", profile=profile) != "claude-fable-5-1", (
-                f"{profile}/{task} resolved to the unmapped gated model"
+            assert "fable" not in resolve_model(config.models, task, "anthropic", profile=profile), (
+                f"{profile}/{task} resolved to a gated Fable model"
             )
 
 
