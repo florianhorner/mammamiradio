@@ -8,6 +8,10 @@ Dates for published releases use Europe/Berlin.
 
 ## [Unreleased]
 
+- Log lines carry a date and time. App, web server and add-on startup lines in
+  the Home Assistant log tab start with `YYYY-MM-DD HH:MM:SS+ZZZZ`, so you can
+  match them to what you heard on air.
+
 ## [3.1.0] - 2026-12-10
 
 ### Before you update
@@ -67,9 +71,6 @@ Turning Home sharing off stops Home work at once.
 - A song whose original download was cleared plays from its verified prepared
   copy instead of being fetched again. Source permissions and audio checks still
   apply.
-- Log lines carry a date and time. App, web server and add-on startup lines in
-  the Home Assistant log tab start with `YYYY-MM-DD HH:MM:SS+ZZZZ`, so you can
-  match them to what you heard on air.
 
 ### Security
 
