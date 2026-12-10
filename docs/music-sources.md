@@ -60,7 +60,7 @@ not fabricate or infer those human decisions.
 
 ## Physical device evidence (opt-in)
 
-This gate is **off by default**. It has never been recorded, and 3.0.0 ships
+This gate is **off by default**. It has never been recorded; 3.0.0 shipped
 without it by an explicit decision. Arm it with `MMR_REQUIRE_HA_RECEIPTS=1` on
 `scripts/pre-release-check.sh` and on the tag workflows; unset, each reports the
 waiver rather than a pass.
