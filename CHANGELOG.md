@@ -8,6 +8,10 @@ Dates for published releases use Europe/Berlin.
 
 ## [Unreleased]
 
+- Log lines carry a date and time. App, web server and add-on startup lines in
+  the Home Assistant log tab start with `YYYY-MM-DD HH:MM:SS+ZZZZ`, so you can
+  match them to what you heard on air.
+
 ## [3.1.0] - 2026-12-10
 
 ### Before you update
