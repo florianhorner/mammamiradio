@@ -42,12 +42,14 @@ STABLE_CHANGELOG_PREAMBLE = ["Dates for published releases use Europe/Berlin."]
 def _changelog_head(text: str) -> tuple[list[str], str]:
     """Split a changelog into what renders above its first ``## `` heading and that heading.
 
-    The first list holds every non-blank line before the heading except the ``# `` title,
-    fenced code included, because all of it shows on the update page. The heading comes
-    back with brackets and any date removed, or empty when there is none.
+    The first list holds every non-blank line before the heading except one ``# Changelog``
+    title, fenced code and any other ``# `` heading included, because all of it shows on
+    the update page. The heading comes back with brackets and any date removed, or empty
+    when there is none.
     """
     preamble: list[str] = []
     fence = ""
+    title_seen = False
     for line in text.splitlines():
         marker = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
         if fence:
@@ -59,7 +61,8 @@ def _changelog_head(text: str) -> tuple[list[str], str]:
             heading = re.match(r"^ {0,3}##[ \t]+(\S+)", line)
             if heading:
                 return preamble, heading[1].strip("[]")
-            if re.match(r"^ {0,3}#[ \t]", line):
+            if not title_seen and re.fullmatch(r" {0,3}#[ \t]+Changelog[ \t]*", line):
+                title_seen = True
                 continue
         if line.strip():
             preamble.append(line.strip())
@@ -96,7 +99,10 @@ def test_stable_changelog_opens_with_the_offered_version() -> None:
         ("## Unreleased\n\n## 3.1.0\n", [], "Unreleased"),
         ("## [Unreleased]\n## 3.1.0\n", [], "Unreleased"),
         ("## 3.2.0\n## 3.1.0\n", [], "3.2.0"),
-        ("# C\r\n\r\n## 3.1.0 - d\r\n", [], "3.1.0"),
+        ("# Changelog\r\n\r\n## 3.1.0 - d\r\n", [], "3.1.0"),
+        ("# Changelog\n\n# Coming soon\n- x\n\n## 3.1.0\n", ["# Coming soon", "- x"], "3.1.0"),
+        ("# Coming soon\n\n## 3.1.0\n", ["# Coming soon"], "3.1.0"),
+        ("# Changelog\n# Changelog\n## 3.1.0\n", ["# Changelog"], "3.1.0"),
         ("##\t3.1.0\n", [], "3.1.0"),
         ("## 3.1.0-rc1\n", [], "3.1.0-rc1"),
         ("", [], ""),
