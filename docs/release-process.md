@@ -23,7 +23,7 @@ fix is one shared model, stated below.
    edge add-on points the Edge test installation at a built `main` commit (`make edge-release`). That
    image is the release artifact, running on real hardware before anything is published.
 3. **A release is one cut commit.** `chore(release): cut X.Y.Z` bumps the three version
-   files, folds the root `## [Unreleased]` into `## [X.Y.Z]`, and copies the same notes
+   files, folds the root `## [Unreleased]` into `## [X.Y.Z]`, and copies the user-facing notes
    under a new `## X.Y.Z` heading in the add-on changelog. Its `:sha`
    image builds, you can soak that exact commit
    (`make edge-release ARGS="--target-sha <sha>"`), then you tag it and CI promotes the

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,22 +36,34 @@ def test_edge_catalog_describes_the_deliberate_release_pin() -> None:
     assert "always the latest" not in description
 
 
-def _first_changelog_heading(text: str) -> str:
-    """Return the first ``## `` heading outside fenced code, with brackets and date removed."""
+STABLE_CHANGELOG_PREAMBLE = ["Dates for published releases use Europe/Berlin."]
+
+
+def _changelog_head(text: str) -> tuple[list[str], str]:
+    """Split a changelog into what renders above its first ``## `` heading and that heading.
+
+    The first list holds every non-blank line before the heading except the ``# `` title,
+    fenced code included, because all of it shows on the update page. The heading comes
+    back with brackets and any date removed, or empty when there is none.
+    """
+    preamble: list[str] = []
     fence = ""
     for line in text.splitlines():
         marker = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
         if fence:
             if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence):
                 fence = ""
-            continue
-        if marker:
+        elif marker:
             fence = marker[1]
-            continue
-        heading = re.match(r"^ {0,3}##[ \t]+(\S+)", line)
-        if heading:
-            return heading[1].strip("[]")
-    return ""
+        else:
+            heading = re.match(r"^ {0,3}##[ \t]+(\S+)", line)
+            if heading:
+                return preamble, heading[1].strip("[]")
+            if re.match(r"^ {0,3}#[ \t]", line):
+                continue
+        if line.strip():
+            preamble.append(line.strip())
+    return preamble, ""
 
 
 def test_stable_changelog_opens_with_the_offered_version() -> None:
@@ -61,16 +74,39 @@ def test_stable_changelog_opens_with_the_offered_version() -> None:
     live only in the root CHANGELOG.md until the release cut copies them here.
     """
     offered = str(yaml.safe_load(STABLE_CONFIG.read_text(encoding="utf-8"))["version"])
-    first = _first_changelog_heading(STABLE_CHANGELOG.read_text(encoding="utf-8"))
-    assert first == offered, (
-        f"The add-on changelog starts with '## {first or '<none>'}', but Home Assistant offers "
-        f"{offered}, so the update page would promise changes that version does not contain. "
+    preamble, first = _changelog_head(STABLE_CHANGELOG.read_text(encoding="utf-8"))
+    fix = (
         "Keep pending notes in the root CHANGELOG.md under [Unreleased] and add them here "
         "only in the release cut, under the new version's heading."
     )
+    assert first == offered, (
+        f"The add-on changelog starts with '## {first or '<none>'}', but Home Assistant offers "
+        f"{offered}, so the update page would promise changes that version does not contain. {fix}"
+    )
+    assert preamble == STABLE_CHANGELOG_PREAMBLE, (
+        f"The add-on changelog has extra text above '## {offered}', which the update page shows "
+        f"as part of that version: {preamble!r}. {fix}"
+    )
 
 
-def test_first_changelog_heading_reads_past_fenced_examples() -> None:
-    text = "# Changelog\n\n```\n## Unreleased\n```\n\n## [3.1.0] - 2026-12-10\n"
-    assert _first_changelog_heading(text) == "3.1.0"
-    assert _first_changelog_heading("## Unreleased\n\n## 3.1.0\n") == "Unreleased"
+@pytest.mark.parametrize(
+    ("text", "preamble", "heading"),
+    [
+        ("# Changelog\n\nDates.\n\n## [3.1.0] - 2026-12-10\n", ["Dates."], "3.1.0"),
+        ("## Unreleased\n\n## 3.1.0\n", [], "Unreleased"),
+        ("## [Unreleased]\n## 3.1.0\n", [], "Unreleased"),
+        ("## 3.2.0\n## 3.1.0\n", [], "3.2.0"),
+        ("# C\r\n\r\n## 3.1.0 - d\r\n", [], "3.1.0"),
+        ("##\t3.1.0\n", [], "3.1.0"),
+        ("## 3.1.0-rc1\n", [], "3.1.0-rc1"),
+        ("", [], ""),
+        ("# Changelog\n\n### Pending\n- x\n\n## 3.1.0\n", ["### Pending", "- x"], "3.1.0"),
+        ("**Unreleased**\n\n## 3.1.0\n", ["**Unreleased**"], "3.1.0"),
+        ("~~~\n## 3.2.0\n~~~\n## 3.1.0\n", ["~~~", "## 3.2.0", "~~~"], "3.1.0"),
+        ("```\n## 3.2.0\n", ["```", "## 3.2.0"], ""),
+    ],
+)
+def test_changelog_head_reports_everything_above_the_first_release(
+    text: str, preamble: list[str], heading: str
+) -> None:
+    assert _changelog_head(text) == (preamble, heading)

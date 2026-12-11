@@ -211,7 +211,8 @@ uninstallable under the old rolling-RC model).
 The ha-addon CHANGELOG never carries an Unreleased section. Home Assistant shows it
 from `main` on the update page of the version currently offered, so pending notes there
 read as part of that update. `tests/addon/test_addon_metadata_contract.py` fails any
-PR whose ha-addon CHANGELOG does not open with the `config.yaml` version.
+PR whose ha-addon CHANGELOG does not open with the `config.yaml` version, or carries
+any text above that heading other than the title and the date-zone line.
 
 **Soaked is a judgment.** "Ready" is your plain read that the edge line you have been
 running feels healthy, not a stopwatch on one commit.
@@ -252,7 +253,8 @@ finish the tag and the QA in the same sitting: the window opens at the merge.
    - **ha-addon CHANGELOG**: copy the user-facing notes from the root
      `## [Unreleased]` under a new `## X.Y.Z - <date>` heading at the top
    Both are REQUIRED. `pre-release-check.sh` §2 compares `config.yaml` against the
-   first *versioned* heading in each file, skipping `## Unreleased`. The extractor
+   first *versioned* heading in each file; it tolerates an `## Unreleased` heading,
+   but the ha-addon file must never carry one (see the guard above). The extractor
    strips brackets, so `## [X.Y.Z]` and `## X.Y.Z` both parse; the root file uses
    brackets and the ha-addon file does not purely as house style, not because a gate
    requires it. `addon-release.yml`'s tag pre-flight checks both again, but that
