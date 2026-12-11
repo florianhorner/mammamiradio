@@ -23,13 +23,17 @@ fix is one shared model, stated below.
    edge add-on points the Edge test installation at a built `main` commit (`make edge-release`). That
    image is the release artifact, running on real hardware before anything is published.
 3. **A release is one cut commit.** `chore(release): cut X.Y.Z` bumps the three version
-   files and folds `## [Unreleased]` into `## [X.Y.Z]` in both changelogs. Its `:sha`
+   files, folds the root `## [Unreleased]` into `## [X.Y.Z]`, and copies the same notes
+   under a new `## X.Y.Z` heading in the add-on changelog. Its `:sha`
    image builds, you can soak that exact commit
    (`make edge-release ARGS="--target-sha <sha>"`), then you tag it and CI promotes the
    prebuilt image. The tagged commit's `config.yaml` version must equal the tag, so the
    tagged tree also carries the release notes it ships.
 4. **The next number is chosen at cut time.** Between releases it lives nowhere in the
-   tree; the pending content sits in `## [Unreleased]`.
+   tree; the pending content sits in the root changelog's `## [Unreleased]`. The add-on
+   changelog has no Unreleased section: Home Assistant shows that file from `main` on
+   the update page of the version currently offered, so pending notes there would read
+   as part of an update that does not contain them.
 5. **A failed release gets reverted before it gets debugged.** The window where `main`
    names an unpublished version opens when the cut commit merges and closes when both
    architecture `promote` jobs finish. If any stage of `addon-release.yml` fails, land
@@ -41,7 +45,7 @@ fix is one shared model, stated below.
 
 ```
 v2.17.0   published, and main advertises 2.17.0
-   |      work accumulates under ## [Unreleased]; edge soaks :sha builds
+   |      work accumulates under root ## [Unreleased]; edge soaks :sha builds
    |
    |      chore(release): cut 2.18.0     <- window opens
    |      addon-build.yml builds :sha, optional exact-SHA edge soak
@@ -70,7 +74,7 @@ The trap is treating a *future version number* as a *lane you plan work into*. I
 
 There are **not** `2.15`/`2.16`/`2.17`/`2.18` parallel version lanes. There is one next
 number, and between releases it exists **only in your head** — `config.yaml` names the
-last published version, and the pending content sits in `## [Unreleased]`. Whatever
+last published version, and the pending content sits in the root `## [Unreleased]`. Whatever
 soaked clean when you cut gets the label; anything that lands after becomes the version
 after. (The only exception is a short-lived `release/X.Y` branch to hotfix an
 *already-published* old line.)

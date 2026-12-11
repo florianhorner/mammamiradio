@@ -204,9 +204,14 @@ for exactly this: `addon-release.yml` does not rebuild on a tag, it promotes the
 
 **`main` advertises the last published version.** Between releases the three version files
 name the version currently on GHCR, so the store entry is always installable. The next
-number does not exist anywhere yet; the pending *content* accumulates under
-`## [Unreleased]`. See `../release-process.md` for why (74 of 76 days uninstallable under
-the old rolling-RC model).
+number does not exist anywhere yet; the pending *content* accumulates under the root
+CHANGELOG's `## [Unreleased]`. See `../release-process.md` for why (74 of 76 days
+uninstallable under the old rolling-RC model).
+
+The ha-addon CHANGELOG never carries an Unreleased section. Home Assistant shows it
+from `main` on the update page of the version currently offered, so pending notes there
+read as part of that update. `tests/addon/test_addon_metadata_contract.py` fails any
+PR whose ha-addon CHANGELOG does not open with the `config.yaml` version.
 
 **Soaked is a judgment.** "Ready" is your plain read that the edge line you have been
 running feels healthy, not a stopwatch on one commit.
@@ -244,8 +249,8 @@ finish the tag and the QA in the same sitting: the window opens at the merge.
      `custom_components/mammamiradio/manifest.json` → `X.Y.Z`
    - **root CHANGELOG**: roll `## [Unreleased]` into a dated `## [X.Y.Z] - <date>`, then
      open a fresh `## [Unreleased]`
-   - **ha-addon CHANGELOG**: move its `## Unreleased` content under a real
-     `## X.Y.Z - <date>` heading
+   - **ha-addon CHANGELOG**: copy the user-facing notes from the root
+     `## [Unreleased]` under a new `## X.Y.Z - <date>` heading at the top
    Both are REQUIRED. `pre-release-check.sh` §2 compares `config.yaml` against the
    first *versioned* heading in each file, skipping `## Unreleased`. The extractor
    strips brackets, so `## [X.Y.Z]` and `## X.Y.Z` both parse; the root file uses
