@@ -1259,8 +1259,8 @@ Cue text is sanitized via `_sanitize_prompt_data` on the read path before inject
 ## Optional Home Assistant context
 
 Home access requires the HA connection, an explicit Home-context choice, and
-installation authorization. The compatibility behavior below is part of the
-next update, not published 3.0.0.
+installation authorization. The compatibility behavior below is part of
+3.1.0, not published 3.0.0.
 
 - `home/compatibility.py` verifies existing private evidence outside audio startup.
   `home/profile.py` reads `cache/state/home_profile_v1.json` against the frozen
@@ -1781,6 +1781,7 @@ The rich path is richer, but the failure path still produces a stream.
 | `mammamiradio/core/first_listen.py` | Durable policy-free First Listen receipt and feature-era install-origin witnesses |
 | `mammamiradio/core/first_listen_show.py` | Packaged client-local mini-show eligibility and chunk iteration |
 | `mammamiradio/core/sync.py` | SQLite database initialization and schema migration |
+| `mammamiradio/core/logging_setup.py` | Shared log line format with date, time and offset for app and uvicorn lines |
 | `mammamiradio/media/starter.py` | Canonical starter-manifest loading, release readiness, attribution, and cycle construction |
 | `mammamiradio/playlist/playlist.py` | Local-or-starter base loading plus optional standalone external source compatibility |
 | `mammamiradio/playlist/downloader.py` | Local/starter resolution plus capability-gated standalone external handling |
