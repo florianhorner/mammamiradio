@@ -32,7 +32,7 @@ This file supplements the global instructions for the `mammamiradio` repository.
   deterministic lint surface used by the pre-push hook and Quality CI; it does
   not replace the full pytest/coverage, browser, ARM, or release gates.
 - If Conductor lifecycle hooks change, update the `scripts/conductor-*.sh` files (and your Conductor `.conductor/settings.toml`) in the same change
-- On version bumps, keep `CHANGELOG.md` and `ha-addon/mammamiradio/CHANGELOG.md` in sync
+- On version bumps, keep `CHANGELOG.md` and `ha-addon/mammamiradio/CHANGELOG.md` in sync. Between releases, pending notes go only under the root `## [Unreleased]`; the add-on changelog never has an Unreleased section, because Home Assistant shows it on the update page
 - In engineering reviews, present real alternatives and their trade-offs, then
   recommend one and explain why it is superior for this repository.
 - Keep human and feature PRs under 1,000 changed lines, counting additions and
