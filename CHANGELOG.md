@@ -8,8 +8,9 @@ Dates for published releases use Europe/Berlin.
 
 ## [Unreleased]
 
-### Listening and the control room
-
+- Log lines carry a date and time. App, web server and add-on startup lines in
+  the Home Assistant log tab start with `YYYY-MM-DD HH:MM:SS+ZZZZ`, so you can
+  match them to what you heard on air.
 - A prepared Jamendo song nobody plays within 30 minutes no longer sets off a
   fresh download every half hour. The station waits until music is actually
   needed before preparing the next one, and the control room shows Jamendo on

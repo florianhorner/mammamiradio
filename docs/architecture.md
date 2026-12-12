@@ -1781,6 +1781,7 @@ The rich path is richer, but the failure path still produces a stream.
 | `mammamiradio/core/first_listen.py` | Durable policy-free First Listen receipt and feature-era install-origin witnesses |
 | `mammamiradio/core/first_listen_show.py` | Packaged client-local mini-show eligibility and chunk iteration |
 | `mammamiradio/core/sync.py` | SQLite database initialization and schema migration |
+| `mammamiradio/core/logging_setup.py` | Shared log line format with date, time and offset for app and uvicorn lines |
 | `mammamiradio/media/starter.py` | Canonical starter-manifest loading, release readiness, attribution, and cycle construction |
 | `mammamiradio/playlist/playlist.py` | Local-or-starter base loading plus optional standalone external source compatibility |
 | `mammamiradio/playlist/downloader.py` | Local/starter resolution plus capability-gated standalone external handling |

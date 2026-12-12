@@ -13,9 +13,9 @@ Paste `https://github.com/florianhorner/mammamiradio`, select **Add**, open **Ma
 
 ### 2. Start the add-on
 
-Click Start. Watch the log for:
-- `[mammamiradio] Starting add-on...`
-- `[mammamiradio] Home Assistant API access configured via Supervisor`
+Click Start. Log lines from the station begin with the date and time. Watch the log for:
+- `Starting add-on...`
+- `Home Assistant API access configured via Supervisor`
 - `Producer started`
 
 The add-on starts from its attributed 12-track starter catalog: no music
