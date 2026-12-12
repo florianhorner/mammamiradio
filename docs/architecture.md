@@ -783,6 +783,14 @@ Playback has two truth boundaries:
    handoff, task failure, or silence alarm still clears it. A `now_streaming`
    row by itself must never be cited as proof that a listener heard audio.
 
+Air Next credits a song only when it immediately precedes the host break in
+listener playback. Without an identifiable song there, the transition stays
+neutral. If the script model is unavailable, fails, or returns unusable copy,
+the host reads the song title and, when known, the artist. The producer and
+playback loop recheck the predecessor before queueing and airing the credit.
+If it changes, the station discards the credit and retries only while the same
+operator request is current.
+
 Provider status follows the same truth split. The main provider row describes
 the last listener-audible route, while a newer unheard route is exposed
 separately as `latest_observation` so an operator can see a current

@@ -19,6 +19,7 @@ from mammamiradio.audio.normalizer import save_track_metadata
 from mammamiradio.core.config import RadioEventRule, load_config
 from mammamiradio.core.listener_session import ListenerSession, ListenerSessionCueState
 from mammamiradio.core.models import (
+    AIR_NEXT_PREDECESSOR_EPOCH_KEY,
     LISTENER_REQUEST_HANDOFF_ADMITTED_KEY,
     URGENT_INTERRUPT_PRIORITY_KEY,
     ChaosSubtype,
@@ -999,31 +1000,62 @@ async def test_recover_local_rotation_never_clobbers_a_concurrent_source_switch(
 def test_producer_buffered_seconds_uses_real_queue_and_fails_safe():
     from mammamiradio.scheduling import producer
 
+    state = StationState()
     queue: asyncio.Queue[Segment] = asyncio.Queue()
-    assert producer._producer_buffered_seconds(queue) == 0.0
+    assert producer._producer_buffered_seconds(queue, state) == 0.0
     queue.put_nowait(Segment(type=SegmentType.MUSIC, path=Path("/tmp/a.mp3"), duration_sec=0.0))
     queue.put_nowait(Segment(type=SegmentType.MUSIC, path=Path("/tmp/b.mp3"), duration_sec=12.24))
-    assert producer._producer_buffered_seconds(queue) == 12.2
+    assert producer._producer_buffered_seconds(queue, state) == 12.2
 
     class QueueWithoutInternal:
         pass
 
-    assert producer._producer_buffered_seconds(QueueWithoutInternal()) == 0.0  # type: ignore[arg-type]
+    assert producer._producer_buffered_seconds(QueueWithoutInternal(), state) == 0.0  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("changed", [False, True], ids=["current-song", "changed-song"])
+def test_time_check_and_runway_count_only_current_air_next_audio(changed):
+    from mammamiradio.scheduling import producer
+
+    state = StationState(audible_playback_epoch=2 if changed else 1)
+    queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=8)
+    queue.put_nowait(Segment(SegmentType.BANTER, Path("credit.mp3"), 30.0, {AIR_NEXT_PREDECESSOR_EPOCH_KEY: 1}))
+    queue.put_nowait(Segment(SegmentType.MUSIC, Path("song.mp3"), 215.0))
+
+    expected_seconds = 215.0 if changed else 245.0
+    assert producer._time_check_lead_seconds(queue, state, air_next=False, now_ts=100.0) == expected_seconds
+    assert producer._time_check_lead_seconds(queue, state, air_next=True, now_ts=100.0) == 0.0
+    with patch.object(producer, "RUNWAY_FLOOR_SECONDS", 240):
+        assert producer._should_defer_for_runway(queue, state, lookahead_segments=4) == (changed, expected_seconds)
+        assert producer._runway_fill_needed(queue, state) is changed
+
+
+def test_time_check_counts_packaged_credit_after_its_queued_starter():
+    from mammamiradio.core.spoken_assets import PACKAGED_BANTER_PREDECESSOR_STARTER_ID_KEY
+    from mammamiradio.scheduling import producer
+
+    queue: asyncio.Queue[Segment] = asyncio.Queue()
+    starter = {"source_kind": "starter", "provider_track_id": "recording"}
+    credit = {PACKAGED_BANTER_PREDECESSOR_STARTER_ID_KEY: "recording"}
+    queue.put_nowait(Segment(SegmentType.MUSIC, Path("song.mp3"), 215.0, starter))
+    queue.put_nowait(Segment(SegmentType.BANTER, Path("credit.mp3"), 30.0, credit))
+    assert producer._time_check_lead_seconds(queue, StationState(), air_next=False, now_ts=100.0) == 245.0
 
 
 def test_runway_governor_defers_until_observable_queue_is_full():
     from mammamiradio.scheduling import producer
 
+    state = StationState()
     queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=4)
     queue.put_nowait(Segment(type=SegmentType.MUSIC, path=Path("/tmp/a.mp3"), duration_sec=79.0))
     with patch.object(producer, "RUNWAY_FLOOR_SECONDS", 240):
-        should_defer, buffered = producer._should_defer_for_runway(queue, lookahead_segments=4)
+        should_defer, buffered = producer._should_defer_for_runway(queue, state, lookahead_segments=4)
         assert should_defer is True
         assert buffered == 79.0
 
         queue.put_nowait(Segment(type=SegmentType.MUSIC, path=Path("/tmp/b.mp3"), duration_sec=79.0))
         queue.put_nowait(Segment(type=SegmentType.MUSIC, path=Path("/tmp/c.mp3"), duration_sec=79.0))
-        should_defer, buffered = producer._should_defer_for_runway(queue, lookahead_segments=4)
+        should_defer, buffered = producer._should_defer_for_runway(queue, state, lookahead_segments=4)
         assert should_defer is False
         assert buffered == 237.0
 
@@ -1031,23 +1063,25 @@ def test_runway_governor_defers_until_observable_queue_is_full():
 def test_runway_fill_needed_uses_extra_queue_capacity():
     from mammamiradio.scheduling import producer
 
+    state = StationState()
     queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=4)
     queue.put_nowait(Segment(type=SegmentType.MUSIC, path=Path("/tmp/a.mp3"), duration_sec=79.0))
     queue.put_nowait(Segment(type=SegmentType.MUSIC, path=Path("/tmp/b.mp3"), duration_sec=79.0))
 
     with patch.object(producer, "RUNWAY_FLOOR_SECONDS", 240):
-        assert producer._runway_fill_needed(queue) is True
+        assert producer._runway_fill_needed(queue, state) is True
         queue.put_nowait(Segment(type=SegmentType.MUSIC, path=Path("/tmp/c.mp3"), duration_sec=79.0))
         queue.put_nowait(Segment(type=SegmentType.MUSIC, path=Path("/tmp/d.mp3"), duration_sec=1.0))
-        assert producer._runway_fill_needed(queue) is False
+        assert producer._runway_fill_needed(queue, state) is False
 
 
 def test_runway_governor_allows_when_floor_is_unobservable():
     from mammamiradio.scheduling import producer
 
+    state = StationState()
     queue: asyncio.Queue[Segment] = asyncio.Queue()
     with patch.object(producer, "RUNWAY_FLOOR_SECONDS", 240):
-        should_defer, buffered = producer._should_defer_for_runway(queue, lookahead_segments=1)
+        should_defer, buffered = producer._should_defer_for_runway(queue, state, lookahead_segments=1)
     assert should_defer is False
     assert buffered == 0.0
 
@@ -4021,6 +4055,200 @@ async def test_operator_air_next_banter_leaves_listener_request_for_adjacent_bre
     assert state.pinned_track is None
 
 
+@pytest.mark.parametrize("scenario", ["delivered", "selected_only", "urgent_speech_ahead", "boundary_during_render"])
+@pytest.mark.asyncio
+async def test_air_next_banter_uses_the_listener_audible_song(tmp_path, scenario):
+    state = _make_state()
+    config = _make_config()
+    config.tmp_dir = config.cache_dir = tmp_path
+    queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=8)
+    host = config.hosts[0]
+    audible, future = state.playlist
+
+    def music(track):
+        return Segment(
+            type=SegmentType.MUSIC,
+            path=tmp_path / f"{track.spotify_id}.mp3",
+            duration_sec=track.duration_ms / 1000,
+            metadata={
+                "title": track.display,
+                "title_only": track.title,
+                "artist": track.artist,
+                "spotify_id": track.spotify_id,
+                "queue_id": track.spotify_id,
+            },
+            ephemeral=False,
+        )
+
+    opening = music(audible)
+    opening_epoch = state.on_stream_segment_selected(opening)
+    if scenario != "selected_only":
+        state.on_stream_segment_audible(opening)
+    if scenario == "urgent_speech_ahead":
+        urgent = Segment(
+            type=SegmentType.BANTER,
+            path=tmp_path / "warning.mp3",
+            metadata={URGENT_INTERRUPT_PRIORITY_KEY: True, "queue_id": "warning"},
+        )
+        queue.put_nowait(urgent)
+        state.queued_segments.append({"id": "warning", "label": "Warning", "type": "banter"})
+    buffered = music(future)
+    queue.put_nowait(buffered)
+    state.queued_segments.append({"id": future.spotify_id, "label": future.display, "type": "music"})
+    state.after_music(future)
+    state.set_force_next(SegmentType.BANTER)
+    state.operator_force_pending = SegmentType.BANTER
+
+    replacement = Track(title="Finale", artist="Trio", duration_ms=90_000, spotify_id="finale")
+
+    def transition(*args, playback_tracks=(), **kwargs):
+        track = playback_tracks[-1] if playback_tracks else None
+        return host, f"That was {track.title}." if track else "Here we are.", track.cache_key if track else None
+
+    def synthesize_dialogue(*args, **kwargs):
+        if scenario == "boundary_during_render" and state.playback_epoch == opening_epoch:
+            state.on_stream_segment(music(replacement))
+        return _fake_path()
+
+    with (
+        patch(f"{SCRIPTWRITER_MODULE}.write_transition", new_callable=AsyncMock, side_effect=transition) as intro,
+        patch(
+            f"{SCRIPTWRITER_MODULE}.write_banter",
+            new_callable=AsyncMock,
+            return_value=([DialogueLine(host, "Back in the studio.")], None),
+        ) as banter,
+        patch(f"{PRODUCER_MODULE}.synthesize", new_callable=AsyncMock, return_value=_fake_path()),
+        patch(f"{PRODUCER_MODULE}.synthesize_dialogue", new_callable=AsyncMock, side_effect=synthesize_dialogue),
+        patch(f"{PRODUCER_MODULE}._try_crossfade", new_callable=AsyncMock, return_value=_fake_path()),
+        patch(f"{PRODUCER_MODULE}.concat_files", return_value=_fake_path()),
+        patch(f"{PRODUCER_MODULE}._apply_talk_bed", new_callable=AsyncMock, return_value=_fake_path()),
+        patch(f"{PRODUCER_MODULE}.fetch_home_context", new_callable=AsyncMock),
+    ):
+        await _run_until_queue_depth(queue, state, config, queue.qsize() + 1)
+
+    expected = () if scenario in ("selected_only", "urgent_speech_ahead") else (audible,)
+    assert intro.await_args_list[0].kwargs["playback_tracks"] == expected
+    assert banter.await_args_list[0].kwargs["playback_tracks"] == expected
+    if scenario == "urgent_speech_ahead":
+        assert queue.get_nowait() is urgent
+    segment = queue.get_nowait()
+    assert segment.type is SegmentType.BANTER
+    assert queue.get_nowait() is buffered
+    if not expected:
+        assert not segment.metadata.get("transition_track_ref")
+        assert AIR_NEXT_PREDECESSOR_EPOCH_KEY not in segment.metadata
+        assert segment.air_next_force_revision is None
+    else:
+        if scenario == "boundary_during_render":
+            assert intro.await_args_list[1].kwargs["playback_tracks"][-1] == replacement
+            assert banter.await_args_list[1].kwargs["playback_tracks"][-1] == replacement
+        predecessor = replacement if scenario == "boundary_during_render" else audible
+        assert segment.metadata["transition_track_ref"] == predecessor.cache_key
+        assert segment.metadata[AIR_NEXT_PREDECESSOR_EPOCH_KEY] == state.audible_playback_epoch
+        assert segment.air_next_force_revision == state.force_next_revision
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("boundary", "change"),
+    [
+        ("render", "none"),
+        ("queue", "none"),
+        ("queue", "replacement"),
+        ("queue", "replacement_consumed"),
+        ("queue", "revocation"),
+        ("queue", "entity_mute"),
+        ("queue", "superseding_force"),
+    ],
+)
+async def test_air_next_retries_only_the_still_authorized_home_directive(tmp_path, boundary, change):
+    from mammamiradio.hosts.scriptwriter import write_banter
+    from mammamiradio.scheduling.queue_mutations import drop_segment_moment_receipts
+    from mammamiradio.web.streamer import _clear_home_context_usage
+
+    state = _make_state()
+    config = _make_config()
+    config.tmp_dir = config.cache_dir = tmp_path
+    config.homeassistant.enabled = config.homeassistant.context_enabled = True
+    config.ha_token = ""
+    queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=8)
+    store = state.moment_store = _moment_store()
+    receipt = store.record(lane="next_break", family="test_event", public_label="Event")
+    directive = "Cover the opening bell."
+    entity_id = "binary_sensor.example_opening_bell"
+    source = f"ha:{entity_id}"
+    state.ha_pending_directive = directive
+    state.ha_pending_directive_source = source
+    state.ha_pending_directive_moment_id = receipt
+
+    def play(track):
+        state.on_stream_segment(
+            Segment(SegmentType.MUSIC, _fake_path(), metadata={"title": track.title, "artist": track.artist})
+        )
+
+    play(state.playlist[0])
+    state.set_force_next(SegmentType.BANTER)
+    state.operator_force_pending = SegmentType.BANTER
+    prompts = []
+
+    def generate(*, prompt, **kwargs):
+        prompts.append(prompt)
+        return {"lines": [{"host": config.hosts[0].name, "text": "Did you hear that bell?"}]}
+
+    def synthesize(*args, **kwargs):
+        if boundary == "render" and len(prompts) == 1:
+            play(state.playlist[1])
+        return _fake_path()
+
+    with (
+        patch(f"{SCRIPTWRITER_MODULE}._generate_json_response_with_language_guard", side_effect=generate),
+        patch(f"{SCRIPTWRITER_MODULE}.write_transition", return_value=(config.hosts[0], "Next up.", None)),
+        patch(f"{PRODUCER_MODULE}.synthesize", new_callable=AsyncMock, return_value=_fake_path()),
+        patch(f"{PRODUCER_MODULE}.synthesize_dialogue", new_callable=AsyncMock, side_effect=synthesize),
+        patch(f"{PRODUCER_MODULE}._try_crossfade", new_callable=AsyncMock, return_value=_fake_path()),
+        patch(f"{PRODUCER_MODULE}.concat_files", return_value=_fake_path()),
+        patch(f"{PRODUCER_MODULE}._apply_talk_bed", new_callable=AsyncMock, return_value=_fake_path()),
+    ):
+        await _run_until_queued(queue, state, config)
+        segment = queue.get_nowait()
+        if boundary == "queue":
+            assert segment.metadata["ritual_moment_id"] == receipt
+            assert not state.ha_pending_directive
+            play(state.playlist[1])
+            if change in ("replacement", "replacement_consumed"):
+                state.ha_pending_directive = "Cover a newer event."
+                state.ha_pending_directive_source = "operator"
+                if change == "replacement_consumed":
+                    await write_banter(state, config)
+                    assert "Cover a newer event." in prompts[-1]
+            elif change == "revocation":
+                state.home_context_policy_generation += 1
+            elif change == "entity_mute":
+                _clear_home_context_usage(state, config, entity_id)
+            elif change == "superseding_force":
+                state.operator_force_pending = SegmentType.NEWS_FLASH
+                state.set_force_next(SegmentType.NEWS_FLASH)
+            reason = GenerationWasteReason.STALE_PLAYED_TRACK_REF
+            state.record_discard(segment, reason, already_counted_in_produced=True)
+            drop_segment_moment_receipts(state, segment, reason)
+            if change != "none":
+                assert state.ha_pending_directive == ("Cover a newer event." if change == "replacement" else "")
+                assert store.rows[0].status == "dropped"
+                expected_force = SegmentType.NEWS_FLASH if change == "superseding_force" else SegmentType.BANTER
+                assert state.force_next is expected_force
+                return
+            assert (state.ha_pending_directive, state.ha_pending_directive_source) == (directive, source)
+            assert state.ha_pending_directive_moment_id == receipt
+            await _run_until_queued(queue, state, config)
+            segment = queue.get_nowait()
+
+    assert len(prompts) == 2
+    assert all(directive in prompt for prompt in prompts)
+    assert segment.metadata["ritual_moment_id"] == receipt
+    assert not state.ha_pending_directive
+    assert store.rows[0].status == "elected"
+
+
 @pytest.mark.asyncio
 async def test_transition_failure_recovers_listener_pin_from_successful_banter_sibling():
     state = _make_state()
@@ -6607,6 +6835,7 @@ async def test_listener_truth_guard_repairs_final_assembled_copy(unsafe_text):
             config,
             unsafe_lines,
             transition_text="And back to the music.",
+            playback_tracks=(state.playlist[0],),
         )
 
     assert changed is True
@@ -6614,7 +6843,7 @@ async def test_listener_truth_guard_repairs_final_assembled_copy(unsafe_text):
     assert transition == "And back to the music."
     assert [(line.host, line.text) for line in lines] == safe_lines
     assert all(line.delivery == "neutral" for line in lines)
-    repair.assert_awaited_once()
+    repair.assert_awaited_once_with(state, config, playback_tracks=(state.playlist[0],))
 
 
 @pytest.mark.asyncio
