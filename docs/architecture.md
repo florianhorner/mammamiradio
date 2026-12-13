@@ -783,13 +783,22 @@ Playback has two truth boundaries:
    handoff, task failure, or silence alarm still clears it. A `now_streaming`
    row by itself must never be cited as proof that a listener heard audio.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:c235ef6d0edeaf29ac1023ad8bbdb0a69704a0d4aa44378fd6a6732350ec991c -->
+
 Air Next credits a song only when it immediately precedes the host break in
 listener playback. Without an identifiable song there, the transition stays
 neutral. If the script model is unavailable, fails, or returns unusable copy,
-the host reads the song title and, when known, the artist. The producer and
-playback loop recheck the predecessor before queueing and airing the credit.
-If it changes, the station discards the credit and retries only while the same
-operator request is current.
+the host reads the song title and, when known, the artist. With no script model,
+this line can play before stock banter; if the voice cannot render it, the
+stock break stays neutral. The producer and playback loop recheck song context
+before queueing and airing generated speech, including when a song first
+becomes audible after an empty snapshot. If the context changes, the station
+discards the speech and retries only while the same operator request is current.
+Independent stock news does not depend on the preceding song.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 Provider status follows the same truth split. The main provider row describes
 the last listener-audible route, while a newer unheard route is exposed

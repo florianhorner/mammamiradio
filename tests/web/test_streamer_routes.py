@@ -865,7 +865,7 @@ async def test_exact_packaged_banter_rechecks_its_audible_predecessor(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "predecessor_change", ["skipped", "before_selection", "during_prelude", "parked_during_prelude"]
+    "predecessor_change", ["skipped", "before_selection", "during_prelude", "parked_during_prelude", "first_song"]
 )
 @pytest.mark.parametrize("newer_directive", [None, "pending", "consumed"])
 async def test_air_next_rechecks_song_at_listener_boundary(tmp_path, monkeypatch, predecessor_change, newer_directive):
@@ -873,9 +873,10 @@ async def test_air_next_rechecks_song_at_listener_boundary(tmp_path, monkeypatch
     state = app.state.station_state
     app.state.config.cache_dir = tmp_path
     _, listener_queue = app.state.stream_hub.subscribe()
-    state.on_stream_segment(
-        Segment(type=SegmentType.MUSIC, path=tmp_path / "heard.mp3", duration_sec=30.0, metadata={"title": "Heard"})
-    )
+    if predecessor_change != "first_song":
+        state.on_stream_segment(
+            Segment(type=SegmentType.MUSIC, path=tmp_path / "heard.mp3", duration_sec=30.0, metadata={"title": "Heard"})
+        )
     expected_epoch = state.audible_playback_epoch
     # The producer consumed the operator's trigger while Heard was still the last
     # delivered music. A selected second song can deliver its first byte after admission.
@@ -10201,6 +10202,52 @@ async def test_skip_and_status_check_air_next_song_before_counting_runway(
         assert not speech.released
         assert state.force_next is None
         assert not state.discard_by_reason
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_replacement", [False, True])
+async def test_skip_preview_excludes_music_linked_to_a_missing_dedication(tmp_path, monkeypatch, has_replacement):
+    app = _make_test_app()
+    state = app.state.station_state
+    app.state.config.cache_dir = tmp_path
+    monkeypatch.setattr("mammamiradio.web.streamer._DEMO_ASSETS_DIR", tmp_path / "no-recovery-assets")
+    state.on_stream_segment(
+        Segment(SegmentType.MUSIC, tmp_path / "current.mp3", duration_sec=60, metadata={"title": "Current song"})
+    )
+    dedication = Segment(SegmentType.BANTER, tmp_path / "missing.mp3", metadata={"queue_id": "dedication"})
+    music_path = tmp_path / "request.mp3"
+    music_path.write_bytes(b"request audio")
+    music = Segment(
+        SegmentType.MUSIC,
+        music_path,
+        duration_sec=60,
+        metadata={
+            "queue_id": "request",
+            LISTENER_REQUEST_HANDOFF_ADMITTED_KEY: True,
+            LISTENER_REQUEST_DEDICATION_QUEUE_ID_KEY: "dedication",
+            LISTENER_REQUEST_HANDOFF_EXCLUSIVE_KEY: True,
+        },
+        ephemeral=False,
+    )
+    app.state.queue.put_nowait(dedication)
+    app.state.queue.put_nowait(music)
+    if has_replacement:
+        replacement_path = tmp_path / "replacement.mp3"
+        replacement_path.write_bytes(b"replacement audio")
+        app.state.queue.put_nowait(Segment(SegmentType.MUSIC, replacement_path, duration_sec=60))
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        actions = (await client.get("/public-status")).json()["playback_actions"]
+        assert actions["skip_would_bridge"] is (not has_replacement)
+        assert list(app.state.queue._queue)[:2] == [dedication, music]
+        assert music.metadata[LISTENER_REQUEST_DEDICATION_QUEUE_ID_KEY] == "dedication"
+        assert not music.released
+        assert state.force_next is None
+        result = (await client.post("/api/skip")).json()
+
+    assert result == {"ok": True, "bridged": not has_replacement}
+    assert music.released
+    assert app.state.queue.qsize() == int(has_replacement)
 
 
 @pytest.mark.asyncio

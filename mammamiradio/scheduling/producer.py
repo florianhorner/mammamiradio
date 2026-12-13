@@ -4034,13 +4034,23 @@ def _clip_is_serviceable(path: Path) -> bool:
 def _producer_buffered_seconds(
     queue: asyncio.Queue[Segment], state: StationState, *, before_air_next: bool = False
 ) -> float:
-    """Sum queued seconds up to the insertion point, excluding stale Air Next credits."""
+    """Sum queued seconds up to the insertion point, excluding stale speech credits."""
     durations = []
+    previous = state._last_audible_stream
+    starter_id = (
+        _starter_id_for_segment_metadata(previous.get("metadata"))
+        if previous.get("type") == SegmentType.MUSIC.value
+        else ""
+    )
     for segment in getattr(queue, "_queue", None) or ():
         if before_air_next and not segment.metadata.get(URGENT_INTERRUPT_PRIORITY_KEY):
             break
+        required_starter_id = segment.metadata.get(PACKAGED_BANTER_PREDECESSOR_STARTER_ID_KEY)
+        if required_starter_id and required_starter_id != starter_id:
+            continue
         if state.air_next_predecessor_is_current(segment):
             durations.append(segment.duration_sec)
+            starter_id = _starter_id_for_segment_metadata(segment.metadata) if segment.type is SegmentType.MUSIC else ""
     return buffered_audio_seconds(durations)
 
 
@@ -4434,15 +4444,21 @@ def _queued_predecessor_starter_id(queue: asyncio.Queue[Segment]) -> str:
     predecessor = list(internal)[-1]
     if predecessor.type != SegmentType.MUSIC:
         return ""
+    return _starter_id_for_segment_metadata(predecessor.metadata)
+
+
+def _starter_id_for_segment_metadata(metadata: object) -> str:
+    if not isinstance(metadata, dict):
+        return ""
     source_kind = str(
-        predecessor.metadata.get(SEGMENT_PLAYLIST_SOURCE_KIND_KEY)
-        or predecessor.metadata.get("source_kind")
-        or predecessor.metadata.get("audio_source")
+        metadata.get(SEGMENT_PLAYLIST_SOURCE_KIND_KEY)
+        or metadata.get("source_kind")
+        or metadata.get("audio_source")
         or ""
     )
     if source_kind != "starter":
         return ""
-    return str(predecessor.metadata.get("provider_track_id") or "")
+    return str(metadata.get("provider_track_id") or "")
 
 
 def _pick_packaged_banter_clip(
@@ -6790,6 +6806,8 @@ async def _run_producer_inner(
         ):
             # Snapshot once so all writers in this break describe the same delivered audio.
             playback_tracks = ()
+            if not urgent_interrupt_cycle:
+                predecessor_epoch = 0  # Snapshot found no identifiable song immediately ahead.
             if not urgent_interrupt_cycle and not _air_next_has_preceding_speech(queue, state):
                 audible_track = state.audible_music_for_air_next()
                 if audible_track is not None:
@@ -7527,7 +7545,7 @@ async def _run_producer_inner(
                     chaos_subtype is None
                     and not _sw.has_script_llm(config)
                     and not impossible_tts
-                    and not state.pending_requests
+                    and (is_operator_forced or not state.pending_requests)
                 ):
                     # Draw unique mode-safe breaks from the 21-clip reviewed bank.
                     if state.canned_clips_streamed < SHAREWARE_CANNED_LIMIT:
@@ -7544,7 +7562,11 @@ async def _run_producer_inner(
                         )
                         logger.info("Impossible moment (no LLM): %s", line[:60])
                         try:
-                            prepared_candidate = await _prepare_music_handoff(queue, config, tail_seconds=8.0)
+                            prepared_candidate = (
+                                None
+                                if is_operator_forced
+                                else await _prepare_music_handoff(queue, config, tail_seconds=8.0)
+                            )
                             impossible_result = await _synthesize_impossible_moment(
                                 line,
                                 config,
@@ -8205,7 +8227,53 @@ async def _run_producer_inner(
                 gag_moment_id = state.ha_running_gag_moment_id or ""
                 attach_moment_ids = canned is None and not impossible_tts
                 if canned is not None or impossible_tts:
-                    predecessor_epoch = None
+                    trans_track_ref = None
+                    if is_operator_forced and playback_tracks and not _sw.has_script_llm(config):
+                        voice_path = config.tmp_dir / f"banter_credit_{uuid4().hex[:8]}.mp3"
+                        credited_path = config.tmp_dir / f"banter_credited_{uuid4().hex[:8]}.mp3"
+                        attempt_owner.own_paths(voice_path, credited_path)
+                        try:
+                            host, text, track_ref = await _sw.write_transition(
+                                state, config, next_segment="banter", playback_tracks=playback_tracks
+                            )
+                            if track_ref:
+                                with _timed_render_stage(state, "tts"):
+                                    await synthesize(
+                                        text,
+                                        host.voice,
+                                        voice_path,
+                                        engine=host.engine,
+                                        edge_fallback_voice=host.edge_fallback_voice,
+                                        voice_settings=host.voice_settings,
+                                        elevenlabs_model=host.elevenlabs_model,
+                                        delivery_profile=host.delivery_profile,
+                                        host_name=host.name,
+                                        state=state,
+                                    )
+                                with _timed_render_stage(state, "mix"):
+                                    await _run_owned_thread(
+                                        concat_files,
+                                        [voice_path, audio_path],
+                                        credited_path,
+                                        200,
+                                        False,
+                                        strict_duration=True,
+                                    )
+                                if canned is None:
+                                    _unlink_path_best_effort(audio_path)
+                                audio_path = credited_path
+                                trans_track_ref = track_ref
+                                state.recent_transition_texts.append(text)
+                                state.last_banter_script.insert(
+                                    0, {"host": host.name, "text": text, "type": "transition"}
+                                )
+                        except Exception as exc:
+                            logger.warning("Could not add Air Next credit to fallback banter: %s", exc)
+                            _unlink_path_best_effort(credited_path)
+                        finally:
+                            _unlink_path_best_effort(voice_path)
+                    if trans_track_ref is None:
+                        predecessor_epoch = None
                 home_fact = state.last_banter_home_fact if attach_moment_ids else None
                 home_fact_metadata: dict[str, str | int] = home_fact.segment_metadata() if home_fact is not None else {}
                 home_return_authority = state.last_banter_return_authority if attach_moment_ids else None
@@ -8270,7 +8338,7 @@ async def _run_producer_inner(
                         **memory_extraction_metadata,
                         **companionship_metadata,
                     },
-                    ephemeral=canned is None,
+                    ephemeral=canned is None or trans_track_ref is not None,
                 )
                 if fallback_audio_path is not None and prepared_handoff is not None and rendered_handoff_tail:
                     fallback_segment = replace(
@@ -9689,10 +9757,11 @@ async def _run_producer_inner(
                         return reason
                     if not _home_fact_policy_is_current(_segment):
                         return GenerationWasteReason.OPERATOR_PURGE
-                    if not state.air_next_predecessor_is_current(_segment) or (
-                        AIR_NEXT_PREDECESSOR_EPOCH_KEY in _segment.metadata
-                        and _air_next_has_preceding_speech(queue, state)
-                    ):
+                    if _air_next_has_preceding_speech(queue, state):
+                        predecessor_is_current = not _segment.metadata.get(AIR_NEXT_PREDECESSOR_EPOCH_KEY)
+                    else:
+                        predecessor_is_current = state.air_next_predecessor_is_current(_segment)
+                    if not predecessor_is_current:
                         return GenerationWasteReason.STALE_PLAYED_TRACK_REF
                     return None
 
@@ -9715,7 +9784,12 @@ async def _run_producer_inner(
                     if is_operator_forced and state.operator_force_pending is seg_type:
                         if reason == GenerationWasteReason.STALE_PLAYED_TRACK_REF:
                             state.retry_stale_air_next(segment, admitted=False)
-                        if state.force_next is not seg_type:
+                        # A background download can claim the vacant force slot
+                        # while this render is in flight. Let its pinned music take
+                        # the slot; the producer then re-arms the pending Air Next.
+                        if state.force_next is not seg_type and not (
+                            state.force_next is SegmentType.MUSIC and state.pinned_track is not None
+                        ):
                             state.operator_force_pending = None
                     _drop_segment_moment_receipts(state, segment, "generation_failed", "front-insert-failed")
                     state.finish_render_timing("discarded", reason=reason or GenerationWasteReason.AIR_NEXT_OVERFLOW)

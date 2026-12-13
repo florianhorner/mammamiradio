@@ -1692,12 +1692,11 @@ def _playable_runway_available(
     # Playback takes the physical head first. Skip discards an unplayable
     # prefix before deciding whether it needs a bridge. Preview that decision
     # in status without removing anything or spending its retry.
-    for segment in getattr(q, "_queue", ()):
-        if segment is exclude_segment:
-            continue
-        playable = _segment_is_immediately_playable(state, segment)
-        if playable or not skip_unplayable_prefix:
-            return playable
+    queued = [segment for segment in getattr(q, "_queue", ()) if segment is not exclude_segment]
+    if skip_unplayable_prefix:
+        _, queued = _select_unplayable_queue_prefix(queued, state, release_links=False)
+    if queued:
+        return _segment_is_immediately_playable(state, queued[0])
     slot = state.continuity_slot
     return bool(
         slot is not None
@@ -1870,18 +1869,25 @@ def _reconcile_queue_tail_adjacency(q, state: StationState, *, prior_tail: Segme
     _remember_enqueued(state, tail, tail.path)
 
 
-def _discard_unplayable_queue_prefix(q, state: StationState, *, reason: str) -> int:
-    """Drop leading segments that playback would reject before its first byte."""
-    queued = list(getattr(q, "_queue", ()))
+def _select_unplayable_queue_prefix(
+    queued: list[Segment], state: StationState, *, release_links: bool
+) -> tuple[list[Segment], list[Segment]]:
     prefix_length = 0
     while prefix_length < len(queued) and not _segment_is_immediately_playable(state, queued[prefix_length]):
         prefix_length += 1
     if prefix_length == 0:
-        return 0
+        return [], queued
+    return settle_listener_request_queue_dependencies(
+        queued[:prefix_length], queued[prefix_length:], state=state, release_links=release_links
+    )
 
-    dropped = queued[:prefix_length]
-    survivors = queued[prefix_length:]
-    dropped, survivors = settle_listener_request_queue_dependencies(dropped, survivors, state=state)
+
+def _discard_unplayable_queue_prefix(q, state: StationState, *, reason: str) -> int:
+    """Drop leading segments that playback would reject before its first byte."""
+    queued = list(getattr(q, "_queue", ()))
+    dropped, survivors = _select_unplayable_queue_prefix(queued, state, release_links=True)
+    if not dropped:
+        return 0
     for segment in dropped:
         discard_reason = reason
         is_companionship_cue, companionship_epoch = _companionship_segment_epoch(segment)
