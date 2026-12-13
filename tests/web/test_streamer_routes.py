@@ -10205,8 +10205,14 @@ async def test_skip_and_status_check_air_next_song_before_counting_runway(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("has_replacement", [False, True])
-async def test_skip_preview_excludes_music_linked_to_a_missing_dedication(tmp_path, monkeypatch, has_replacement):
+@pytest.mark.parametrize(
+    ("request_exclusive", "has_replacement"),
+    [(True, False), (True, True), (False, False)],
+    ids=["request-only", "independent-replacement", "operator-owned"],
+)
+async def test_skip_preview_matches_dedication_dependency_settlement(
+    tmp_path, monkeypatch, request_exclusive, has_replacement
+):
     app = _make_test_app()
     state = app.state.station_state
     app.state.config.cache_dir = tmp_path
@@ -10225,7 +10231,8 @@ async def test_skip_preview_excludes_music_linked_to_a_missing_dedication(tmp_pa
             "queue_id": "request",
             LISTENER_REQUEST_HANDOFF_ADMITTED_KEY: True,
             LISTENER_REQUEST_DEDICATION_QUEUE_ID_KEY: "dedication",
-            LISTENER_REQUEST_HANDOFF_EXCLUSIVE_KEY: True,
+            LISTENER_REQUEST_HANDOFF_EXCLUSIVE_KEY: request_exclusive,
+            LISTENER_REQUEST_HANDOFF_TOKEN_KEY: "admitted-token",
         },
         ephemeral=False,
     )
@@ -10236,18 +10243,24 @@ async def test_skip_preview_excludes_music_linked_to_a_missing_dedication(tmp_pa
         replacement_path.write_bytes(b"replacement audio")
         app.state.queue.put_nowait(Segment(SegmentType.MUSIC, replacement_path, duration_sec=60))
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    original_metadata = dict(music.metadata)
+    would_bridge = request_exclusive and not has_replacement
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         actions = (await client.get("/public-status")).json()["playback_actions"]
-        assert actions["skip_would_bridge"] is (not has_replacement)
+        assert actions["skip_would_bridge"] is would_bridge
         assert list(app.state.queue._queue)[:2] == [dedication, music]
-        assert music.metadata[LISTENER_REQUEST_DEDICATION_QUEUE_ID_KEY] == "dedication"
+        assert music.metadata == original_metadata
         assert not music.released
         assert state.force_next is None
         result = (await client.post("/api/skip")).json()
 
-    assert result == {"ok": True, "bridged": not has_replacement}
-    assert music.released
-    assert app.state.queue.qsize() == int(has_replacement)
+    assert result == {"ok": True, "bridged": would_bridge}
+    assert music.released is request_exclusive
+    if request_exclusive:
+        assert app.state.queue.qsize() == int(has_replacement)
+    else:
+        assert list(app.state.queue._queue) == [music]
+        assert music.metadata == {"queue_id": "request"}
 
 
 @pytest.mark.asyncio
