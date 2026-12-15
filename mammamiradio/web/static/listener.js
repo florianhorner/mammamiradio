@@ -87,7 +87,6 @@
     currentProgressMs: 0,
     segmentDurationMs: 0,
     statusClockAnchorMs: null,
-    statusClockRenderedMinuteOffset: null,
     progressTimer: null,
     lastNpKey: null,
     currentNowPlaying: null,
@@ -1032,7 +1031,7 @@
     if (weather) weather.textContent = ha.weather || '';
     if (event) {
       if (ha.last_event_label) {
-        const lastEventAgeMin = _localStatusMinutes(ha.last_event_ago_min);
+        const lastEventAgeMin = casaMomentAgeMinutes(ha.last_event_ago_min);
         const ago = lastEventAgeMin ? ' · rilevato ' + lastEventAgeMin + ' min fa' : '';
         event.textContent = ha.last_event_label + ago;
       } else {
@@ -1055,7 +1054,7 @@
         momentsRows.textContent = '';
         const hasAiring = recent.some((m) => m.status === 'airing');
         const latestReceiptAge = recent.reduce((newest, m) => {
-          const age = casaMomentAgeMinutes(_localStatusMinutes(m.ago_min));
+          const age = casaMomentAgeMinutes(m.ago_min);
           return age !== null && (newest === null || age < newest) ? age : newest;
         }, null);
         if (staleNote) {
@@ -1071,7 +1070,7 @@
           const text = document.createElement('span');
           text.textContent = m.status === 'airing'
             ? (m.label || '') + ' · ' + _t('casa_moment_airing', 'on air now')
-            : (m.label || '') + ' · ' + formatCasaMomentAge(_localStatusMinutes(m.ago_min));
+            : (m.label || '') + ' · ' + formatCasaMomentAge(m.ago_min);
           row.appendChild(ico);
           row.appendChild(text);
           momentsRows.appendChild(row);
@@ -1292,10 +1291,6 @@
     return Number.isFinite(value) ? value + _statusClockElapsedSec() : null;
   }
 
-  function _localStatusMinutes(value) {
-    return Number.isFinite(value) ? Math.floor(value) + Math.floor(_statusClockElapsedSec() / 60) : null;
-  }
-
   function _localProgressSec() {
     const progressSec = state.currentProgressMs / 1000;
     const durationSec = state.segmentDurationMs / 1000;
@@ -1315,10 +1310,6 @@
     _renderLocalProgress();
     if (!state.status) return;
     renderAirtime(state.status);
-    const minuteOffset = Math.floor(_statusClockElapsedSec() / 60);
-    if (minuteOffset === state.statusClockRenderedMinuteOffset) return;
-    state.statusClockRenderedMinuteOffset = minuteOffset;
-    updateCasa(state.status.ha_moments);
   }
 
   function _ensureProgressTicker() {
@@ -1345,6 +1336,7 @@
       const receivedAtMonoMs = performance.now();
       if (generation !== _statusPollGeneration) return;
       if (r.status === 304) {
+        // The validator includes rounded Casa ages. Only continuous clocks advance here.
         _renderLocalStatusClocks();
         return;
       }
@@ -1353,7 +1345,6 @@
       const status = await r.json();
       if (generation !== _statusPollGeneration) return;
       state.statusClockAnchorMs = receivedAtMonoMs;
-      state.statusClockRenderedMinuteOffset = 0;
       state.status = status;
       syncStationName(status);
       // Capabilities live inside the public payload (PR-B). Wrap to match the

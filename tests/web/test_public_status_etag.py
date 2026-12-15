@@ -72,8 +72,10 @@ async def test_public_status_malformed_or_stale_validator_returns_200(validator)
     assert response.status_code == 200 and response.json()["session_stopped"] is False
 
 
-@pytest.mark.asyncio
-async def test_same_label_home_recurrences_change_etag_without_leaking_hidden_rows():
+@pytest.fixture
+def home_app(monkeypatch):
+    now = 1_800_000_000.0
+    monkeypatch.setattr(time, "time", lambda: now)
     app = _make_app()
     state, config = app.state.station_state, app.state.config
     config.homeassistant.context_enabled = config.homeassistant.enabled = True
@@ -82,26 +84,71 @@ async def test_same_label_home_recurrences_change_etag_without_leaking_hidden_ro
     state.home_authorization = HomeAuthorization.legacy(SYNTHETIC_BINDINGS)
     state.moment_store = MomentStore()
     state.ha_last_event_label = "Porta ingresso"
-    minute = (time.time() // 60 - 1) * 60
-    state.ha_last_event_ts = minute + 30
+    state.ha_last_event_ts = now - 30
     for _ in range(3):
         state.moment_store.record(lane="interrupt", family="arrival", public_label="Rientro", status="aired")
-    first = await _get_public_status(app)
-    state.moment_store.record(lane="interrupt", family="arrival", public_label="Rientro", status="dropped")
-    assert (await _get_public_status(app, {"If-None-Match": first.headers["ETag"]})).status_code == 304
-    state.moment_store.record(lane="interrupt", family="arrival", public_label="Rientro", status="aired")
-    rolled = await _get_public_status(app, {"If-None-Match": first.headers["ETag"]})
-    assert rolled.status_code == 200 and rolled.json()["ha_moments"]["recent"] == first.json()["ha_moments"]["recent"]
-    state.ha_last_event_ts = minute + 31
-    second = await _get_public_status(app, {"If-None-Match": rolled.headers["ETag"]})
-    assert second.status_code == 200 and second.headers["ETag"] != rolled.headers["ETag"]
-    assert second.json()["ha_moments"]["last_event_ago_min"] == 1
-    config.ha_token = "other-token"
-    assert (await _get_public_status(app, {"If-None-Match": second.headers["ETag"]})).status_code == 200
-    config.ha_token = ""
-    without_secret = await _get_public_status(app)
-    state.ha_last_event_ts += 1
-    assert (await _get_public_status(app, {"If-None-Match": without_secret.headers["ETag"]})).status_code == 304
+    return app
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["dropped", "aired", "timestamp", "token", "endpoint", "no_token"])
+async def test_identical_public_moments_keep_the_same_validator(home_app, change):
+    state, config = home_app.state.station_state, home_app.state.config
+    if change == "no_token":
+        config.ha_token = ""
+    first = await _get_public_status(home_app)
+    assert first.status_code == 200
+    moments = first.json()["ha_moments"]
+    assert moments["last_event_ago_min"] == 1
+    if change != "no_token":
+        assert moments["recent"] == [{"label": "Rientro", "ago_min": 1, "status": "aired"}] * 3
+
+    if change in {"dropped", "aired"}:
+        state.moment_store.record(lane="interrupt", family="arrival", public_label="Rientro", status=change)
+    elif change == "token":
+        config.ha_token = "other-token"
+    elif change == "endpoint":
+        config.homeassistant.url = "https://example.invalid"
+    else:
+        state.ha_last_event_ts += 1
+
+    current = await _get_public_status(home_app)
+    assert current.json() == first.json()
+    assert current.headers["ETag"] == first.headers["ETag"]
+    conditional = await _get_public_status(home_app, {"If-None-Match": first.headers["ETag"]})
+    assert conditional.status_code == 304 and conditional.content == b""
+    assert conditional.headers["ETag"] == first.headers["ETag"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["event_age", "recent_age", "label", "disappear", "finalize"])
+async def test_visible_moment_changes_refresh_the_validator(home_app, change):
+    state = home_app.state.station_state
+    if change == "event_age":
+        state.ha_last_event_ts = time.time() - 180
+    elif change == "recent_age":
+        for row in state.moment_store.rows:
+            row.ts = time.time() - 180
+    elif change == "finalize":
+        moment_id = state.moment_store.record(lane="interrupt", family="arrival", public_label="Rientro")
+        state.moment_store.mark_airing(moment_id)
+        state.now_streaming = {"metadata": {"ritual_moment_id": moment_id}}
+
+    first = await _get_public_status(home_app)
+    if change == "event_age":
+        state.ha_last_event_ts = time.time()
+    elif change == "recent_age":
+        state.moment_store.record(lane="interrupt", family="arrival", public_label="Rientro", status="aired")
+    elif change == "label":
+        state.ha_last_event_label = "Musica"
+    elif change == "disappear":
+        state.ha_last_event_ts = 0
+    else:
+        state.moment_store.finalize(moment_id, "aired")
+
+    current = await _get_public_status(home_app, {"If-None-Match": first.headers["ETag"]})
+    assert current.status_code == 200 and current.headers["ETag"] != first.headers["ETag"]
+    assert current.json()["ha_moments"] != first.json()["ha_moments"]
 
 
 @pytest.mark.asyncio
