@@ -55,7 +55,7 @@ Restrained — golden accent + warm neutrals. Color is rare and meaningful. The 
 > In layout rules such as **Border radius**, name the token, never its value
 > (tested for the radius line).
 >
-> New looks are drafted in the Claude design system, and `design-system-tokens.json`
+> New looks are drafted in the shared design system, and `design-system-tokens.json`
 > is a copy of its tokens. A draft value is binding only once `tokens.css` carries
 > it: change both files in the same PR. The same test fails when they differ;
 > intended differences are listed there with a reason.
@@ -73,7 +73,7 @@ Restrained — golden accent + warm neutrals. Color is rare and meaningful. The 
    * card lit by --lamp (listener) or --lamp-soft (admin). ~1.1:1 vs --bg, so the
    * copper --card-line and --shadow-card carry the separation. */
   --card:          #2A1C15;   /* listener cards, admin .a-panel / .a-station-card */
-  --card-strong:   #33231A;   /* now-playing bar */
+  --card-strong:   #33231A;   /* a step lighter than --card; no app surface uses it since the lamplight cards */
   --card-line:     rgba(180,120,80,0.42);  /* copper card edge */
   --card-track:    rgba(245,237,216,0.20);  /* progress track on a card */
   --card-control-line: rgba(245,237,216,0.45);  /* ghost button edge on a card */
@@ -88,6 +88,7 @@ Restrained — golden accent + warm neutrals. Color is rare and meaningful. The 
   --text-secondary:#CBB9A6;   /* metadata, artists */
   --muted:         #9B8574;   /* tertiary, labels, timestamps */
   --muted-on-card: #A8927F;   /* --muted inside lit admin cards (4.6:1 at the lamp) */
+  --news-on-card:  #E67A45;   /* --news inside lit admin cards (4.7:1 at the lamp) */
 
   /* Brand accents — the sunset lives here */
   --sun:           #F4D048;   /* brightest gold — live dot, play button */
@@ -292,6 +293,9 @@ Mask-image fade at 6% both edges for soft appearance/disappearance.
 
 ### Dial seeking
 Organic momentum-based drift with overshoot-and-settle locking. Keep the wobble.
+
+### Radio dial: on air and paused
+While the station plays, the hero radio's dial glows (`--dial-glow`), the frequency turns warm and the sound waves beside the radio show. Paused, all of it fades over 600ms: the waves disappear completely, the colour strip drops to 28%, and the frequency and "FM" label stay at 72% and 75% so they remain readable. The glow is a second signal next to the "In Onda" pill, never the only one.
 
 ### Transitions
 - Easing: enter(ease-out) exit(ease-in) move(ease-in-out)
@@ -665,23 +669,17 @@ The listener surface (served at `/` and `/listen`) is a radio station website, n
 
 ### 4. Palinsesto
 - Section head: "Stasera in Onda" in Playfair italic 34pt + right-aligned dateline in Outfit 12pt uppercase.
-- Bottom border on section head in `--line` with 18px padding.
-- Grid: `1.2fr 1fr 1fr 1fr` — 4 slot cards, first cell wider to emphasize the NOW slot.
-- Each slot card:
-  - Background `--surface`, border `--line`, `border-top: 1px solid rgba(245,237,216,0.14)`, 12px rounded.
-  - `.slot.now` variant: `border-top: 2px solid var(--sun2)`, subtle gold wash gradient top-to-surface, gold glow box-shadow.
-  - Content vertical stack:
-    1. Time range + optional `<span class="live">` badge (Lancia background when NOW).
-    2. Kind label — 9pt uppercase letter-spaced: `Musica` / `Banter` / `Sponsored` / `News` / `Jingle`.
-    3. Title — Playfair italic 22pt.
-    4. Host/byline — Outfit 12pt `--text-secondary`, with `·` dot separator between entries.
+- One lamplight card (`.mmr-schedule`, see Cards) holding an ordered list, one row per segment: time, title with byline, and the segment kind.
+- Row grid: `80px 1fr auto`. Time in JetBrains Mono in `--sun`; title in Playfair italic 17pt; byline in Outfit 12pt `--text-secondary`.
+- Kind: a Lucide icon plus the segment's name in the listener's language (for example Music, Banter, Sponsored, News), 10pt uppercase, in the segment colour (`--seg-music-text`, `--seg-banter`, `--seg-ad`, `--news`). Below 400px wide the icon shrinks to 14px and the gap to 5px so both fit.
+- The NOW row gets a faint gold wash and a 2px `--sun2` left edge; the NEXT row a faint blue wash.
 - Source of truth: the producer queue (`/status` upcoming array). Real data from the stream, rendered in the role-play frame.
 
 ### 5. Dediche & Saluti
 - Section head: "Dediche & Saluti" Playfair italic 34pt + right-aligned "Dai nostri ascoltatori" Outfit 12pt uppercase.
 - Grid: `1.6fr 1fr` — quote stack on left, form sidecar on right.
 - **Pull-quote card** (stack):
-  - Background `--surface`, 14px rounded, 32x36 padding, `--line` border.
+  - The lamplight card (see Cards), 12px rounded.
   - Large Playfair italic quote glyph `"` absolutely positioned top-left, 84pt gold at 30% opacity.
   - Quote text: Playfair italic 20pt, tight leading 1.5.
   - First letter dropcap: Playfair 900 italic 68pt, Lancia red, float-left with margin adjustment.
@@ -801,6 +799,6 @@ The hero banner and social card composite a warm Home Assistant-native room back
 | 2026-07-09 | Reversed "Track title change: no animation" — now rolls up on a real change | Part of the Teatro del Movimento motion pass. The static-presence rationale (Playfair at 22px) held for a page that otherwise never moved; once the rest of the listener page gained motion (page entrance, play-button pulse, dedica send), a silent title swap read as a missed beat rather than restraint. New `--transition-track` token (600ms, deliberately longer than `--transition-slow`) gives the swap read-time; `renderNowPlayingStrip()` diffs against the last rendered key so an unchanged 3s poll re-render never replays it. |
 | 2026-07-10 | Two Teatro del Movimento durations intentionally exceed the documented long(400ms) ceiling | `tt-wake` (page entrance, 700ms) and the dedica `tt-stamp-press`→`tt-card-lift` sequence (~1.72s total) are both one-shot, non-looping choreography — not hover/focus transitions, which is what the 400ms ceiling is calibrated for. A page waking up or a physical object being stamped and mailed reads as unhurried at this length; compressing either into 400ms would feel clipped, not restrained. Both still collapse instantly under `prefers-reduced-motion`. |
 | 2026-09-06 | The admin live deck's sticky backdrop is state-driven, and deviates from the sticky-nav treatment in two named ways | The deck sits where the Sun Glow atmosphere is warmest, so the flat `var(--bg)` fill it used to paint permanently stamped a hard-edged rectangle over the glow and grain, measured as a 17/255 step at its bottom edge. It is now transparent at rest and opaque only while pinned. Two deviations from the listener sticky-nav spec, both measured: (1) no `backdrop-filter: blur(12px)`, because behind the admin deck it is espresso on espresso, and blurred vs flat differed by 6/255, which does not pay for a compositing layer on a 271px element that repaints every scroll frame; the blur keeps earning its place on the listener page, where artwork and the brighter `--card*` surfaces pass underneath. (2) no 1px `--line` bottom border, because the tab bar already ends in its own `--line-strong` rule 16px above the deck's edge, so the hairline rendered as a railroad track; the pinned cue is `box-shadow: 0 6px 16px -12px rgba(0,0,0,.85)` instead, which reads as elevation without a competing line. The fill is excluded from the `transition`: the tab bar has no background of its own, so a cross-faded fill would let the page scroll through the tab row for the length of the fade. That narrows the bleed to each pin crossing instead of removing it. |
-| 2026-12-16 | `docs/design/design-system-tokens.json` snapshots the Claude design system's tokens; a test compares it with `tokens.css` | The spec's radius line had drifted to 4/6/8/12px while `tokens.css` said 6/8/12/16px, and the design system is now where new looks are drafted. The snapshot makes drift a failing test: names and values must match `tokens.css`, design-only tokens are listed with a reason, and those the app writes inline are checked in the file that holds them. `tokens.css` stays authoritative. |
+| 2026-12-16 | `docs/design/design-system-tokens.json` snapshots the shared design system's tokens; a test compares it with `tokens.css` | The spec's radius line had drifted to 4/6/8/12px while `tokens.css` said 6/8/12/16px, and the design system is now where new looks are drafted. The snapshot makes drift a failing test: names and values must match `tokens.css`, design-only tokens are listed with a reason, and those the app writes inline are checked in the file that holds them. `tokens.css` stays authoritative. |
 | 2026-12-16 | Listener cards move to "lamplight": dark `--card` (#2A1C15) under a warm `--lamp` gradient, copper `--card-line`, `--shadow-card` | The brighter brown cards (#54453A / #6E5B49) read flat and muddy beside the dark stage, and dedica signatures sat at 3.4:1. The new card is the "bar at night" look chosen in design review. It sits ~1.1:1 against `--bg` (like admin `--surface` today), so the copper edge and lit top edge are load-bearing and must not be dropped. Admin is unchanged in this step. |
 | 2026-12-16 | Admin panels take the shared lamplight card with `--lamp-soft`; the rule "admin keeps `--surface`" is retired for cards | "One palette, two densities" and one component library across listener and admin. The admin got the same dark `--card`, copper edge and shadow, with the light turned down for small text. `--surface` / `--surface-strong` / `--line-strong` keep their protected values and remain the ground for tiles, toggle rows and controls inside a card. Segment badges show a Lucide icon instead of the ♪ / 🎙 / [Ad] / [!] glyphs. |

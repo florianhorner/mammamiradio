@@ -64,6 +64,14 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def png_size(path: Path) -> tuple[int, int] | None:
+    """Width and height from the PNG header, or None when the file is not a PNG."""
+    head = path.read_bytes()[:24]
+    if len(head) < 24 or head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
+        return None
+    return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+
+
 def problems() -> list[str]:
     """Every copy that differs from its source, or a PNG not rendered from the current logo."""
     out = [
@@ -76,9 +84,11 @@ def problems() -> list[str]:
     lock = json.loads(LOCK.read_text(encoding="utf-8"))
     if lock.get("logo_sha256") != _sha(LOGO):
         out.append("logo.svg changed since the PNGs were rendered")
-    for rel in PNG_RENDERS:
+    for rel, size in PNG_RENDERS.items():
         if lock.get("png_sha256", {}).get(rel) != _sha(ROOT / rel):
             out.append(f"{rel} does not match the lock")
+        if png_size(ROOT / rel) != (size, size):
+            out.append(f"{rel} is not a {size}x{size} PNG")
     return out
 
 

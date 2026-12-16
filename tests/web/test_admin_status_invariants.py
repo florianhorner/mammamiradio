@@ -990,16 +990,31 @@ def test_segment_badges_are_word_only_with_css_icons() -> None:
         assert decl in icon, f"segment icon rule must keep {decl!r}"
     layout = _admin_rule(html, ".segment-inline.segment-time_check")
     assert "display: inline-flex" in layout and "gap: 0" in layout, "spacing lives on the icon, not on gap."
+    layout_selectors = html[: html.index(layout)].rsplit("}", 1)[1]
+    for seg in _SEGMENT_ICON_TYPES:
+        names = (f".segment-inline.segment-{seg},", f".segment-inline.segment-{seg} {{")
+        assert any(name in layout_selectors for name in names), f"{seg} badge is missing the shared inline-flex layout."
     selectors = html[: html.index(icon)].rsplit("}", 1)[1]
     for seg in _SEGMENT_ICON_TYPES:
         assert f".segment-inline.segment-{seg}::before" in selectors, f"{seg} icon is missing the shared icon rule."
 
 
+def test_segment_icons_survive_high_contrast_mode() -> None:
+    """Forced colours repaint backgrounds, which would erase a mask icon painted with currentColor."""
+    html = _read_admin_html()
+    start = html.index("@media (forced-colors: active) {\n  .segment-inline")
+    block = html[start : html.index("}\n}", start)]
+    for seg in _SEGMENT_ICON_TYPES:
+        assert f".segment-inline.segment-{seg}::before" in block, f"{seg} icon vanishes in high-contrast mode."
+    assert "forced-color-adjust: none" in block and "background: CanvasText" in block
+
+
 def test_admin_cards_are_lamplight_with_readable_labels() -> None:
     """Admin panels and the station card use the shared card with the soft lamp.
 
-    Inside them --muted is swapped for --muted-on-card, which holds 4.5:1 where
-    the lamp is brightest; plain --muted measured 3.9:1 there.
+    Inside them --muted and --news are swapped for their -on-card colours, which
+    hold 4.5:1 where the lamp is brightest; plain --muted measured 3.9:1 there
+    and plain --news 4.3:1.
     """
     html = _read_admin_html()
     for selector in (".a-panel", ".a-station-card"):
@@ -1007,12 +1022,11 @@ def test_admin_cards_are_lamplight_with_readable_labels() -> None:
         assert "background: var(--lamp-soft), var(--card)" in body, f"{selector} must use the soft lamp card."
         assert "border: 1px solid var(--card-line)" in body, f"{selector} keeps the copper edge."
         assert "box-shadow: var(--shadow-card)" in body, f"{selector} keeps the lit top edge."
-    assert ".a-panel, .a-station-card { --muted: var(--muted-on-card); }" in html
+    assert ".a-panel, .a-station-card { --muted: var(--muted-on-card); --news: var(--news-on-card); }" in html
     tokens = (REPO_ROOT / "mammamiradio" / "web" / "static" / "tokens.css").read_text(encoding="utf-8")
-    muted = re.search(r"--muted-on-card:\s*(#[0-9A-Fa-f]{6})", tokens)
     card = re.search(r"--card:\s*(#[0-9A-Fa-f]{6})", tokens)
     lamp = re.search(r"--lamp-soft:\s*radial-gradient\([^,]+,\s*rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)", tokens)
-    assert muted and card and lamp
+    assert card and lamp
 
     def rgb(hex_value: str) -> tuple[int, ...]:
         return tuple(int(hex_value[i : i + 2], 16) for i in (1, 3, 5))
@@ -1027,5 +1041,8 @@ def test_admin_cards_are_lamplight_with_readable_labels() -> None:
 
     alpha = float(lamp.group(4))
     lit = tuple(b + alpha * (int(c) - b) for b, c in zip(rgb(card.group(1)), lamp.group(1, 2, 3), strict=True))
-    hi, lo = sorted((luminance(rgb(muted.group(1))), luminance(lit)), reverse=True)
-    assert (hi + 0.05) / (lo + 0.05) >= 4.5, "--muted-on-card must hold 4.5:1 under the brightest lamp."
+    for token in ("--muted-on-card", "--news-on-card"):
+        colour = re.search(rf"{token}:\s*(#[0-9A-Fa-f]{{6}})", tokens)
+        assert colour, f"tokens.css must define {token}"
+        hi, lo = sorted((luminance(rgb(colour.group(1))), luminance(lit)), reverse=True)
+        assert (hi + 0.05) / (lo + 0.05) >= 4.5, f"{token} must hold 4.5:1 under the brightest lamp."

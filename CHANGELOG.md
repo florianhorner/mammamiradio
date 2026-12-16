@@ -8,6 +8,9 @@ Dates for published releases use Europe/Berlin.
 
 ## [Unreleased]
 
+- Segment icons stay visible in Windows high-contrast mode, news badges in
+  the control room are easier to read on the lit cards, and a long station
+  frequency now wraps inside the dedication stamp instead of being cut off.
 - The control room's panels use the same lamp-lit card as the listener page,
   turned down for small text, and every segment badge (music, banter, ad,
   news, station id, sweeper, time check) shows an icon next to its name.
