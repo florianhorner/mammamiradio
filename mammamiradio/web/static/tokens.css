@@ -30,6 +30,8 @@
   --card:            #2A1C15;   /* listener cards, admin .a-panel / .a-station-card */
   --card-strong:     #33231A;   /* now-playing bar */
   --card-line:       rgba(180, 120, 80, 0.42);  /* copper card edge */
+  --card-track:      rgba(245, 237, 216, 0.20);  /* progress track on a card */
+  --card-control-line: rgba(245, 237, 216, 0.45);  /* ghost button edge on a card */
   --shadow-card:     inset 0 1px 0 rgba(255, 214, 140, 0.22), 0 16px 34px -18px rgba(0, 0, 0, 0.95);
   --lamp:            radial-gradient(90% 240px at 10% -14%, rgba(232, 160, 48, 0.24), rgba(232, 160, 48, 0.07) 48%, rgba(232, 160, 48, 0) 76%);
   --lamp-soft:       radial-gradient(90% 240px at 10% -14%, rgba(232, 160, 48, 0.10), rgba(232, 160, 48, 0.03) 48%, rgba(232, 160, 48, 0) 76%);
