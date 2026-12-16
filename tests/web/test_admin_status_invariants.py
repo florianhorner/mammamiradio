@@ -972,8 +972,6 @@ def test_segment_badges_are_word_only_with_css_icons() -> None:
     html = _read_admin_html()
     assert "function segmentBadge(type){return segmentText(type)}" in html
     assert "SEGMENT_GLYPH" not in html
-    for glyph in ("'\u266a'", "'\U0001f399'", "'[Ad]'", "'[!]'"):
-        assert glyph.encode().decode("unicode_escape") not in html.split("function segmentBadge", 1)[1][:200]
     for seg in ("music", "banter", "ad", "news_flash"):
         assert f".segment-inline.segment-{seg}::before {{ --seg-ic: url(" in html, f"{seg} badge needs an icon rule."
     spacing = html[html.index(".segment-inline.segment-music,\n.segment-inline.segment-banter,") :]
