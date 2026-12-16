@@ -295,7 +295,7 @@ always remains best-effort and never blocks or delays audio.
 
 - `MUSIC`
   - plays the packaged starter derivatives directly (they are already normalized and hash-verified), or normalizes operator-owned local files before queueing; all twelve starter tracks complete before a starter repeat
-  - may accept a one-play Jamendo artifact only from the transient provider's lease boundary. A miss falls through immediately to local/starter music; the artifact is deleted after playback or cancellation and is never cache/rescue/handoff material
+  - may accept a one-play Jamendo artifact only from the transient provider's lease boundary. A miss falls through immediately to local/starter music; the artifact is deleted after playback or cancellation and is never cache/rescue/handoff material. A lease nobody takes within 30 minutes expires and the provider parks idle; the next `take_ready_segment` miss is the demand signal that prepares a new track
   - uses chart/classic/external candidates only in a standalone install with the effective `external-media` extra. Both add-ons omit the distribution, module, and executable
   - after eligible non-starter music lands, may launch a background prefetch that normalizes the predicted next track so it is ready before queue drain. A running prefetch is left to finish rather than cancelled and replaced — cancelling cannot stop its in-flight executor FFmpeg, which would keep holding the background admission slot (see [Egress FX pipeline](#egress-fx-pipeline-the-transmitter-applied-last)) while a replacement parks another thread behind it; the next music segment retries with a fresh candidate
 - `BANTER`
@@ -800,6 +800,13 @@ Independent stock news does not depend on the preceding song.
 
 <!-- /coderabbit-ai-generated:v1 -->
 
+When the transition writer receives an explicit playback history, it uses
+the last song in that history for its credit. If the script model is unavailable,
+fails, or returns unusable copy, the writer supplies the title and the artist
+when known. Titles and artist names can contain punctuation. A title-only
+credit can still lead into the next segment. An empty playback history
+produces a neutral transition.
+
 Provider status follows the same truth split. The main provider row describes
 the last listener-audible route, while a newer unheard route is exposed
 separately as `latest_observation` so an operator can see a current
@@ -1276,8 +1283,8 @@ Cue text is sanitized via `_sanitize_prompt_data` on the read path before inject
 ## Optional Home Assistant context
 
 Home access requires the HA connection, an explicit Home-context choice, and
-installation authorization. The compatibility behavior below is part of the
-next update, not published 3.0.0.
+installation authorization. The compatibility behavior below is part of
+3.1.0, not published 3.0.0.
 
 - `home/compatibility.py` verifies existing private evidence outside audio startup.
   `home/profile.py` reads `cache/state/home_profile_v1.json` against the frozen
@@ -1798,6 +1805,7 @@ The rich path is richer, but the failure path still produces a stream.
 | `mammamiradio/core/first_listen.py` | Durable policy-free First Listen receipt and feature-era install-origin witnesses |
 | `mammamiradio/core/first_listen_show.py` | Packaged client-local mini-show eligibility and chunk iteration |
 | `mammamiradio/core/sync.py` | SQLite database initialization and schema migration |
+| `mammamiradio/core/logging_setup.py` | Shared log line format with date, time and offset for app and uvicorn lines |
 | `mammamiradio/media/starter.py` | Canonical starter-manifest loading, release readiness, attribution, and cycle construction |
 | `mammamiradio/playlist/playlist.py` | Local-or-starter base loading plus optional standalone external source compatibility |
 | `mammamiradio/playlist/downloader.py` | Local/starter resolution plus capability-gated standalone external handling |

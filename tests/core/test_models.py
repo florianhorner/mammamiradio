@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import re
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 from unittest.mock import patch
@@ -870,6 +872,27 @@ def test_air_next_title_only_does_not_invent_an_artist():
     assert state.audible_music_for_air_next() == Track(
         title="Song – Live", artist="", duration_ms=100_000, source="local"
     )
+
+
+@pytest.mark.parametrize(
+    ("metadata", "artist", "title"),
+    [
+        ({"source_kind": "local", "title_only": "Piano", "artist": " UNKNOWN "}, "", "Piano"),
+        ({SEGMENT_PLAYLIST_SOURCE_KIND_KEY: "local", "title": "Unknown – Piano – Live"}, "", "Piano – Live"),
+        ({"source_kind": "local", "title": "unknown - Piano"}, "", "Piano"),
+        ({"source_kind": "local", "title": "Artist – Piano", "artist": "Unknown"}, "Artist", "Piano"),
+        ({"source_kind": "local", "title_only": "Unknown – Piano", "artist": "Unknown"}, "", "Unknown – Piano"),
+        ({"source_kind": "youtube", "title": "Unknown – Piano", "artist": "Unknown"}, "Unknown", "Piano"),
+    ],
+)
+def test_air_next_music_omits_only_the_local_unknown_artist_placeholder(metadata, artist, title):
+    state = StationState()
+    state.on_stream_segment(
+        Segment(type=SegmentType.MUSIC, path=Path("/tmp/song.mp3"), duration_sec=60, metadata=metadata)
+    )
+    track = state.audible_music_for_air_next()
+    assert track is not None
+    assert (track.artist, track.title) == (artist, title)
 
 
 def test_air_next_recognizes_audible_song_before_duration_is_known():
@@ -2974,6 +2997,31 @@ def test_record_discard_defaults_timestamp_to_now(tmp_path):
     assert state.discard_events[-1]["timestamp"] == 999.0
 
 
+def _assert_waste_reason_labels(html: str, reasons: set[str]) -> None:
+    label_map = re.search(r"\bconst\s+REASON_LABELS\s*=\s*\{(.*?)\}\s*;", html, re.DOTALL)
+    assert label_map is not None, "REASON_LABELS object not found in admin.html"
+    entry = r"""(?:^|,)\s*(\w+)\s*:\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")(?=\s*(?:,|$))"""
+    labels = {key: ast.literal_eval(value) for key, value in re.findall(entry, label_map[1])}
+    missing = sorted(reasons - labels.keys())
+    assert not missing, f"Missing REASON_LABELS entries in admin.html: {', '.join(missing)}"
+    empty = sorted(key for key in reasons if not labels[key].strip())
+    assert not empty, f"Empty REASON_LABELS entries in admin.html: {', '.join(empty)}"
+
+
+@pytest.mark.parametrize("label", ["''", "'   '", r'"\t"'], ids=["empty", "spaces", "tab"])
+def test_generation_waste_reason_rejects_blank_label(label):
+    html = f"""
+        const REASON_LABELS={{
+            stale_source:{label},
+        }};
+        const OTHER_LABELS={{
+            stale_source:'source switch',
+        }};
+    """
+    with pytest.raises(AssertionError, match=r"(?m)^Empty REASON_LABELS entries in admin\.html: stale_source$"):
+        _assert_waste_reason_labels(html, {"stale_source"})
+
+
 def test_generation_waste_reason_string_values_are_stable():
     # These strings are persisted in discard_events, surfaced on /api/status, and
     # mapped to operator-friendly labels in admin.html — they must not drift (#397).
@@ -2983,6 +3031,12 @@ def test_generation_waste_reason_string_values_are_stable():
     assert GenerationWasteReason.STALE_PLAYLIST == "stale_playlist"
     assert GenerationWasteReason.STALE_SOURCE == "stale_source"
     assert GenerationWasteReason.LISTENER_REQUEST_RESERVED == "listener_request_reserved"
+
+    template = Path(__file__).resolve().parents[2] / "mammamiradio/web/templates/admin.html"
+    reasons = {
+        value for name, value in vars(GenerationWasteReason).items() if name.isupper() and isinstance(value, str)
+    }
+    _assert_waste_reason_labels(template.read_text(encoding="utf-8"), reasons)
 
 
 # ---------------------------------------------------------------------------
