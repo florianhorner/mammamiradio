@@ -8,6 +8,9 @@ Dates for published releases use Europe/Berlin.
 
 ## [Unreleased]
 
+- New station icon: a classic radio with the Italian flag across its top, in
+  the app, the browser tab and the Home Assistant add-on store. Browser tabs
+  get a simpler small radio that stays crisp at 16px.
 - Log lines carry a date and time. App, web server and add-on startup lines in
   the Home Assistant log tab start with `YYYY-MM-DD HH:MM:SS+ZZZZ`, so you can
   match them to what you heard on air.

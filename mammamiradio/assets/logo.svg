@@ -1,5 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <rect width="512" height="512" rx="64" fill="#2a2320"></rect>
+  <!-- the radio is scaled into a 58px margin so the sound waves clear the edge -->
+  <g transform="translate(256 256) scale(0.9) translate(-290 -249)">
   
   <rect x="70" y="170" width="372" height="260" rx="28" fill="#c4654a"></rect>
   
@@ -35,4 +37,5 @@
   
   <rect x="125" y="430" width="46" height="14" rx="5" fill="#d4917a"></rect>
   <rect x="340" y="430" width="46" height="14" rx="5" fill="#d4917a"></rect>
+  </g>
 </svg>

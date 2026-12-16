@@ -1,0 +1,38 @@
+"""Every copy of the brand mark matches its source (scripts/sync_brand_assets.py)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from scripts import sync_brand_assets as brand
+
+
+def test_brand_copies_and_pngs_are_in_step() -> None:
+    assert brand.problems() == []
+
+
+def test_check_names_a_stale_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A logo edit without re-rendering, or a hand-edited copy, is reported."""
+    root = tmp_path
+    for rel in [*brand.SVG_COPIES, *brand.PNG_RENDERS]:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(b"old")
+    logo = root / "logo.svg"
+    small = root / "small.svg"
+    logo.write_bytes(b"new logo")
+    small.write_bytes(b"old")
+    lock = root / "lock.json"
+    lock.write_text(json.dumps({"logo_sha256": "stale", "png_sha256": {}}), encoding="utf-8")
+    copies = {rel: (logo if src == brand.LOGO else small) for rel, src in brand.SVG_COPIES.items()}
+    monkeypatch.setattr(brand, "ROOT", root)
+    monkeypatch.setattr(brand, "LOCK", lock)
+    monkeypatch.setattr(brand, "LOGO", logo)
+    monkeypatch.setattr(brand, "SVG_COPIES", copies)
+    found = brand.problems()
+    assert "docs/explainer/public/logo.svg differs from logo.svg" in found
+    assert "logo.svg changed since the PNGs were rendered" in found
+    assert any("ha-addon/mammamiradio/icon.png" in line for line in found)
+    assert brand.main(["--check"]) == 1
