@@ -95,7 +95,7 @@ Always read `docs/design/system.md` before making any visual or UI decision; all
 
 - `mammamiradio/assets/logo.svg` is the canonical vector; every raster (HA add-on icon and logo PNGs) is regenerated from it with the commands in `docs/design/system.md` "File locations", whose table also maps the hero banner, social card, hero composite template, and favicon.
 - `docs/design/system.md` owns palette, typography, components, motion, and anti-patterns.
-- `mammamiradio/web/static/favicon.svg` stays byte-for-byte identical to the logo (`tests/web/test_route_smoke.py` enforces it); the browser fallback route is `/favicon.ico`.
+- `mammamiradio/web/static/favicon.svg` stays byte-for-byte identical to the small radio mark `icon-192.svg` (`tests/web/test_route_smoke.py` enforces it); the browser fallback route is `/favicon.ico`. `python scripts/sync_brand_assets.py` refreshes every copy and HA PNG; `--check` (run by `tests/scripts/test_sync_brand_assets.py`) fails when one is out of step.
 
 ## Brand safety — hard rule
 
@@ -143,7 +143,7 @@ These elements have regressed in past refactors. Verify they survive any HTML ed
 - **Gold "Mi" accent** (`listener.html`, `admin.html`): `<span class="mi">` in h1, styled `color: var(--sun)`. Brand signature from the hero banner.
 - **Italian tricolor stripe** (`admin.html` uses `.tricolor-stripe`; `listener.html` uses `.tricolor-band`): present below h1, matching the hero banner.
 - **Station name in copy** (`docs/design/system.md`): write **Mamma Mi Radio** in prose; use `mammamiradio` only in URLs, paths, package names, environment variables, entity IDs, and container names. `tests/web/test_ui_copy.py::test_station_brand_name_is_never_misspelled` scans tracked text files, changelogs included. Describe the typo without repeating it.
-- **Admin espresso surface** (`mammamiradio/web/static/tokens.css`): `--surface` / `--surface-strong` / `--line-strong` must remain at the Pi-baseline values (`#251E19` / `#362B25` / `0.16`) so admin reads as espresso warm-brown, not washed-out taupe. Listener cards use the dedicated `--card` / `--card-strong` / `--card-line` tokens ("lamplight", see `docs/design/system.md`); never raise the admin `--surface*` tokens for listener contrast.
+- **Admin espresso surface** (`mammamiradio/web/static/tokens.css`): `--surface` / `--surface-strong` / `--line-strong` must remain at the Pi-baseline values (`#251E19` / `#362B25` / `0.16`) so admin reads as espresso warm-brown, not washed-out taupe. Cards on both pages use the dedicated `--card` / `--card-strong` / `--card-line` tokens ("lamplight", admin with `--lamp-soft`, see `docs/design/system.md`); never raise the `--surface*` tokens for card contrast.
 
 ## Doc sync
 

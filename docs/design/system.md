@@ -65,21 +65,21 @@ Restrained — golden accent + warm neutrals. Color is rare and meaningful. The 
   /* Espresso foundation — warm dark, not cold charcoal */
   --bg:            #14110F;   /* page background */
   --bg-elevated:   #1C1714;   /* raised surfaces, ticker bg */
-  --surface:       #251E19;   /* card backgrounds — espresso Pi-baseline (PROTECTED, see CLAUDE.md) */
+  --surface:       #251E19;   /* admin tiles, rows and controls inside or beside a card — espresso Pi-baseline (PROTECTED, see CLAUDE.md) */
   --surface-hover: #2E2520;   /* interactive hover */
   --surface-strong:#362B25;   /* admin emphasized surface — espresso Pi-baseline (PROTECTED) */
 
-  /* Listener card surfaces, "lamplight": a warm dark card lit by --lamp
-   * (light tokens in tokens.css). ~1.1:1 vs --bg, so the copper --card-line and
-   * --shadow-card carry the separation. Listener-only; admin keeps --surface*. */
-  --card:          #2A1C15;   /* schedule, dedica, about-card */
+  /* Card surfaces, "lamplight": one card for listener and admin, a warm dark
+   * card lit by --lamp (listener) or --lamp-soft (admin). ~1.1:1 vs --bg, so the
+   * copper --card-line and --shadow-card carry the separation. */
+  --card:          #2A1C15;   /* listener cards, admin .a-panel / .a-station-card */
   --card-strong:   #33231A;   /* now-playing bar */
   --card-line:     rgba(180,120,80,0.42);  /* copper card edge */
   --card-track:    rgba(245,237,216,0.20);  /* progress track on a card */
   --card-control-line: rgba(245,237,216,0.45);  /* ghost button edge on a card */
   --shadow-card:   inset 0 1px 0 rgba(255,214,140,0.22), 0 16px 34px -18px rgba(0,0,0,0.95);  /* lit top edge + drop */
   --lamp:          radial-gradient(90% 240px at 10% -14%, rgba(232,160,48,0.24), rgba(232,160,48,0.07) 48%, rgba(232,160,48,0) 76%);  /* listener card light */
-  --lamp-soft:     radial-gradient(90% 240px at 10% -14%, rgba(232,160,48,0.10), rgba(232,160,48,0.03) 48%, rgba(232,160,48,0) 76%);  /* dimmer lamp */
+  --lamp-soft:     radial-gradient(90% 240px at 10% -14%, rgba(232,160,48,0.10), rgba(232,160,48,0.03) 48%, rgba(232,160,48,0) 76%);  /* admin card light */
   --dial-glow:     0 0 22px rgba(232,160,48,0.38);  /* radio dial while on air */
 
   /* Text hierarchy */
@@ -87,6 +87,7 @@ Restrained — golden accent + warm neutrals. Color is rare and meaningful. The 
   --cream-dk:      #EADDC4;   /* secondary text */
   --text-secondary:#CBB9A6;   /* metadata, artists */
   --muted:         #9B8574;   /* tertiary, labels, timestamps */
+  --muted-on-card: #A8927F;   /* --muted inside lit admin cards (4.6:1 at the lamp) */
 
   /* Brand accents — the sunset lives here */
   --sun:           #F4D048;   /* brightest gold — live dot, play button */
@@ -310,12 +311,13 @@ All of the above collapse under `prefers-reduced-motion` (paired CSS `animation:
 ## Components
 
 ### Cards
-Every card surface is **opaque** `--surface` (#251E19 espresso baseline). Listener cards use `background: var(--lamp), var(--card)` with `border: 1px solid var(--card-line)` and `box-shadow: var(--shadow-card)`; the lamp gradient sits on an opaque `--card`. Never semi-transparent. Before/after: `docs/design/before-after/listener-lamplight.png`.
+Listener and admin share one card: `background: var(--lamp), var(--card)` with `border: 1px solid var(--card-line)` and `box-shadow: var(--shadow-card)`. Admin panels (`.a-panel`, `.a-station-card`) use `var(--lamp-soft)` instead of `var(--lamp)` because they hold small text. The lamp gradient sits on an opaque `--card`; never semi-transparent. `--surface` (#251E19) stays for what sits inside or beside a card. Before/after: `docs/design/before-after/listener-lamplight.png` (listener) and `admin-lamplight.png` (admin cards and segment icons).
 ```css
 .card {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  background: var(--lamp), var(--card);   /* admin panels: var(--lamp-soft), var(--card) */
+  border: 1px solid var(--card-line);
+  box-shadow: var(--shadow-card);
+  border-radius: var(--radius-lg);
   padding: 20px;
 }
 ```
@@ -765,19 +767,22 @@ All semantic states must pair a color with a **shape**: checkmark (✓), triangl
 |-------|------|
 | Admin | `mammamiradio/web/templates/admin.html` |
 | Listener | `mammamiradio/web/templates/listener.html` |
-| Logo SVG | `mammamiradio/assets/logo.svg` (canonical vector source, variant G: classic radio with Italian flag stripe and sound waves) |
-| Favicon | `mammamiradio/web/static/favicon.svg` (byte-for-byte copy of the logo, enforced by `tests/web/test_route_smoke.py`; browser fallback route `/favicon.ico`) |
+| Logo SVG | `mammamiradio/assets/logo.svg` (canonical vector source: the classic radio, flag stripe in `--flag-*` colours, sound waves). The one brand mark; there is no separate disc icon |
+| App icons | `mammamiradio/web/static/icon-192.svg` / `icon-512.svg` (small radio: cabinet, flag, speaker, knob, antenna; used below 64px in the listener nav, footer and cover fallback) and `icon-maskable.svg` (the small radio inside the launcher safe zone) |
+| Favicon | `mammamiradio/web/static/favicon.svg` (byte-for-byte copy of the small radio `icon-192.svg`, enforced by `tests/web/test_route_smoke.py`; the full logo turns to mud at 16px; browser fallback route `/favicon.ico`) |
 | Hero banner / social card | `docs/banner.png` and `docs/social-card.png` (matching 1280×640 README hero and social preview) |
 | Hero composite template | `docs/hero-composite.html` (regeneration instructions in its comment header) |
 | HA add-on icon | `ha-addon/mammamiradio/icon.png` (256px) |
 | HA logo | `ha-addon/mammamiradio/logo.png` (512px) |
 
-To regenerate HA add-on PNGs from SVG:
+To refresh every copy of the mark (static favicon, explainer copies, HA add-on and integration PNGs) after changing `logo.svg` or `icon-192.svg`:
 
 ```bash
-cairosvg mammamiradio/assets/logo.svg -o ha-addon/mammamiradio/icon.png -W 256 -H 256
-cairosvg mammamiradio/assets/logo.svg -o ha-addon/mammamiradio/logo.png -W 512 -H 512
+python scripts/sync_brand_assets.py          # needs cairosvg
+python scripts/sync_brand_assets.py --check  # what the test runs; no cairosvg needed
 ```
+
+The script records the logo and PNG hashes in `docs/design/brand-assets-hashes.json`, so a logo change without fresh PNGs fails the test. Each PNG is rendered with `--output-width`/`--output-height` (256px icons, 512px logos); `-W`/`-H` only set the parent container.
 
 The hero banner and social card composite a warm Home Assistant-native room background with Playfair italic typography and the "La Casa Ti Ascolta" overlay. The temporary background image (`banner-bg.png`) is generated externally and not committed to git.
 
@@ -798,3 +803,4 @@ The hero banner and social card composite a warm Home Assistant-native room back
 | 2026-09-06 | The admin live deck's sticky backdrop is state-driven, and deviates from the sticky-nav treatment in two named ways | The deck sits where the Sun Glow atmosphere is warmest, so the flat `var(--bg)` fill it used to paint permanently stamped a hard-edged rectangle over the glow and grain, measured as a 17/255 step at its bottom edge. It is now transparent at rest and opaque only while pinned. Two deviations from the listener sticky-nav spec, both measured: (1) no `backdrop-filter: blur(12px)`, because behind the admin deck it is espresso on espresso, and blurred vs flat differed by 6/255, which does not pay for a compositing layer on a 271px element that repaints every scroll frame; the blur keeps earning its place on the listener page, where artwork and the brighter `--card*` surfaces pass underneath. (2) no 1px `--line` bottom border, because the tab bar already ends in its own `--line-strong` rule 16px above the deck's edge, so the hairline rendered as a railroad track; the pinned cue is `box-shadow: 0 6px 16px -12px rgba(0,0,0,.85)` instead, which reads as elevation without a competing line. The fill is excluded from the `transition`: the tab bar has no background of its own, so a cross-faded fill would let the page scroll through the tab row for the length of the fade. That narrows the bleed to each pin crossing instead of removing it. |
 | 2026-12-16 | `docs/design/design-system-tokens.json` snapshots the Claude design system's tokens; a test compares it with `tokens.css` | The spec's radius line had drifted to 4/6/8/12px while `tokens.css` said 6/8/12/16px, and the design system is now where new looks are drafted. The snapshot makes drift a failing test: names and values must match `tokens.css`, design-only tokens are listed with a reason, and those the app writes inline are checked in the file that holds them. `tokens.css` stays authoritative. |
 | 2026-12-16 | Listener cards move to "lamplight": dark `--card` (#2A1C15) under a warm `--lamp` gradient, copper `--card-line`, `--shadow-card` | The brighter brown cards (#54453A / #6E5B49) read flat and muddy beside the dark stage, and dedica signatures sat at 3.4:1. The new card is the "bar at night" look chosen in design review. It sits ~1.1:1 against `--bg` (like admin `--surface` today), so the copper edge and lit top edge are load-bearing and must not be dropped. Admin is unchanged in this step. |
+| 2026-12-16 | Admin panels take the shared lamplight card with `--lamp-soft`; the rule "admin keeps `--surface`" is retired for cards | "One palette, two densities" and one component library across listener and admin. The admin got the same dark `--card`, copper edge and shadow, with the light turned down for small text. `--surface` / `--surface-strong` / `--line-strong` keep their protected values and remain the ground for tiles, toggle rows and controls inside a card. Segment badges show a Lucide icon instead of the ♪ / 🎙 / [Ad] / [!] glyphs. |

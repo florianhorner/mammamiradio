@@ -638,7 +638,7 @@ def test_now_type_status_does_not_mark_stopped_or_skipping_ready() -> None:
     assert "ty.className=typeStatus.cls" in update_now
     assert "ty.setAttribute('aria-label',typeStatus.ariaLabel)" in update_now
     # label must not include the segment glyph (no double-glyph with ::before)
-    assert "segmentBadge(typeKey)" in block  # badge used for text content (glyph+text)
+    assert "segmentBadge(typeKey)" in block  # badge text is the word only; the icon comes from CSS
     assert "segmentBadge" not in update_now.replace("nowTypeStatus", "")
 
 
@@ -961,3 +961,71 @@ def test_ready_listener_request_cannot_be_marked_done_before_dedication() -> Non
     assert "lrMarkHandled" not in html
     assert "action:'handled'" not in html
     assert "{id}" in dismissed
+
+
+_SEGMENT_ICON_TYPES = ("music", "banter", "ad", "news_flash", "station_id", "sweeper", "time_check")
+
+
+def _admin_rule(html: str, selector: str) -> str:
+    """Body of the rule whose selector list ends with ``selector``."""
+    match = re.search(rf"{re.escape(selector)}\s*\{{([^}}]*)\}}", html)
+    assert match, f"admin.html has no rule for {selector}"
+    return match.group(1)
+
+
+def test_segment_badges_are_word_only_with_css_icons() -> None:
+    """Segment badges carry the type as a word; the Lucide icon is a CSS mask.
+
+    The old ♪ / 🎙 / [Ad] / [!] glyphs rendered differently per device and the
+    news "[!]" read as a warning. Every segment type the station airs has an icon,
+    and the icon keeps its distance from the word in inline and flex contexts.
+    """
+    html = _read_admin_html()
+    assert "function segmentBadge(type){return segmentText(type)}" in html
+    assert "SEGMENT_GLYPH" not in html
+    for seg in _SEGMENT_ICON_TYPES:
+        assert f".segment-inline.segment-{seg}::before {{ --seg-ic: url(" in html, f"{seg} badge needs an icon rule."
+    icon = _admin_rule(html, ".segment-inline.segment-time_check::before")
+    for decl in ('content: ""', "background: currentColor", "var(--seg-ic, none)", "margin-right: 0.5em"):
+        assert decl in icon, f"segment icon rule must keep {decl!r}"
+    layout = _admin_rule(html, ".segment-inline.segment-time_check")
+    assert "display: inline-flex" in layout and "gap: 0" in layout, "spacing lives on the icon, not on gap."
+    selectors = html[: html.index(icon)].rsplit("}", 1)[1]
+    for seg in _SEGMENT_ICON_TYPES:
+        assert f".segment-inline.segment-{seg}::before" in selectors, f"{seg} icon is missing the shared icon rule."
+
+
+def test_admin_cards_are_lamplight_with_readable_labels() -> None:
+    """Admin panels and the station card use the shared card with the soft lamp.
+
+    Inside them --muted is swapped for --muted-on-card, which holds 4.5:1 where
+    the lamp is brightest; plain --muted measured 3.9:1 there.
+    """
+    html = _read_admin_html()
+    for selector in (".a-panel", ".a-station-card"):
+        body = _admin_rule(html, f"\n{selector}")
+        assert "background: var(--lamp-soft), var(--card)" in body, f"{selector} must use the soft lamp card."
+        assert "border: 1px solid var(--card-line)" in body, f"{selector} keeps the copper edge."
+        assert "box-shadow: var(--shadow-card)" in body, f"{selector} keeps the lit top edge."
+    assert ".a-panel, .a-station-card { --muted: var(--muted-on-card); }" in html
+    tokens = (REPO_ROOT / "mammamiradio" / "web" / "static" / "tokens.css").read_text(encoding="utf-8")
+    muted = re.search(r"--muted-on-card:\s*(#[0-9A-Fa-f]{6})", tokens)
+    card = re.search(r"--card:\s*(#[0-9A-Fa-f]{6})", tokens)
+    lamp = re.search(r"--lamp-soft:\s*radial-gradient\([^,]+,\s*rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)", tokens)
+    assert muted and card and lamp
+
+    def rgb(hex_value: str) -> tuple[int, ...]:
+        return tuple(int(hex_value[i : i + 2], 16) for i in (1, 3, 5))
+
+    def luminance(colour: tuple[float, ...]) -> float:
+        def channel(c: float) -> float:
+            c /= 255
+            return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+        r, g, b = (channel(c) for c in colour)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    alpha = float(lamp.group(4))
+    lit = tuple(b + alpha * (int(c) - b) for b, c in zip(rgb(card.group(1)), lamp.group(1, 2, 3), strict=True))
+    hi, lo = sorted((luminance(rgb(muted.group(1))), luminance(lit)), reverse=True)
+    assert (hi + 0.05) / (lo + 0.05) >= 4.5, "--muted-on-card must hold 4.5:1 under the brightest lamp."
