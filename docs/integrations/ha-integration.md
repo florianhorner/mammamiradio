@@ -240,9 +240,9 @@ Two things to expect:
 ## Home context and local records
 
 Home sharing is separate from the HA connection and entity publishing. Fresh
-3.0.0 installations share only daylight and one weather source after a preview
-and explicit consent. Wider compatibility behavior and the next update's
-private-profile check are described in the [add-on upgrade note](../../ha-addon/mammamiradio/DOCS.md#upgrade-note-next-update-not-part-of-300).
+installations (3.0.0 and later) share only daylight and one weather source after a preview
+and explicit consent. Wider compatibility behavior and the 3.1.0
+private-profile check are described in the [add-on upgrade note](../../ha-addon/mammamiradio/DOCS.md#upgrade-note-310-not-part-of-300).
 
 For verified broader Home access, sensitive domains and attributes are filtered
 before prompts. Optional label generation can send non-sensitive entity names
