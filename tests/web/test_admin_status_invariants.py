@@ -638,7 +638,7 @@ def test_now_type_status_does_not_mark_stopped_or_skipping_ready() -> None:
     assert "ty.className=typeStatus.cls" in update_now
     assert "ty.setAttribute('aria-label',typeStatus.ariaLabel)" in update_now
     # label must not include the segment glyph (no double-glyph with ::before)
-    assert "segmentBadge(typeKey)" in block  # badge used for text content (glyph+text)
+    assert "segmentBadge(typeKey)" in block  # badge text is the word only; the icon comes from CSS
     assert "segmentBadge" not in update_now.replace("nowTypeStatus", "")
 
 
@@ -961,3 +961,20 @@ def test_ready_listener_request_cannot_be_marked_done_before_dedication() -> Non
     assert "lrMarkHandled" not in html
     assert "action:'handled'" not in html
     assert "{id}" in dismissed
+
+
+def test_segment_badges_are_word_only_with_css_icons() -> None:
+    """Segment badges carry the type as a word; the Lucide icon is a CSS mask.
+
+    The old ♪ / 🎙 / [Ad] / [!] glyphs rendered differently per device and the
+    news "[!]" read as a warning.
+    """
+    html = _read_admin_html()
+    assert "function segmentBadge(type){return segmentText(type)}" in html
+    assert "SEGMENT_GLYPH" not in html
+    for glyph in ("'\u266a'", "'\U0001f399'", "'[Ad]'", "'[!]'"):
+        assert glyph.encode().decode("unicode_escape") not in html.split("function segmentBadge", 1)[1][:200]
+    for seg in ("music", "banter", "ad", "news_flash"):
+        assert f".segment-inline.segment-{seg}::before {{ --seg-ic: url(" in html, f"{seg} badge needs an icon rule."
+    spacing = html[html.index(".segment-inline.segment-music,\n.segment-inline.segment-banter,") :]
+    assert "display: inline-flex; align-items: center; gap: 4px;" in spacing.split("}", 1)[0]

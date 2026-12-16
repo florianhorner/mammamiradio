@@ -307,9 +307,10 @@ All of the above collapse under `prefers-reduced-motion` (paired CSS `animation:
 Listener and admin share one card: `background: var(--lamp), var(--card)` with `border: 1px solid var(--card-line)` and `box-shadow: var(--shadow-card)`. Admin panels (`.a-panel`, `.a-station-card`) use `var(--lamp-soft)` instead of `var(--lamp)` because they hold small text. The lamp gradient sits on an opaque `--card`; never semi-transparent. `--surface` (#251E19) stays for what sits inside or beside a card.
 ```css
 .card {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  background: var(--lamp), var(--card);   /* admin panels: var(--lamp-soft), var(--card) */
+  border: 1px solid var(--card-line);
+  box-shadow: var(--shadow-card);
+  border-radius: var(--radius-lg);
   padding: 20px;
 }
 ```

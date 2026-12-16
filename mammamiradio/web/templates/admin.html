@@ -1005,6 +1005,12 @@ input[type="range"]:focus-visible {
   white-space: nowrap;
 }
 .segment-inline { color: var(--muted); }
+/* Every badge view (programme, archive, live console, production feed) puts
+   the type icon and its word side by side with the same gap. */
+.segment-inline.segment-music,
+.segment-inline.segment-banter,
+.segment-inline.segment-ad,
+.segment-inline.segment-news_flash { display: inline-flex; align-items: center; gap: 4px; }
 .segment-inline.segment-music { color: var(--seg-music-text); }
 .segment-inline.segment-banter { color: var(--seg-banter); }
 .segment-inline.segment-ad { color: var(--seg-ad); } /* dedicated ad token — distinct from --warning (degraded) */
