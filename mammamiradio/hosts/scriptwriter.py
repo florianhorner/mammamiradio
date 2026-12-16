@@ -18,7 +18,7 @@ import re
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import cycle, pairwise
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -41,9 +41,11 @@ from mammamiradio.core.models import (
     SegmentType,
     StationState,
     Track,
+    known_track_artist,
     listener_request_force_revision,
     listener_request_pin_revision,
 )
+from mammamiradio.core.song_identity import split_title_feature_credit
 from mammamiradio.home.authorization import HomeAuthorization
 from mammamiradio.hosts.ad_creative import (
     _FORMAT_ROLES,
@@ -99,6 +101,7 @@ from mammamiradio.hosts.prompt_world import (
 from mammamiradio.hosts.relationship import select_exchange_shape
 from mammamiradio.hosts.station_name_guard import sanitize_spoken_station_name
 from mammamiradio.hosts.transitions import (
+    _contains_track_credit,
     _massage_transition_text,
     _transition_stem,
     _transition_stock_copy,
@@ -494,6 +497,7 @@ class BanterCommit:
     exchange_shape_id: str | None = None
     exchange_shape_skip_reason: str | None = None
     exchange_lore_id: str | None = None
+    restore_air_next_directive: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
 
     def apply_queue_acceptance(self, state: StationState) -> None:
         """Apply synchronous mutations at the successful queue boundary."""
@@ -541,6 +545,7 @@ def _banter_commit(
     exchange_shape_id: str | None = None,
     exchange_shape_skip_reason: str | None = None,
     exchange_lore_id: str | None = None,
+    restore_air_next_directive: Callable[[], bool] | None = None,
 ) -> BanterCommit | ListenerRequestCommit | None:
     if (
         heading_announcement is None
@@ -553,6 +558,7 @@ def _banter_commit(
         and exchange_shape_id is None
         and exchange_shape_skip_reason is None
         and exchange_lore_id is None
+        and restore_air_next_directive is None
     ):
         return listener_request
     return BanterCommit(
@@ -567,6 +573,7 @@ def _banter_commit(
         exchange_shape_id=exchange_shape_id,
         exchange_shape_skip_reason=exchange_shape_skip_reason,
         exchange_lore_id=exchange_lore_id,
+        restore_air_next_directive=restore_air_next_directive,
     )
 
 
@@ -1751,18 +1758,19 @@ def _sanitize_prompt_data(text: str, max_len: int = 80) -> str:
     return text
 
 
-async def _load_song_cues_for_current_track(
-    state: StationState,
+def _music_history(state: StationState, playback_tracks: tuple[Track, ...] | None) -> tuple[Track, ...]:
+    """Use the operator break's audible history when supplied, including an empty one."""
+    return tuple(state.played_tracks) if playback_tracks is None else playback_tracks
+
+
+async def _load_song_cues(
+    last_track: Track | None,
     config: StationConfig,
     *,
     limit: int,
 ) -> list[dict]:
     """Load structured cues for the most recently played track, if any."""
-    if not state.played_tracks:
-        return []
-
-    last_track = list(state.played_tracks)[-1]
-    if not last_track.youtube_id:
+    if last_track is None or not last_track.youtube_id:
         return []
 
     try:
@@ -2635,6 +2643,41 @@ def _retire_disabled_home_directive(state: StationState, config: StationConfig) 
 PACKAGED_BANTER_DIRECTION_MAX_CHARS = 2000
 
 
+def _consume_banter_directive(
+    state: StationState, config: StationConfig, submission_guard: Callable[[], bool] | None
+) -> Callable[[], bool]:
+    """Consume the one-shot, retaining a private, conditional return of its original receipt."""
+    directive = state.ha_pending_directive
+    source = state.ha_pending_directive_source
+    moment_id = state.ha_pending_directive_moment_id
+    home_generation = state.home_context_policy_generation
+    state.ha_pending_directive = state.ha_pending_directive_source = state.ha_pending_directive_moment_id = ""
+    state.banter_directive_revision += 1
+    revision = state.banter_directive_revision
+
+    def restore() -> bool:
+        if state.ha_pending_directive or state.banter_directive_revision != revision:
+            return False
+        if source not in {"operator", "skip_bit"}:
+            if (
+                not config.homeassistant.enabled
+                or not config.homeassistant.context_enabled
+                or state.home_context_policy_generation != home_generation
+            ):
+                return False
+            try:
+                if submission_guard is not None and not submission_guard():
+                    return False
+            except Exception:
+                return False
+        state.ha_pending_directive = directive
+        state.ha_pending_directive_source = source
+        state.ha_pending_directive_moment_id = moment_id
+        return True
+
+    return restore
+
+
 async def write_banter(
     state: StationState,
     config: StationConfig,
@@ -2645,6 +2688,7 @@ async def write_banter(
     companionship_context: CompanionshipPromptContext | None = None,
     include_listener_request: bool = True,
     submission_guard: Callable[[], bool] | None = None,
+    playback_tracks: tuple[Track, ...] | None = None,
     packaged_context: Literal["evergreen", "exact_track"] | None = None,
     creative_direction: str | None = None,
     require_generated: bool = False,
@@ -2670,6 +2714,8 @@ async def write_banter(
         raise ValueError("exact packaged banter requires exactly one played track")
     if creative_direction and packaged_context is None:
         raise ValueError("creative_direction applies only to packaged banter authoring")
+    if creative_direction and len(creative_direction) > PACKAGED_BANTER_DIRECTION_MAX_CHARS:
+        raise ValueError(f"creative direction exceeds {PACKAGED_BANTER_DIRECTION_MAX_CHARS} characters")
     # Packaged authoring must never bake live listener dedications into permanent audio.
     if packaged_context is not None:
         include_listener_request = False
@@ -2696,37 +2742,38 @@ async def write_banter(
         )
         return [DialogueLine(host, fallback)], None
 
-    recent = [_sanitize_prompt_data(t.display) for t in list(state.played_tracks)[-3:]]
+    tracks = _music_history(state, playback_tracks)
+    last_track = tracks[-1] if tracks else None
+    recent = [_sanitize_prompt_data(t.display) for t in tracks[-3:]]
     jokes = [] if packaged_context is not None else list(state.running_jokes)[-3:] if state.running_jokes else []
 
     # Track memory — per-track song cues + legacy operator rules
     track_rules_block = ""
-    if packaged_context is None:
-        cues = await _load_song_cues_for_current_track(state, config, limit=5)
-        if cues and state.played_tracks:
-            last_track = list(state.played_tracks)[-1]
-            cue_lines = []
-            for c in cues:
-                label = c["type"]
-                text = _sanitize_prompt_data(c["text"])
-                session = c.get("session")
-                session_note = f" (session {session})" if session else ""
-                cue_lines.append(f"- [{label}] {text}{session_note}")
-            cues_text = "\n".join(cue_lines)
-            track_rules_block = (
-                f"\nTRACK MEMORY for {_sanitize_prompt_data(last_track.display)}:\n"
-                f"{cues_text}\n"
-                "Weave at least one of these into the banter naturally.\n"
-            )
-            # Bump usage so last_used_at advances and ordering stays meaningful
-            try:
-                from mammamiradio.playlist.song_cues import bump_usage
+    # Packaged/timeless authoring never carries live per-track memory.
+    cues = [] if packaged_context is not None else await _load_song_cues(last_track, config, limit=5)
+    if cues and last_track is not None:
+        cue_lines = []
+        for c in cues:
+            label = c["type"]
+            text = _sanitize_prompt_data(c["text"])
+            session = c.get("session")
+            session_note = f" (session {session})" if session else ""
+            cue_lines.append(f"- [{label}] {text}{session_note}")
+        cues_text = "\n".join(cue_lines)
+        track_rules_block = (
+            f"\nTRACK MEMORY for {_sanitize_prompt_data(last_track.display)}:\n"
+            f"{cues_text}\n"
+            "Weave at least one of these into the banter naturally.\n"
+        )
+        # Bump usage so last_used_at advances and ordering stays meaningful
+        try:
+            from mammamiradio.playlist.song_cues import bump_usage
 
-                db_path = config.cache_dir / "mammamiradio.db"
-                for c in cues:
-                    await bump_usage(db_path, last_track.youtube_id, c["type"])
-            except Exception:
-                logger.warning("Failed to bump song cue usage", exc_info=True)
+            db_path = config.cache_dir / "mammamiradio.db"
+            for c in cues:
+                await bump_usage(db_path, last_track.youtube_id, c["type"])
+        except Exception:
+            logger.warning("Failed to bump song cue usage", exc_info=True)
 
     host_names = {h.name: h for h in config.hosts}
     host_names_ci = {h.name.casefold(): h for h in config.hosts}
@@ -2916,7 +2963,8 @@ specific person has arrived, returned, tuned in, or is being identified.
         or raw_pending_directive_source in {"ha", "timer"}
         or raw_pending_directive_source.startswith("ha:")
     )
-    if directive_is_home and not home_context_enabled:
+    # Packaged/timeless authoring never reads or consumes a live one-shot directive.
+    if packaged_context is not None or (directive_is_home and not home_context_enabled):
         raw_pending_directive = ""
         raw_pending_directive_moment_id = ""
         raw_pending_directive_source = ""
@@ -2926,7 +2974,7 @@ specific person has arrived, returned, tuned in, or is being identified.
         bindings=(state.home_authorization or HomeAuthorization.narrow()).bindings,
     )
     pending_directive = _sanitize_prompt_data(raw_pending_directive, max_len=300)
-    consumed_pending_directive = False
+    restore_directive = None
     if pending_directive:
         reactive_block = f"""
 HIGH PRIORITY — HOME EVENT DIRECTIVE:
@@ -2948,10 +2996,7 @@ Make this the focus of this banter break. It happened just now — react natural
             or state.urgent_interrupt_force_next_revision is not None
         )
         if not is_interrupt:
-            state.ha_pending_directive = ""
-            state.ha_pending_directive_moment_id = ""
-            state.ha_pending_directive_source = ""
-            consumed_pending_directive = True
+            restore_directive = _consume_banter_directive(state, config, submission_guard)
 
     # Record Hunt narration has its own one-shot slot. It is planned after the
     # higher-priority prompt opportunities below, so it never clobbers a real
@@ -2962,7 +3007,9 @@ Make this the focus of this banter break. It happened just now — react natural
     raw_heading_narration_kind = state.heading_pending_narration_kind
     raw_heading = state.heading
     raw_heading_announcement_id = raw_heading.id if raw_heading is not None else ""
-    heading_announcement = _sanitize_prompt_data(raw_heading_announcement, max_len=120)
+    heading_announcement = (
+        "" if packaged_context is not None else _sanitize_prompt_data(raw_heading_announcement, max_len=120)
+    )
 
     # Listener request injection
     if include_listener_request and chaos_subtype is None:
@@ -2974,7 +3021,12 @@ Make this the focus of this banter break. It happened just now — react natural
     release_beat_schema = ""
     release_beat_commit: ReleaseBeatBanterCommit | None = None
     release_campaign = getattr(state, "release_campaign", None)
-    if companionship_context is None and chaos_subtype is None and release_campaign is not None:
+    if (
+        packaged_context is None
+        and companionship_context is None
+        and chaos_subtype is None
+        and release_campaign is not None
+    ):
         try:
             release_offer = release_campaign.begin_attempt()
         except Exception:
@@ -3173,11 +3225,9 @@ GUEST HOST GATE:
             "audience reaction, or any other sonic characteristic.\n"
         )
     else:
-        predecessor_line = recent if recent else "opening of the show"
+        predecessor_line = recent or ("no recent song" if playback_tracks is not None else "opening of the show")
 
     if creative_direction:
-        if len(creative_direction) > PACKAGED_BANTER_DIRECTION_MAX_CHARS:
-            raise ValueError(f"creative direction exceeds {PACKAGED_BANTER_DIRECTION_MAX_CHARS} characters")
         packaged_direction_block += (
             "\nPACKAGED EDITORIAL DIRECTION:\n"
             + _sanitize_prompt_data(creative_direction, max_len=PACKAGED_BANTER_DIRECTION_MAX_CHARS)
@@ -3448,9 +3498,8 @@ Return JSON:
         memory_extraction_commit: MemoryExtractionCommit | None = None
         if persona_store and persona_block:
             known_yt = ""
-            if state.played_tracks:
-                _last_track = list(state.played_tracks)[-1]
-                known_yt = getattr(_last_track, "youtube_id", "") or ""
+            if last_track is not None:
+                known_yt = getattr(last_track, "youtube_id", "") or ""
             memory_extraction_commit = MemoryExtractionCommit(
                 script_lines=[{"host": line.host.name, "text": line.text} for line in result],
                 persona_context=persona_ctx,
@@ -3517,6 +3566,7 @@ Return JSON:
             exchange_shape_id=exchange_shape_id,
             exchange_shape_skip_reason=exchange_shape_skip_reason,
             exchange_lore_id=exchange_lore_id,
+            restore_air_next_directive=restore_directive if playback_tracks is not None else None,
         )
 
     except asyncio.CancelledError:
@@ -3541,28 +3591,8 @@ Return JSON:
         # lines would air wearing the moment's id and mint a false "aired"
         # receipt (pre-ship coverage audit, P0).
         state.last_banter_ritual_moment_id = ""
-        submission_revoked = False
-        if submission_guard is not None:
-            try:
-                submission_revoked = not submission_guard()
-            except Exception:
-                # A broken privacy predicate cannot authorize restoration.
-                submission_revoked = True
-        restore_source_is_explicit_non_home = raw_pending_directive_source in {"operator", "skip_bit"}
-        restore_pending_directive = not submission_revoked or restore_source_is_explicit_non_home
-        if consumed_pending_directive and not state.ha_pending_directive and restore_pending_directive:
-            state.ha_pending_directive = raw_pending_directive
-            # The receipt id travels with the directive in both directions: a
-            # failed generation restores both, so the elected row is never
-            # orphaned — it airs with the retry instead.
-            state.ha_pending_directive_moment_id = raw_pending_directive_moment_id
-            state.ha_pending_directive_source = raw_pending_directive_source
-        elif consumed_pending_directive and submission_revoked and not restore_source_is_explicit_non_home:
-            # A Home privacy cutover can race the fallback path after this
-            # iteration consumed its one-shot.  Empty/HA/timer sources are Home
-            # owned and must stay retired across the next producer iteration;
-            # only explicit operator/skip-bit work survives the cutover.
-            logger.info("Discarded consumed Home directive after submission revocation")
+        if restore_directive is not None:
+            restore_directive()
         if heading_announcement_commit is not None and raw_heading is not None:
             current_heading = state.heading
             if current_heading is not None and current_heading.id == raw_heading.id:
@@ -3601,6 +3631,8 @@ Return JSON:
 async def repair_banter_without_listener_context(
     state: StationState,
     config: StationConfig,
+    *,
+    playback_tracks: tuple[Track, ...] | None = None,
 ) -> list[DialogueLine] | None:
     """Make one bounded, identity-free repair after a final truth violation.
 
@@ -3614,10 +3646,10 @@ async def repair_banter_without_listener_context(
     hosts = _regular_hosts(config)
     fallback_host = hosts[0] if hosts else HostPersonality(name="Host", voice="en-US-GuyNeural", style="")
     host_names = {host.name.casefold(): host for host in hosts}
-    recent = [_sanitize_prompt_data(track.display) for track in list(state.played_tracks)[-2:]]
+    recent = [_sanitize_prompt_data(track.display) for track in _music_history(state, playback_tracks)[-2:]]
     prompt = f"""Write a short two-host radio exchange in JSON.
 
-Recent music: {recent if recent else "the show opening"}
+Recent music: {recent or ("no recent song" if playback_tracks is not None else "the show opening")}
 Use only the station world, the music, and broad time-of-day context.
 Do not mention listeners, audience arrivals, tuning in, joining, returning,
 welcoming anyone back, or identifying who is listening. Aggregate phrases such
@@ -3943,6 +3975,8 @@ async def write_news_flash(
     category: str | None = None,
     callback_gag: str | None = None,
     submission_guard: Callable[[], bool] | None = None,
+    *,
+    playback_tracks: tuple[Track, ...] | None = None,
 ) -> tuple[HostPersonality, str, str]:
     """Generate an absurd news/traffic/sports flash bulletin with Italian station character.
 
@@ -3991,7 +4025,7 @@ async def write_news_flash(
             f"<weather_data>\nReal local forecast: {real_weather}{mood_line}\n</weather_data>\n"
         )
 
-    recent_tracks = [_sanitize_prompt_data(t.display) for t in list(state.played_tracks)[-3:]]
+    recent_tracks = [_sanitize_prompt_data(t.display) for t in _music_history(state, playback_tracks)[-3:]]
 
     host = _pick_news_flash_host(config, category)
 
@@ -4000,7 +4034,7 @@ async def write_news_flash(
 CATEGORY: {category}
 {cat_desc}{weather_context_block}
 
-Recent music: {recent_tracks if recent_tracks else "show just started"}{_callback_block(callback_gag)}
+Recent music: {recent_tracks or ("no recent song" if playback_tracks is not None else "show just started")}{_callback_block(callback_gag)}
 
 RULES:
 - Single host delivers this: {host.name} ({host.style})
@@ -4045,6 +4079,13 @@ Return JSON:
         return (host, _news_flash_fallback(config), category)
 
 
+def _named_back_announcement(title: str, artist: str, config: StationConfig) -> str:
+    """A model-independent track credit for the actual playback boundary."""
+    if _spoken_fallback_language(config) == "it":
+        return f"Avete appena ascoltato «{title}»" + (f" di {artist}." if artist else ".")
+    return f"That was “{title}”" + (f" by {artist}." if artist else ".")
+
+
 async def write_transition(
     state: StationState,
     config: StationConfig,
@@ -4052,6 +4093,8 @@ async def write_transition(
     style: str | None = None,
     song_cues: list[dict] | None = None,
     role: str | None = None,
+    *,
+    playback_tracks: tuple[Track, ...] | None = None,
 ) -> tuple[HostPersonality, str, str | None]:
     """Generate a short host transition line to talk over the end of a song.
 
@@ -4070,14 +4113,25 @@ async def write_transition(
     - ``"react"`` — explicitly use the default react-to-the-song style
 
     Omit ``song_cues`` or pass ``None`` to auto-load cues for the current track.
-    Pass ``[]`` explicitly to suppress cue loading.
+    With ``playback_tracks``, cue lookup follows the audible song even if
+    render-ahead cues were supplied. Pass ``[]`` to suppress cues in either mode.
     """
+    tracks = _music_history(state, playback_tracks)
+    last_track = tracks[-1] if tracks else None
+    fallback: tuple[str, str | None] = (_transition_fallback_text(config, next_segment), None)
+    title = artist = ""
+    if playback_tracks is not None:
+        if last_track is None or not last_track.title.strip():
+            return (random.choice(_regular_hosts(config)), *fallback)
+        credit = split_title_feature_credit(last_track.title)
+        title = credit[0] if credit else last_track.title.strip()
+        artist = known_track_artist(last_track.artist, last_track.source)
+        fallback = (_named_back_announcement(title, artist, config), last_track.cache_key)
     if not has_script_llm(config):
-        host = random.choice(_regular_hosts(config))
-        return (host, _transition_fallback_text(config, next_segment), None)
+        return (random.choice(_regular_hosts(config)), *fallback)
 
-    if song_cues is None:
-        song_cues = await _load_song_cues_for_current_track(state, config, limit=3)
+    if song_cues is None or (playback_tracks is not None and song_cues):
+        song_cues = await _load_song_cues(last_track, config, limit=3)
 
     # Auto-select style: exclaim 10% / echo 10% / react 80% (cues); echo 20% / react 80% (no cues)
     if style is None:
@@ -4089,8 +4143,17 @@ async def write_transition(
         else:
             style = "react"
 
-    current = _sanitize_prompt_data(state.played_tracks[-1].display) if state.played_tracks else "the opening"
-    played_track_ref = state.played_tracks[-1].cache_key if state.played_tracks else None
+    current = _sanitize_prompt_data(last_track.display) if last_track is not None else "the opening"
+    played_track_ref = last_track.cache_key if last_track is not None else None
+    back_announce = ""
+    if playback_tracks is not None:
+        if not artist:
+            current = _sanitize_prompt_data(title)
+        credit_instruction = "and artist" if artist else "only; no artist is known"
+        back_announce = (
+            f"\nName the song just heard in the opening clause with its exact title {credit_instruction}, then pivot. "
+            "Never translate the title or guess a performer."
+        )
     host = random.choice(_regular_hosts(config))
     recent_texts = list(state.recent_transition_texts)[-4:]
     recent_openers = [_transition_stem(text) for text in recent_texts if text]
@@ -4124,7 +4187,7 @@ async def write_transition(
     prompt = f"""Write a SHORT transition line for {host.name} to say OVER the end of the current song.
 This plays while the music is fading out — the classic radio DJ move.
 
-Just finished playing: {current}
+Just finished playing: {current}{back_announce}
 What's next: {hint}
 Time context: {time_hint}
 {cues_block}
@@ -4156,7 +4219,7 @@ Return JSON:
         raw_text = data.get("text")
         if not isinstance(raw_text, str) or not _transition_text_usable(raw_text):
             logger.warning("Transition response was unusable; using deterministic stock copy")
-            return (host, _transition_fallback_text(config, next_segment), None)
+            return (host, *fallback)
         text = _massage_transition_text(
             raw_text,
             next_segment,
@@ -4165,17 +4228,20 @@ Return JSON:
         )
         if not _transition_text_usable(text):
             logger.warning("Massaged transition response was unusable; using deterministic stock copy")
-            return (host, _transition_fallback_text(config, next_segment), None)
+            return (host, *fallback)
         if not _normal_mode_language_ok([text], config, surface="transition"):
             state.language_guard_failures += 1
             logger.warning("Massaged transition failed final Normal Mode language check; using stock copy")
-            return (host, _transition_fallback_text(config, next_segment), None)
+            return (host, *fallback)
+        if playback_tracks is not None and not _contains_track_credit(text, title, artist):
+            logger.info("Air-next transition omitted the literal track credit; using the playback title and artist")
+            return (host, *fallback)
         logger.info("Generated transition: %s", text[:50])
         return (host, text, played_track_ref)
 
     except Exception as e:
         logger.error("Transition generation failed: %s", e)
-        return (host, _transition_fallback_text(config, next_segment), None)
+        return (host, *fallback)
 
 
 async def write_ad(
@@ -4189,6 +4255,8 @@ async def write_ad(
     callback_gag: str | None = None,
     submission_guard: Callable[[], bool] | None = None,
     require_generated: bool = False,
+    *,
+    playback_tracks: tuple[Track, ...] | None = None,
 ) -> AdScript:
     """Generate a structured fictional ad script for one brand with role-based voices.
 
@@ -4223,7 +4291,7 @@ async def write_ad(
         else ["(nessuna pubblicità ancora)"]
     )
 
-    recent_tracks = [_sanitize_prompt_data(t.display) for t in list(state.played_tracks)[-3:]]
+    recent_tracks = [_sanitize_prompt_data(t.display) for t in _music_history(state, playback_tracks)[-3:]]
 
     # Find same-brand history for campaign arcs
     same_brand_ads = [e.summary for e in state.ad_history if e.brand == brand.name][-3:]
@@ -4376,7 +4444,7 @@ IMPORTANT: These are NOT radio hosts. These are separate commercial voices.
 Recent ads from OTHER brands that aired (you may cleverly reference or mock these):
 {chr(10).join(recent_ads)}
 
-Recently played music: {recent_tracks if recent_tracks else "show just started"}{_callback_block(callback_gag)}
+Recently played music: {recent_tracks or ("no recent song" if playback_tracks is not None else "show just started")}{_callback_block(callback_gag)}
 {ad_ha_block}
 
 RULES:

@@ -44,13 +44,15 @@ def settle_listener_request_queue_dependencies(
     survivors: list[Segment],
     *,
     state: StationState,
+    release_links: bool = True,
 ) -> tuple[list[Segment], list[Segment]]:
     """Settle admitted music whose still-queued dedication was discarded.
 
     Request-exclusive music follows its removed announcement out of the queue.
     A same-recording pin borrowed from a newer operator remains queued, but loses
     the older request's admission/link metadata so it cannot masquerade as that
-    dedication or bypass a later listener reservation.
+    dedication or bypass a later listener reservation. A preview can select
+    the same survivors without changing their links.
     """
     linked_dedication_ids = {
         str(segment.metadata.get(LISTENER_REQUEST_DEDICATION_QUEUE_ID_KEY) or "")
@@ -87,9 +89,10 @@ def settle_listener_request_queue_dependencies(
         if metadata.get(LISTENER_REQUEST_HANDOFF_EXCLUSIVE_KEY):
             dropped.append(segment)
             continue
-        state.release_listener_request_admitted_reservation(segment)
-        for key in LISTENER_REQUEST_INTERNAL_METADATA_KEYS:
-            metadata.pop(key, None)
+        if release_links:
+            state.release_listener_request_admitted_reservation(segment)
+            for key in LISTENER_REQUEST_INTERNAL_METADATA_KEYS:
+                metadata.pop(key, None)
         kept.append(segment)
     return dropped, kept
 

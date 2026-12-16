@@ -134,7 +134,7 @@ def test_jamendo_chip_renders_the_human_word() -> None:
     body = _ADMIN_TEMPLATE.read_text(encoding="utf-8")
     chip = re.search(r"function jamendoStatusChip\(presentation\)\{(.*?)\n\}", body, re.DOTALL)
     assert chip is not None
-    assert "return mediaSourceStatusChip(presentation.state)" in chip.group(1)
+    assert "return mediaSourceStatusChip(presentation.state,presentation.chipWord)" in chip.group(1)
     assert "createTextNode(presentation.state)" not in chip.group(1)
     assert "'status: '+presentation.state" not in chip.group(1)
 

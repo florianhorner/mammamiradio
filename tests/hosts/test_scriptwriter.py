@@ -701,7 +701,7 @@ async def test_packaged_banter_excludes_live_home_and_listener_surfaces(config, 
 
     with (
         patch(
-            "mammamiradio.hosts.scriptwriter._load_song_cues_for_current_track",
+            "mammamiradio.hosts.scriptwriter._load_song_cues",
             new=AsyncMock(side_effect=AssertionError("packaged copy must not load song cues")),
         ),
         patch(
@@ -793,6 +793,62 @@ async def test_packaged_banter_rejects_overlong_creative_direction(config, state
     direction = "x" * (scriptwriter_module.PACKAGED_BANTER_DIRECTION_MAX_CHARS + 1)
     with pytest.raises(ValueError, match="creative direction exceeds"):
         await write_banter(state, config, packaged_context="evergreen", creative_direction=direction)
+
+
+@pytest.mark.asyncio
+async def test_packaged_banter_rejects_overlong_direction_before_provider_check(config, state):
+    direction = "x" * (scriptwriter_module.PACKAGED_BANTER_DIRECTION_MAX_CHARS + 1)
+    with (
+        patch("mammamiradio.hosts.scriptwriter.has_script_llm", return_value=False),
+        pytest.raises(ValueError, match="creative direction exceeds"),
+    ):
+        await write_banter(
+            state, config, packaged_context="evergreen", creative_direction=direction, require_generated=True
+        )
+    with (
+        patch("mammamiradio.hosts.scriptwriter.has_script_llm", return_value=False),
+        pytest.raises(ValueError, match="creative direction exceeds"),
+    ):
+        await write_banter(state, config, packaged_context="evergreen", creative_direction=direction)
+
+
+class _UnusedReleaseCampaign:
+    def begin_attempt(self):
+        raise AssertionError("packaged copy must not open a release beat attempt")
+
+
+@pytest.mark.asyncio
+async def test_packaged_banter_leaves_live_one_shot_slots_untouched(config, state):
+    config.party_mode = None
+    state.ha_pending_directive = "say the skip bit now"
+    state.ha_pending_directive_source = "operator"
+    state.ha_pending_directive_moment_id = "moment-1"
+    state.heading = Heading("h-test", "classic://italian/90s", "Anni '90", 1.0, "operator")
+    state.heading_pending_announcement = "Anni '90"
+    state.heading_pending_narration_kind = "hunt_start"
+    state.release_campaign = _UnusedReleaseCampaign()
+    captured = {}
+
+    async def _generate(**kwargs):
+        captured["prompt"] = kwargs["prompt"]
+        return _packaged_banter_response(config)
+
+    with patch(
+        "mammamiradio.hosts.scriptwriter._generate_json_response_with_language_guard",
+        new=_generate,
+    ):
+        await write_banter(state, config, packaged_context="evergreen", require_generated=True)
+
+    prompt = captured["prompt"]
+    assert "say the skip bit now" not in prompt
+    assert "HIGH PRIORITY" not in prompt
+    assert "RECORD HUNT" not in prompt
+    assert "<release_beat>" not in prompt
+    assert state.ha_pending_directive == "say the skip bit now"
+    assert state.ha_pending_directive_source == "operator"
+    assert state.ha_pending_directive_moment_id == "moment-1"
+    assert state.heading_pending_announcement == "Anni '90"
+    assert state.heading_pending_narration_kind == "hunt_start"
 
 
 @pytest.mark.asyncio
@@ -2584,6 +2640,41 @@ async def test_write_banter_restores_pending_directive_on_fallback(config, state
         result, _ = await write_banter(state, config)
 
     assert len(result) >= 2
+    assert state.ha_pending_directive == raw_directive
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "playback_tracks", [(), (Track(title="Piano", artist="Lina", duration_ms=180_000, spotify_id="p1"),)]
+)
+async def test_write_banter_air_next_keeps_directive_restorer_for_any_snapshot(config, state, playback_tracks):
+    """An empty Air Next snapshot can still go stale, so its retry needs the consumed directive back."""
+    config.homeassistant.enabled = True
+    config.homeassistant.context_enabled = True
+    raw_directive = "Mention the kitchen light."
+    state.ha_pending_directive = raw_directive
+    regulars = _regular_hosts(config)
+    response_json = json.dumps(
+        {
+            "lines": [
+                {"host": regulars[0].name, "text": "The kitchen light just came on, friends."},
+                {"host": regulars[1].name, "text": "Somebody is hungry, clearly."},
+            ],
+            "new_joke": None,
+        }
+    )
+    mock_cls = _mock_anthropic_response(response_json)
+
+    with (
+        patch("mammamiradio.hosts.scriptwriter._anthropic_client", None),
+        patch("mammamiradio.hosts.scriptwriter.anthropic.AsyncAnthropic", mock_cls),
+    ):
+        _, commit = await write_banter(state, config, playback_tracks=playback_tracks)
+
+    assert state.ha_pending_directive == ""
+    restore = getattr(commit, "restore_air_next_directive", None)
+    assert restore is not None
+    assert restore() is True
     assert state.ha_pending_directive == raw_directive
 
 
@@ -9497,3 +9588,229 @@ def test_resolve_ad_role_accepts_a_space_separated_label():
     voices = {"hammer": AdVoice(name="V", voice="v", style="s", role="hammer")}
     assert _resolve_ad_role("Disclaimer Goblin", voices) == DISCLAIMER_ROLE
     assert _resolve_ad_role("DISCLAIMER GOBLIN (V)", voices) == DISCLAIMER_ROLE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_playback", [True, False])
+async def test_transition_track_and_cues_share_the_selected_history(config, state, use_playback):
+    heard = Track(title="Heard Song", artist="First Artist", duration_ms=1000, youtube_id="heard")
+    queued = Track(title="Queued Song", artist="Second Artist", duration_ms=1000, youtube_id="queued")
+    state.played_tracks.append(queued)
+    selected = heard if use_playback else queued
+    kwargs = {"playback_tracks": (heard,), "song_cues": [{"text": "stale cue"}]} if use_playback else {}
+    copy = f"You just heard {selected.title} from {selected.artist}, amici."
+    with (
+        patch("mammamiradio.playlist.song_cues.get_cues", new_callable=AsyncMock, return_value=[]) as cues,
+        patch.object(
+            scriptwriter_module,
+            "_generate_json_response_with_language_guard",
+            new_callable=AsyncMock,
+            return_value={"text": copy},
+        ) as writer,
+    ):
+        _, text, ref = await write_transition(state, config, **kwargs)
+    assert ref == selected.cache_key and text == copy
+    assert cues.await_args.args[1] == selected.youtube_id
+    prompt = writer.await_args.kwargs["prompt"]
+    assert "Just finished playing: " + selected.display in prompt
+    assert (queued if use_playback else heard).display not in prompt
+    assert ("Name the song just heard" in prompt) is use_playback
+    assert "stale cue" not in prompt
+    assert list(state.played_tracks) == [queued]
+
+
+@pytest.mark.asyncio
+async def test_no_audible_music_gives_neutral_transition_even_with_queued_music(config, state):
+    state.played_tracks.append(Track(title="Queued Song", artist="Second Artist", duration_ms=1000))
+    with (
+        patch("mammamiradio.playlist.song_cues.get_cues", new_callable=AsyncMock) as cues,
+        patch.object(
+            scriptwriter_module, "_generate_json_response_with_language_guard", new_callable=AsyncMock
+        ) as writer,
+    ):
+        _, text, ref = await write_transition(state, config, playback_tracks=())
+    assert ref is None and text == scriptwriter_module._transition_fallback_text(config, "banter")
+    writer.assert_not_awaited()
+    cues.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["banter", "repair", "news", "ad"])
+@pytest.mark.parametrize("has_audible_song", [True, False])
+async def test_front_insert_music_context_excludes_render_ahead(config, state, surface, has_audible_song):
+    heard = Track(title="Heard Song", artist="First Artist", duration_ms=1000, youtube_id="heard")
+    queued = Track(title="Queued Song", artist="Second Artist", duration_ms=1000, youtube_id="queued")
+    state.played_tracks.append(queued)
+    kwargs = {"playback_tracks": (heard,) if has_audible_song else ()}
+    with (
+        patch("mammamiradio.playlist.song_cues.get_cues", new_callable=AsyncMock, return_value=[]) as cues,
+        patch.object(
+            scriptwriter_module,
+            "_generate_json_response_with_language_guard",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("captured prompt"),
+        ) as writer,
+    ):
+        if surface == "banter":
+            await write_banter(state, config, **kwargs)
+        elif surface == "repair":
+            await repair_banter_without_listener_context(state, config, **kwargs)
+        elif surface == "news":
+            await write_news_flash(state, config, **kwargs)
+        else:
+            voices = {"hammer": AdVoice(name="V", voice="v", style="s", role="hammer")}
+            brand = AdBrand(name="TestBrand", tagline="Classic", category="food")
+            await write_ad(brand, voices, state, config, **kwargs)
+    prompt = writer.await_args.kwargs["prompt"]
+    assert (heard.display in prompt) is has_audible_song
+    assert queued.title not in prompt
+    if surface == "banter" and has_audible_song:
+        assert cues.await_args.args[1] == heard.youtube_id
+    else:
+        cues.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("generated", "preserve"),
+    [
+        ("Silver Band lit up the room with that one.", False),
+        ("That was Burning Down by Silver Band, amici.", False),
+        ("That was Burn Notice by Silver Band, amici.", False),
+        ("That was Burn by Green Hill. Silver Band is up next.", False),
+        ("That was Burn by Silver Band Orchestra, amici.", False),
+        ("You just heard Silver Band with Burn, amici.", True),
+        ("That was Burn by Green Hill, amici.", False),
+        ("You just heard Burn by Silver Band, amici.", True),
+    ],
+)
+async def test_air_next_spoken_title_and_artist(config, state, generated, preserve):
+    song = Track(title="Burn (feat. Green Hill)", artist="Silver Band", duration_ms=1000)
+    with patch.object(
+        scriptwriter_module,
+        "_generate_json_response_with_language_guard",
+        new_callable=AsyncMock,
+        return_value={"text": generated},
+    ) as provider:
+        _, spoken, ref = await write_transition(state, config, playback_tracks=(song,))
+    assert spoken == (generated if preserve else "That was “Burn” by Silver Band.")
+    assert ref == song.cache_key
+    provider.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_normal_tail_can_still_react_without_a_literal_title(config, state):
+    state.played_tracks.append(Track(title="Burn", artist="Silver Band", duration_ms=1000))
+    generated = "That bassline just knocked my coffee off the desk, amici."
+    with patch.object(
+        scriptwriter_module,
+        "_generate_json_response_with_language_guard",
+        new_callable=AsyncMock,
+        return_value={"text": generated},
+    ):
+        _, spoken, ref = await write_transition(state, config)
+    assert spoken == generated and ref == state.played_tracks[-1].cache_key
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("language", "super_italian", "artist", "expected"),
+    [
+        ("en", False, "", "That was “Piano”."),
+        ("it", True, "Lina", "Avete appena ascoltato «Piano» di Lina."),
+        ("it", False, "Lina", "That was “Piano” by Lina."),
+    ],
+)
+async def test_named_operator_fallback_without_a_writer(config, state, language, super_italian, artist, expected):
+    config.station.language = language
+    config.super_italian_mode = super_italian
+    song = Track(title="Piano", artist=artist, duration_ms=1000)
+    with patch.object(scriptwriter_module, "has_script_llm", return_value=False):
+        _, spoken, ref = await write_transition(state, config, playback_tracks=(song,))
+    assert spoken == expected and ref == song.cache_key
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("title", "artist", "generated", "keep"),
+    [
+        ("Piano", "", "That was “Piano”, amici.", True),
+        ("Piano", "", "That was Piano, the news is next.", True),
+        ("Piano", "", "That was Piano. Stay with us for the headlines.", True),
+        ("Piano", "", "That was Piano, amici. Stay with us for the headlines.", True),
+        ("Hello, Goodbye", "The Beatles", "That was Hello, Goodbye by The Beatles, amici.", True),
+        ("Mr. Brightside", "The Killers", "That was Mr. Brightside by The Killers, amici.", True),
+        ("Sunrise", "Tyler, the Creator", "That was Sunrise by Tyler, the Creator, amici.", True),
+        ("First Light", "River Band", "And that was First Light by River Band!", True),
+        ("First Light", "River Band", "And that was First Light by River Band. Giulia, is the studio ready?", True),
+        ("Piano", "", "That was Piano Concerto, amici.", False),
+        ("Piano", "", "That was “Piano, amici.”", False),
+        ("...", "", "That was a mystery track, amici.", False),
+        ("Piano", "", "That was Piano, by Mozart.", False),
+        ("Piano", "", "That was Piano. The artist was Mozart.", False),
+        ("Piano", "", "That was Piano, amici. The artist was Mozart.", False),
+        ("Piano", "", "That was Piano, amici. Mozart wrote that one.", False),
+        ("Sunrise", "Tyler", "That was Sunrise by Tyler, the Creator.", False),
+        ("Piano!", "", "That was “Piano!” Stay tuned.", True),
+        ("Piano!", "", 'That was "Piano!" Stay with us for the news.', True),
+        ("Piano", "Lina", "That was “Piano” by Lina, amici.", True),
+        ("Piano", "", "That was “Piano! Stay tuned", False),
+        ("Piano", "", "That was “Piano!” by Mozart.", False),
+        ("Piano", "Lina", "That was Piano by Lina, amici, Mozart actually sang that one.", False),
+        ("Piano", "Lina", "That was Piano by Lina. Giulia, Mozart wrote it first.", False),
+        ("Piano", "Lina", "That was Piano by Lina, amici, Mozart played it first.", False),
+        ("Piano", "Lina", "Avete appena ascoltato Piano di Lina, amici, la cantava Mina.", False),
+    ],
+)
+async def test_credit_keeps_only_the_matching_title_artist_and_handoff(config, state, title, artist, generated, keep):
+    config.station.language = "en"
+    config.super_italian_mode = False
+    track = Track(title=title, artist=artist, duration_ms=1000)
+    with patch.object(
+        scriptwriter_module,
+        "_generate_json_response_with_language_guard",
+        new_callable=AsyncMock,
+        return_value={"text": generated},
+    ) as writer:
+        _, spoken, ref = await write_transition(state, config, playback_tracks=(track,), song_cues=[])
+    stock = f"That was “{title}”" + (f" by {artist}." if artist else ".")
+    assert (spoken, ref) == (generated if keep else stock, track.cache_key)
+    writer.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_punctuated_credit_preserves_italian_handoff(config, state):
+    config.station.language = "it"
+    config.super_italian_mode = True
+    track = Track(title="Ciao, amore", artist="Lina", duration_ms=1000)
+    generated = "Avete appena ascoltato Ciao, amore di Lina, amici."
+    with patch.object(
+        scriptwriter_module,
+        "_generate_json_response_with_language_guard",
+        new_callable=AsyncMock,
+        return_value={"text": generated},
+    ):
+        _, spoken, ref = await write_transition(state, config, playback_tracks=(track,), song_cues=[])
+    assert (spoken, ref) == (generated, track.cache_key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "label", "expected"),
+    [("local", "Piano", "That was “Piano”."), ("youtube", "Unknown – Piano", "That was Piano by Unknown, amici.")],
+)
+async def test_unknown_artist_is_a_placeholder_only_for_local_recordings(config, state, source, label, expected):
+    config.station.language = "en"
+    config.super_italian_mode = False
+    track = Track(title="Piano", artist="Unknown", duration_ms=1000, source=source)
+    with patch.object(
+        scriptwriter_module,
+        "_generate_json_response_with_language_guard",
+        new_callable=AsyncMock,
+        return_value={"text": "That was Piano by Unknown, amici."},
+    ) as writer:
+        _, spoken, ref = await write_transition(state, config, playback_tracks=(track,), song_cues=[])
+    assert (spoken, ref) == (expected, track.cache_key)
+    prompt = writer.await_args.kwargs["prompt"]
+    assert f"Just finished playing: {label}\n" in prompt
+    assert ("no artist is known" in prompt) == (source == "local")

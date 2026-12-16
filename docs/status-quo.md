@@ -20,13 +20,13 @@ Snapshot: **1 October 2026**. This page describes published **3.0.0**.
 - Edge `5177195` predates this release. Use stable for daily listening.
 
 First Listen, the starter collection, host-only now-playing, ad receipts, and
-the empty-crate fix have shipped. Both changelogs have empty Unreleased sections.
+the empty-crate fix have shipped.
 
-## Next update
+## 3.1.0
 
-The private-profile compatibility check and permanent narrow-consent record are
-unreleased work. They are not features of published 3.0.0. Read the
-[upgrade note](../ha-addon/mammamiradio/DOCS.md#upgrade-note-next-update-not-part-of-300)
+The private-profile compatibility check and permanent narrow-consent record
+ship in 3.1.0. They are not features of published 3.0.0. Read the
+[upgrade note](../ha-addon/mammamiradio/DOCS.md#upgrade-note-310-not-part-of-300)
 for eligibility, failure behavior, and the explicit Home choice.
 
 ## Install and listen

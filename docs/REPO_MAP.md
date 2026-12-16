@@ -61,6 +61,7 @@ If you want to fix or extend X, look in Y. The folder hierarchy IS the mental mo
 | First Listen receipt + install-origin witnesses    | `mammamiradio/core/first_listen.py`          |
 | First Listen packaged mini-show eligibility        | `mammamiradio/core/first_listen_show.py`     |
 | SQLite schema / migrations                         | `mammamiradio/core/sync.py`                  |
+| Shared log line format (app and uvicorn)           | `mammamiradio/core/logging_setup.py`         |
 | App startup / shutdown lifecycle                   | `mammamiradio/main.py`                       |
 | Station config (hosts, pacing, ad brands, audio, HA enablement) | `radio.toml`                    |
 | Dev entrypoint (uvicorn with reload)               | `start.sh`                                   |
@@ -119,6 +120,7 @@ The `tests/` tree mirrors the source tree exactly. To find the test for `mammami
 | Festival Mode (operator guide)   | `docs/festival-mode.md`          |
 | Adding a new party mode theme    | `docs/party-mode-extension.md`   |
 | Design system (colors, fonts)    | `docs/design/system.md`          |
+| Design-system token snapshot     | `docs/design/design-system-tokens.json` (checked against `tokens.css`) |
 | Admin panel layout standards     | `docs/design/admin-panel.md`     |
 | Listener interaction contract    | `docs/design/listener-contract.md` |
 | Conductor workspace lifecycle    | `docs/conductor.md`              |

@@ -1,6 +1,6 @@
 // Service Worker for Mamma Mi Radio PWA
 // Bump CACHE_NAME on any visual/asset change. Old cache is purged on activate.
-const CACHE_NAME = 'radio-itali-v7';
+const CACHE_NAME = 'radio-itali-v8';
 const PRECACHE_URLS = [
   '/listen',
   '/static/manifest.json',
