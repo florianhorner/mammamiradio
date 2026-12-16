@@ -77,7 +77,8 @@ _CREDIT_OPENER = re.compile(
     r"^(?:(?:and )?(?:that was|this was|you just heard|we just heard)|"
     r"avete appena ascoltato|abbiamo appena ascoltato|questa era|era) "
 )
-_CREDIT_BREAK = re.compile(r"[,;:.!?…–—]+(?=\s|$)")
+# Closing quotes may follow the punctuation ("That was “Piano!” Stay tuned.").
+_CREDIT_BREAK = re.compile(r"[,;:.!?…–—]+[\"'”’»)]*(?=\s|$)")
 # A comma can belong to the name itself. Accept independently recognizable
 # handoffs; use the stock credit if the remainder could be another attribution.
 # Without a known artist, admit complete handoffs with no room for a guessed
@@ -92,7 +93,14 @@ _CREDIT_HANDOFF = re.compile(
     r"(?:(?:and )?now|up next|coming up|back to you|over to you|stay tuned|stay with|stick with|"
     r"hold on|here comes|lets|weve|were going|i think|i need|resta con|restate con|e adesso)\b"
 )
-_SECOND_ATTRIBUTION = re.compile(r"\b(?:by|performed|sung|recorded|artist|performer|cantante|artista|cantat[oa]|di)\b")
+# After a known artist, a free-form tail must not credit anyone else. Fail
+# closed on any authorship or performance wording ("Mozart actually sang it").
+_SECOND_ATTRIBUTION = re.compile(
+    r"\b(?:by|performed|performs|performing|sung|sang|sing|sings|singing|recorded|records|wrote|writes|"
+    r"written|composed|composer|produced|producer|covered|cover|original|originally|featuring|feat|"
+    r"artist|performer|cantante|artista|cantat[oa]|canta|cantava|cantano|scritt[oa]|compost[oa]|"
+    r"suonat[oa]|di)\b"
+)
 _VOCATIVE = re.compile(r"^(?:amici|marco|giulia)\b(?=\s*[,!?.:–—]|\s*$)", re.I)
 
 
@@ -118,7 +126,10 @@ def _contains_track_credit(text: str, title: str, artist: str) -> bool:
         if not matches_credit(prefix):
             continue
         # Punctuation inside a quoted title cannot introduce a spoken aside.
-        if prefix.count('"') % 2 or prefix.count("“") > prefix.count("”") or prefix.count("«") > prefix.count("»"):
+        # Count closing quotes that follow the punctuation, so a title such as
+        # “Piano!” is balanced at its break.
+        spoken = text[: boundary.end()]
+        if spoken.count('"') % 2 or spoken.count("“") > spoken.count("”") or spoken.count("«") > spoken.count("»"):
             continue
         tail = text[boundary.end() :].strip()
         handoff = normalize_song_identity_text(tail)
