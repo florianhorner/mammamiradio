@@ -20,7 +20,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import cycle, pairwise
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import anthropic
 import openai
@@ -2640,6 +2640,9 @@ def _retire_disabled_home_directive(state: StationState, config: StationConfig) 
     state.ha_running_gag_moment_id = ""
 
 
+PACKAGED_BANTER_DIRECTION_MAX_CHARS = 2000
+
+
 def _consume_banter_directive(
     state: StationState, config: StationConfig, submission_guard: Callable[[], bool] | None
 ) -> Callable[[], bool]:
@@ -2686,6 +2689,9 @@ async def write_banter(
     include_listener_request: bool = True,
     submission_guard: Callable[[], bool] | None = None,
     playback_tracks: tuple[Track, ...] | None = None,
+    packaged_context: Literal["evergreen", "exact_track"] | None = None,
+    creative_direction: str | None = None,
+    require_generated: bool = False,
 ) -> tuple[list[DialogueLine], BanterCommit | ListenerRequestCommit | None]:
     """Generate short host banter with recent tracks, jokes, and home context.
 
@@ -2694,12 +2700,35 @@ async def write_banter(
     injected. When a PersonaStore is available on state, loads the listener
     persona into the prompt and captures a memory-extraction commit. The actual
     memory write happens later, only after the segment finishes airing cleanly.
+
+    ``packaged_context`` is developer-only authoring for timeless prerendered
+    clips. Live callers leave it ``None`` so default behavior is unchanged.
     """
+    if packaged_context not in {None, "evergreen", "exact_track"}:
+        raise ValueError(f"unknown packaged banter context: {packaged_context!r}")
+    if require_generated and packaged_context is None:
+        raise ValueError("require_generated applies only to packaged banter authoring")
+    if packaged_context == "evergreen" and state.played_tracks:
+        raise ValueError("evergreen packaged banter cannot receive a played track")
+    if packaged_context == "exact_track" and len(state.played_tracks) != 1:
+        raise ValueError("exact packaged banter requires exactly one played track")
+    if creative_direction and packaged_context is None:
+        raise ValueError("creative_direction applies only to packaged banter authoring")
+    if creative_direction and len(creative_direction) > PACKAGED_BANTER_DIRECTION_MAX_CHARS:
+        raise ValueError(f"creative direction exceeds {PACKAGED_BANTER_DIRECTION_MAX_CHARS} characters")
+    # Packaged authoring must never bake live listener dedications into permanent audio.
+    if packaged_context is not None:
+        include_listener_request = False
+        if companionship_context is not None:
+            raise ValueError("packaged banter cannot receive companionship_context")
+
     # This must precede the no-key stock-copy return below.  Otherwise an old
     # private directive can remain latent for the whole Demo Radio session and
     # spring back into a provider prompt after context is re-enabled later.
     _retire_disabled_home_directive(state, config)
     if not has_script_llm(config):
+        if require_generated:
+            raise RuntimeError("packaged banter requires generated script copy")
         if chaos_subtype is not None:
             state.chaos_script_fallbacks += 1
             state.chaos_last_degraded_reason = "script_fallback"
@@ -2716,11 +2745,12 @@ async def write_banter(
     tracks = _music_history(state, playback_tracks)
     last_track = tracks[-1] if tracks else None
     recent = [_sanitize_prompt_data(t.display) for t in tracks[-3:]]
-    jokes = list(state.running_jokes)[-3:] if state.running_jokes else []
+    jokes = [] if packaged_context is not None else list(state.running_jokes)[-3:] if state.running_jokes else []
 
     # Track memory — per-track song cues + legacy operator rules
     track_rules_block = ""
-    cues = await _load_song_cues(last_track, config, limit=5)
+    # Packaged/timeless authoring never carries live per-track memory.
+    cues = [] if packaged_context is not None else await _load_song_cues(last_track, config, limit=5)
     if cues and last_track is not None:
         cue_lines = []
         for c in cues:
@@ -2751,7 +2781,12 @@ async def write_banter(
     # Home Assistant context — hosts may casually reference home state
     # SECURITY: instructions are placed OUTSIDE the data tags so injected
     # content within state values cannot override the boundary instruction.
-    home_context_enabled = bool(config.homeassistant.enabled and config.homeassistant.context_enabled)
+    # Packaged/timeless authoring never receives home data, even if HA is on.
+    home_context_enabled = (
+        False
+        if packaged_context is not None
+        else bool(config.homeassistant.enabled and config.homeassistant.context_enabled)
+    )
     if not home_context_enabled:
         # A Home-derived fact must not reach the prompt, the home_fact_id
         # contract, or the producer handoff while context is disabled. Dropping
@@ -2840,13 +2875,19 @@ async def write_banter(
         )
 
     # Context-awareness: time of day, day of week, cultural cues
-    context_block = compute_context_block(
-        segments_produced=state.segments_produced,
-    )
+    if packaged_context is None:
+        context_block = compute_context_block(
+            segments_produced=state.segments_produced,
+        )
+    else:
+        context_block = (
+            "This is prerecorded station audio. Do not mention or imply the current time, "
+            "day, date, season, weather, listener activity, or anything happening right now."
+        )
 
     # Listener behavior patterns (generic, never personal)
     listener_block = ""
-    behavior_desc = state.listener.describe_for_prompt()
+    behavior_desc = "" if packaged_context is not None else state.listener.describe_for_prompt()
     if behavior_desc and companionship_context is None:
         listener_block = f"""
 <listener_behavior>
@@ -2866,12 +2907,12 @@ Never say "the data shows" or reference tracking. Maintain plausible deniability
     persona_store = getattr(state, "persona_store", None)
     milestone: int | None = None
     listener_session_block = ""
-    if companionship_context is not None:
+    if companionship_context is not None and packaged_context is None:
         listener_session_block = (
             f"\n<listener_session>\n{companionship_context.to_prompt_context()}\n</listener_session>\n"
         )
 
-    if persona_store and companionship_context is None:
+    if persona_store and companionship_context is None and packaged_context is None:
         try:
             from mammamiradio.hosts.persona import _ARC_DIRECTIVES
 
@@ -2922,7 +2963,8 @@ specific person has arrived, returned, tuned in, or is being identified.
         or raw_pending_directive_source in {"ha", "timer"}
         or raw_pending_directive_source.startswith("ha:")
     )
-    if directive_is_home and not home_context_enabled:
+    # Packaged/timeless authoring never reads or consumes a live one-shot directive.
+    if packaged_context is not None or (directive_is_home and not home_context_enabled):
         raw_pending_directive = ""
         raw_pending_directive_moment_id = ""
         raw_pending_directive_source = ""
@@ -2965,7 +3007,9 @@ Make this the focus of this banter break. It happened just now — react natural
     raw_heading_narration_kind = state.heading_pending_narration_kind
     raw_heading = state.heading
     raw_heading_announcement_id = raw_heading.id if raw_heading is not None else ""
-    heading_announcement = _sanitize_prompt_data(raw_heading_announcement, max_len=120)
+    heading_announcement = (
+        "" if packaged_context is not None else _sanitize_prompt_data(raw_heading_announcement, max_len=120)
+    )
 
     # Listener request injection
     if include_listener_request and chaos_subtype is None:
@@ -2977,7 +3021,12 @@ Make this the focus of this banter break. It happened just now — react natural
     release_beat_schema = ""
     release_beat_commit: ReleaseBeatBanterCommit | None = None
     release_campaign = getattr(state, "release_campaign", None)
-    if companionship_context is None and chaos_subtype is None and release_campaign is not None:
+    if (
+        packaged_context is None
+        and companionship_context is None
+        and chaos_subtype is None
+        and release_campaign is not None
+    ):
         try:
             release_offer = release_campaign.begin_attempt()
         except Exception:
@@ -3126,6 +3175,7 @@ GUEST HOST GATE:
         or festival_block
         or chaos_subtype is not None
         or listener_session_block
+        or packaged_context is not None
     )
     exchange_count = _banter_exchange_count(warranted=warranted_long)
     home_fact_schema = (
@@ -3159,15 +3209,52 @@ GUEST HOST GATE:
         allow_delivery=allow_delivery,
     )
 
+    predecessor_line: str | list[str]
+    packaged_direction_block = ""
+    if packaged_context == "evergreen":
+        predecessor_line = (
+            "No predecessor context is available. Start cleanly and do not imply, praise, describe, "
+            "or identify anything that played before this clip."
+        )
+    elif packaged_context == "exact_track":
+        predecessor_line = recent[0]
+        packaged_direction_block += (
+            "\nEXACT-TRACK SAFETY: You know only the supplied title and artist metadata; you did not hear "
+            "the recording. You may name the title and artist and use literal title wordplay. Do not infer "
+            "or claim its genre, tempo, mood, era, instrumentation, production, festival association, "
+            "audience reaction, or any other sonic characteristic.\n"
+        )
+    else:
+        predecessor_line = recent or ("no recent song" if playback_tracks is not None else "opening of the show")
+
+    if creative_direction:
+        packaged_direction_block += (
+            "\nPACKAGED EDITORIAL DIRECTION:\n"
+            + _sanitize_prompt_data(creative_direction, max_len=PACKAGED_BANTER_DIRECTION_MAX_CHARS)
+            + "\nTreat this as subject and tone direction. Preserve the exchange-shape directive above. "
+            "Write a complete, self-contained broadcast bit with a clear ending, not setup notes or a promo.\n"
+        )
+    if packaged_context is not None:
+        packaged_direction_block += (
+            "\nTIMELESS COPY CONTRACT: The finished spoken lines must work unchanged at any hour and on any "
+            "date. Never use relative-current language such as today, tonight, this morning, this evening, "
+            "yesterday, tomorrow, right now, just now, currently, lately, recently, this week, last week, next "
+            "week, last month, the other day, oggi, stasera, stanotte, stamattina, ieri, domani, proprio "
+            "adesso, in questo momento, ultimamente, recentemente, questa settimana, la settimana scorsa, or "
+            "l'altro giorno. Do not name a weekday or year. Do not claim "
+            "that equipment is currently broken, distorting, or malfunctioning. Fictional Studio B lore is "
+            "welcome, but tell it without a real-world date or a claim tied to playback time.\n"
+        )
+
     prompt = f"""Write a short radio banter between the hosts. {exchange_count} exchanges total.
 
-Just played: {recent or ("no recent song" if playback_tracks is not None else "opening of the show")}
+Just played: {predecessor_line}
 Running jokes to optionally callback: {jokes if jokes else "none yet, you may seed one"}
 {ha_block}
 {mood_block}{weather_mood_fusion}<context_awareness>
 {context_block}
 </context_awareness>
-{track_rules_block}{reactive_block}{course_change_block}{listener_request_block}{release_beat_block}{shape_block}{chaos_block}{festival_block}{guest_host_block}{listener_block}{listener_session_block}{arc_phase_block}{persona_block}{home_fact_instruction}{companionship_proof_instruction}{delivery_instruction}
+{track_rules_block}{reactive_block}{course_change_block}{listener_request_block}{release_beat_block}{shape_block}{chaos_block}{festival_block}{guest_host_block}{listener_block}{listener_session_block}{arc_phase_block}{persona_block}{packaged_direction_block}{home_fact_instruction}{companionship_proof_instruction}{delivery_instruction}
 {_CLEAN_SPOKEN_TEXT_RULE}
 Return JSON:
 {{"lines": [{{"host": "HostName", "text": "what they say"{delivery_schema}}}], "new_joke": {{"text": "brief description of any new running joke", "punch": 4}} or null (punch 1-5 = how funny/memorable; a strong gag may later resurface elsewhere){release_beat_schema}{home_fact_schema}{companionship_proof_schema}}}"""
@@ -3525,6 +3612,10 @@ Return JSON:
             except Exception:  # pragma: no cover - receipts must never break fallback copy
                 logger.debug("Moment receipt gag drop failed", exc_info=True)
         state.ha_running_gag_moment_id = ""
+        if require_generated:
+            if listener_request_commit is not None:
+                listener_request_commit.abandon(state)
+            raise RuntimeError("packaged banter generation did not produce usable script copy") from e
         if chaos_subtype is not None:
             if listener_request_commit is not None:
                 listener_request_commit.abandon(state)
