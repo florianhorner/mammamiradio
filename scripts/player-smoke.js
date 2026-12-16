@@ -28,6 +28,7 @@ async (page) => {
   let sessionStopped = false;
   let idleStation = false;
   let casaScenario = 'recent';
+  let homeEventAge = 12;
   let adExperimentScenario = 'empty';
   let nowStreamingScenario = 'music';
   let artworkSegment = null;
@@ -106,14 +107,7 @@ async (page) => {
     const semantic = JSON.parse(JSON.stringify(payload));
     delete semantic.current_progress_sec;
     delete semantic.uptime_sec;
-    if (semantic.ha_moments) {
-      delete semantic.ha_moments.last_event_ago_min;
-      if (Array.isArray(semantic.ha_moments.recent)) {
-        semantic.ha_moments.recent.forEach((moment) => {
-          if (moment && typeof moment === 'object') delete moment.ago_min;
-        });
-      }
-    }
+    if (semantic.runtime_health) delete semantic.runtime_health.queue_empty_elapsed_s;
     return weakStatusEtag(JSON.stringify(semantic));
   }
 
@@ -220,7 +214,7 @@ async (page) => {
         mood: '',
         weather: '',
         last_event_label: 'Morning launch',
-        last_event_ago_min: 59,
+        last_event_ago_min: homeEventAge,
         recent: casaReceipts[casaScenario],
       },
       ad_experiment: adExperiments[adExperimentScenario],
@@ -590,7 +584,7 @@ async (page) => {
   await page.waitForFunction(
     () => document.getElementById('np-time-cur')?.textContent !== '—' &&
       document.getElementById('stat-airtime')?.textContent === '0h 59m' &&
-      document.getElementById('casa-event')?.textContent.includes('59 min fa'),
+      document.getElementById('casa-event')?.textContent.includes('12 min fa'),
     null,
     { timeout: 5000, polling: 20 },
   ).catch(() => assert(false, 'server/browser wall-clock skew corrupted the initial status clocks'));
@@ -622,15 +616,15 @@ async (page) => {
   assert(firstNotModified.status === 304, `unchanged status did not return 304: ${JSON.stringify({ firstNotModified, pageErrors })}`);
   assert(firstNotModified.requestEtag, 'conditional status poll omitted If-None-Match');
   await page.waitForFunction(
-    (hoursAgo) => {
+    (minutesAgo) => {
       const rows = Array.from(document.querySelectorAll('#casa-moments-rows .row'));
       return document.getElementById('stat-airtime')?.textContent === '1h 0m' &&
-        document.getElementById('casa-event')?.textContent.includes('60 min fa') &&
-        rows.some((row) => row.textContent.includes(`Fifty-nine minute ritual · ${hoursAgo}`));
+        document.getElementById('casa-event')?.textContent.includes('12 min fa') &&
+        rows.some((row) => row.textContent.includes(`Fifty-nine minute ritual · ${minutesAgo}`));
     },
-    copy.casa_moment_hours_ago.replace('{h}', '1'),
+    copy.casa_moment_minutes_ago.replace('{m}', '59'),
     { timeout: 5000, polling: 20 },
-  ).catch(() => assert(false, 'bodyless 304 did not advance uptime and Home-moment ages'));
+  ).catch(() => assert(false, 'bodyless 304 must advance uptime and preserve rounded Casa ages'));
   const advancedProgress = parseTimecode(await page.locator('#np-time-cur').textContent());
   assert(
     advancedProgress !== null && advancedProgress >= 71 && advancedProgress <= 74,
@@ -664,6 +658,23 @@ async (page) => {
     'same-minute 304 rewrote the Casa live region',
   );
 
+  const ageResetPoll = statusResponses.length;
+  homeEventAge = 1;
+  await setDocumentVisibility(false);
+  await waitForRouteCount(
+    () => statusResponses.length,
+    ageResetPoll + 1,
+    5000,
+    'visible event age reset did not reach /public-status',
+  );
+  assert(statusResponses[ageResetPoll].status === 200, 'visible event age reset returned a stale validator');
+  await page.waitForFunction(
+    () => document.getElementById('casa-event')?.textContent.endsWith(' 1 min fa'),
+    null,
+    { timeout: 5000, polling: 20 },
+  );
+
+  homeEventAge = 12;
   conditionalStatusResponses = false;
   const clockResetPoll = statusResponses.length;
   await page.evaluate(() => {

@@ -85,7 +85,8 @@ standalone external-media-/  (optional; absent from both add-ons)
 The playback loop may also broadcast one packaged boundary asset immediately before a segment. That asset is not a queue item and is excluded from programme accounting and keepsakes. Both `/status` and `/public-status` report `runtime_health.boundary_imaging` with `enabled`, completed `carts_aired`, and per-reason `skips`.
 
 The listener revalidates `/public-status` with a weak semantic ETag; live/idle/stopped tabs poll every 3/3.5 seconds when visible and 30/60 seconds when hidden.
-Matching validators return bodyless 304s while one monotonic anchor advances listener clocks; payload, anchor, and ETag share a generation guard.
+Matching validators return bodyless 304s while a monotonic clock advances playback progress and airtime. The payload, anchor and ETag share a generation guard.
+The validator uses only the public JSON and ignores playback progress, uptime and elapsed queue-empty seconds. Rounded Casa ages stay in the hash. The listener preserves them on a 304 and shows new values on the next 200. Internal event times, receipt IDs and access credentials contribute no separate revision.
 
 ## Startup flow
 

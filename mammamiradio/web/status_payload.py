@@ -891,28 +891,14 @@ def normalize_public_status_json(payload: dict) -> dict:
     return json.loads(json.dumps(jsonable_encoder(payload)), parse_constant=lambda _value: None)
 
 
-def _scrub_public_status_for_etag(payload: dict) -> dict:
-    """Remove listener-advanced clock leaves before hashing."""
-    scrubbed = copy.deepcopy(payload)
-    scrubbed.pop("current_progress_sec", None)
-    scrubbed.pop("uptime_sec", None)
-    ha_moments = scrubbed.get("ha_moments")
-    if isinstance(ha_moments, dict):
-        ha_moments.pop("last_event_ago_min", None)
-        recent = ha_moments.get("recent")
-        if isinstance(recent, list):
-            for moment in recent:
-                if isinstance(moment, dict):
-                    moment.pop("ago_min", None)
-    runtime_health = scrubbed.get("runtime_health")
+def public_status_etag(payload: dict) -> str:
+    """Hash public facts only, keeping displayed minute ages so resets refresh."""
+    normalized = normalize_public_status_json(payload)
+    normalized.pop("current_progress_sec", None)
+    normalized.pop("uptime_sec", None)
+    runtime_health = normalized.get("runtime_health")
     if isinstance(runtime_health, dict):
         runtime_health.pop("queue_empty_elapsed_s", None)
-    return scrubbed
-
-
-def public_status_etag(payload: dict, *, revision: object | None = None) -> str:
-    """Weak ETag for ``/public-status`` based on stable listener facts."""
-    normalized = normalize_public_status_json({"payload": _scrub_public_status_for_etag(payload), "revision": revision})
     body = json.dumps(normalized, allow_nan=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
     return f'W/"{hashlib.blake2b(body, digest_size=8).hexdigest()}"'
 
