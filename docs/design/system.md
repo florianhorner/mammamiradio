@@ -311,7 +311,7 @@ All of the above collapse under `prefers-reduced-motion` (paired CSS `animation:
 ## Components
 
 ### Cards
-Listener and admin share one card: `background: var(--lamp), var(--card)` with `border: 1px solid var(--card-line)` and `box-shadow: var(--shadow-card)`. Admin panels (`.a-panel`, `.a-station-card`) use `var(--lamp-soft)` instead of `var(--lamp)` because they hold small text. The lamp gradient sits on an opaque `--card`; never semi-transparent. `--surface` (#251E19) stays for what sits inside or beside a card.
+Listener and admin share one card: `background: var(--lamp), var(--card)` with `border: 1px solid var(--card-line)` and `box-shadow: var(--shadow-card)`. Admin panels (`.a-panel`, `.a-station-card`) use `var(--lamp-soft)` instead of `var(--lamp)` because they hold small text. The lamp gradient sits on an opaque `--card`; never semi-transparent. `--surface` (#251E19) stays for what sits inside or beside a card. Before/after: `docs/design/before-after/listener-lamplight.png` (listener) and `admin-lamplight.png` (admin cards and segment icons).
 ```css
 .card {
   background: var(--lamp), var(--card);   /* admin panels: var(--lamp-soft), var(--card) */
