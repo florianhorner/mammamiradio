@@ -23,12 +23,19 @@
   --surface-hover:   #2E2520;
   --surface-strong:  #362B25;
 
-  /* ── Listener card surfaces ──
-   * Brighter than --surface* for visibility on the warm-dark listener page
-   * (~2.07:1 / ~2.96:1 vs --bg). Listener-only — admin keeps --surface*. */
-  --card:            #54453A;   /* schedule list */
-  --card-strong:     #6E5B49;   /* dedica, about-card, now-playing bar */
-  --card-line:       rgba(245, 237, 216, 0.32);  /* card borders — brighter than --line-strong */
+  /* ── Listener card surfaces: "lamplight" ──
+   * A warm, dark card lit from the top-left by --lamp. It sits only ~1.1:1
+   * against --bg, so the copper --card-line edge and --shadow-card carry the
+   * separation: never drop them. Listener-only — admin keeps --surface*. */
+  --card:            #2A1C15;   /* schedule, dedica, about-card */
+  --card-strong:     #33231A;   /* now-playing bar */
+  --card-line:       rgba(180, 120, 80, 0.42);  /* copper card edge */
+  --card-track:      rgba(245, 237, 216, 0.20);  /* progress track on a card */
+  --card-control-line: rgba(245, 237, 216, 0.45);  /* ghost button edge on a card */
+  --shadow-card:     inset 0 1px 0 rgba(255, 214, 140, 0.22), 0 16px 34px -18px rgba(0, 0, 0, 0.95);
+  --lamp:            radial-gradient(90% 240px at 10% -14%, rgba(232, 160, 48, 0.24), rgba(232, 160, 48, 0.07) 48%, rgba(232, 160, 48, 0) 76%);
+  --lamp-soft:       radial-gradient(90% 240px at 10% -14%, rgba(232, 160, 48, 0.10), rgba(232, 160, 48, 0.03) 48%, rgba(232, 160, 48, 0) 76%);
+  --dial-glow:       0 0 22px rgba(232, 160, 48, 0.38);  /* radio dial while on air */
 
   /* ── Sun — golden highlight (brand anchor) ── */
   --sun:             #F4D048;
