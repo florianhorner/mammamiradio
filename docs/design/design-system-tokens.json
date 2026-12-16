@@ -54,14 +54,14 @@
         "value": {
           "dark": "#2A1C15"
         },
-        "usage": "The one card ground, for listener and admin: warm, dark, lit by lamp or lamp-soft. In the repository card is listener-only today; using it in the admin needs the rule \"admin keeps surface\" changed there first. Text on it: cream, cream-dk, text-secondary, sun, sun2. muted only away from the lit corner (4.7:1 at rest, 3:1 in the full light)."
+        "usage": "The one card ground, for listener and admin: warm, dark, lit by lamp or lamp-soft. Text on it: cream, cream-dk, text-secondary, sun, sun2. muted only away from the lit corner (4.7:1 at rest, 3:1 in the full light)."
       },
       {
         "name": "card-strong",
         "value": {
           "dark": "#33231A"
         },
-        "usage": "A step lighter than card, for the now-playing bar. Text on it: cream, cream-dk, text-secondary, sun, sun2. Not muted (4.3:1)."
+        "usage": "A step lighter than card. No app surface uses it since the lamplight cards. Text on it: cream, cream-dk, text-secondary, sun, sun2. Not muted (4.3:1)."
       },
       {
         "name": "card-line",
@@ -146,6 +146,20 @@
           "dark": "#9B8574"
         },
         "usage": "Tertiary text, labels, timestamps, and the idle status. Text on bg, bg-elevated and surface; below 4.5:1 on surface-hover (4.3) and surface-strong (3.9)."
+      },
+      {
+        "name": "muted-on-card",
+        "value": {
+          "dark": "#A8927F"
+        },
+        "usage": "muted inside lit admin cards: plain muted drops to 3.9:1 under the lamp, this holds 4.6:1."
+      },
+      {
+        "name": "news-on-card",
+        "value": {
+          "dark": "#E67A45"
+        },
+        "usage": "news inside lit admin cards: plain news drops to 4.3:1 under the lamp, this holds 4.7:1."
       },
       {
         "name": "lancia",

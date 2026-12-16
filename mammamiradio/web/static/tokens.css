@@ -15,20 +15,20 @@
   /* ── Espresso foundation ── */
   --bg:              #14110F;
   --bg-elevated:     #1C1714;
-  /* Espresso warm-brown surfaces for admin (the dominant consumer). Do NOT
-   * raise these tokens to fix listener contrast; that washes admin out to
-   * taupe (this has regressed before). Listener cards use the dedicated
-   * --card* tokens below instead. */
+  /* Espresso warm-brown surfaces: admin ground for what sits inside or beside
+   * a card (tiles, toggle rows, icon buttons). Do NOT raise these tokens to fix
+   * contrast; that washes admin out to taupe (this has regressed before).
+   * Cards on both pages use the dedicated --card* tokens below instead. */
   --surface:         #251E19;
   --surface-hover:   #2E2520;
   --surface-strong:  #362B25;
 
-  /* ── Listener card surfaces: "lamplight" ──
-   * A warm, dark card lit from the top-left by --lamp. It sits only ~1.1:1
-   * against --bg, so the copper --card-line edge and --shadow-card carry the
-   * separation: never drop them. Listener-only — admin keeps --surface*. */
-  --card:            #2A1C15;   /* schedule, dedica, about-card */
-  --card-strong:     #33231A;   /* now-playing bar */
+  /* ── Card surfaces: "lamplight", one card for listener and admin ──
+   * A warm, dark card lit from the top-left by --lamp (listener) or --lamp-soft
+   * (admin panels, small text). It sits only ~1.1:1 against --bg, so the copper
+   * --card-line edge and --shadow-card carry the separation: never drop them. */
+  --card:            #2A1C15;   /* listener cards, admin .a-panel / .a-station-card */
+  --card-strong:     #33231A;   /* a step lighter than --card; no app surface uses it since the lamplight cards */
   --card-line:       rgba(180, 120, 80, 0.42);  /* copper card edge */
   --card-track:      rgba(245, 237, 216, 0.20);  /* progress track on a card */
   --card-control-line: rgba(245, 237, 216, 0.45);  /* ghost button edge on a card */
@@ -84,6 +84,8 @@
   --warning:         #D97706;
   --news:            #e07038;
   --muted:           #9B8574;
+  --muted-on-card:   #A8927F;  /* --muted inside lit admin cards, 4.6:1 at the lamp */
+  --news-on-card:    #E67A45;  /* --news inside lit admin cards, 4.7:1 at the lamp */
 
   /* ── Segment-type color: ad ──
    * Ads use the warm amber accent, deliberately distinct from --warning
