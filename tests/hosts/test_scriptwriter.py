@@ -2331,6 +2331,41 @@ async def test_write_banter_restores_pending_directive_on_fallback(config, state
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "playback_tracks", [(), (Track(title="Piano", artist="Lina", duration_ms=180_000, spotify_id="p1"),)]
+)
+async def test_write_banter_air_next_keeps_directive_restorer_for_any_snapshot(config, state, playback_tracks):
+    """An empty Air Next snapshot can still go stale, so its retry needs the consumed directive back."""
+    config.homeassistant.enabled = True
+    config.homeassistant.context_enabled = True
+    raw_directive = "Mention the kitchen light."
+    state.ha_pending_directive = raw_directive
+    regulars = _regular_hosts(config)
+    response_json = json.dumps(
+        {
+            "lines": [
+                {"host": regulars[0].name, "text": "The kitchen light just came on, friends."},
+                {"host": regulars[1].name, "text": "Somebody is hungry, clearly."},
+            ],
+            "new_joke": None,
+        }
+    )
+    mock_cls = _mock_anthropic_response(response_json)
+
+    with (
+        patch("mammamiradio.hosts.scriptwriter._anthropic_client", None),
+        patch("mammamiradio.hosts.scriptwriter.anthropic.AsyncAnthropic", mock_cls),
+    ):
+        _, commit = await write_banter(state, config, playback_tracks=playback_tracks)
+
+    assert state.ha_pending_directive == ""
+    restore = getattr(commit, "restore_air_next_directive", None)
+    assert restore is not None
+    assert restore() is True
+    assert state.ha_pending_directive == raw_directive
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["", "ha", "timer", "ha:light.example_private_kitchen", "unknown"])
 async def test_context_off_retires_stale_home_directive_before_no_llm_return(config, state, source):
     config.anthropic_api_key = ""

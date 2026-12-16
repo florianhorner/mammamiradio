@@ -3477,7 +3477,7 @@ Return JSON:
             exchange_shape_id=exchange_shape_id,
             exchange_shape_skip_reason=exchange_shape_skip_reason,
             exchange_lore_id=exchange_lore_id,
-            restore_air_next_directive=restore_directive if playback_tracks else None,
+            restore_air_next_directive=restore_directive if playback_tracks is not None else None,
         )
 
     except asyncio.CancelledError:
