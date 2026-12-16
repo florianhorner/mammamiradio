@@ -85,7 +85,8 @@ standalone external-media-/  (optional; absent from both add-ons)
 The playback loop may also broadcast one packaged boundary asset immediately before a segment. That asset is not a queue item and is excluded from programme accounting and keepsakes. Both `/status` and `/public-status` report `runtime_health.boundary_imaging` with `enabled`, completed `carts_aired`, and per-reason `skips`.
 
 The listener revalidates `/public-status` with a weak semantic ETag; live/idle/stopped tabs poll every 3/3.5 seconds when visible and 30/60 seconds when hidden.
-Matching validators return bodyless 304s while one monotonic anchor advances listener clocks; payload, anchor, and ETag share a generation guard.
+Matching validators return bodyless 304s while a monotonic clock advances playback progress and airtime. The payload, anchor and ETag share a generation guard.
+The validator uses only the public JSON and ignores playback progress, uptime and elapsed queue-empty seconds. Rounded Casa ages stay in the hash. The listener preserves them on a 304 and shows new values on the next 200. Internal event times, receipt IDs and access credentials contribute no separate revision.
 
 ## Startup flow
 
@@ -789,6 +790,22 @@ fails, or returns unusable copy, the writer supplies the title and the artist
 when known. Titles and artist names can contain punctuation. A title-only
 credit can still lead into the next segment. An empty playback history
 produces a neutral transition.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:c235ef6d0edeaf29ac1023ad8bbdb0a69704a0d4aa44378fd6a6732350ec991c -->
+
+Air Next credits a song only when it immediately precedes the host break in
+listener playback. Without an identifiable song there, the transition stays
+neutral. If the script model is unavailable, fails, or returns unusable copy,
+the host reads the song title and, when known, the artist. With no script model,
+this line can play before stock banter; if the voice cannot render it, the
+stock break stays neutral. The producer and playback loop recheck song context
+before queueing and airing generated speech, including when a song first
+becomes audible after an empty snapshot. If the context changes, the station
+discards the speech and retries only while the same operator request is current.
+Independent stock news does not depend on the preceding song.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 Provider status follows the same truth split. The main provider row describes
 the last listener-audible route, while a newer unheard route is exposed

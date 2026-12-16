@@ -28,7 +28,7 @@
    * (admin panels, small text). It sits only ~1.1:1 against --bg, so the copper
    * --card-line edge and --shadow-card carry the separation: never drop them. */
   --card:            #2A1C15;   /* listener cards, admin .a-panel / .a-station-card */
-  --card-strong:     #33231A;   /* now-playing bar */
+  --card-strong:     #33231A;   /* a step lighter than --card; no app surface uses it since the lamplight cards */
   --card-line:       rgba(180, 120, 80, 0.42);  /* copper card edge */
   --card-track:      rgba(245, 237, 216, 0.20);  /* progress track on a card */
   --card-control-line: rgba(245, 237, 216, 0.45);  /* ghost button edge on a card */
@@ -85,6 +85,7 @@
   --news:            #e07038;
   --muted:           #9B8574;
   --muted-on-card:   #A8927F;  /* --muted inside lit admin cards, 4.6:1 at the lamp */
+  --news-on-card:    #E67A45;  /* --news inside lit admin cards, 4.7:1 at the lamp */
 
   /* ── Segment-type color: ad ──
    * Ads use the warm amber accent, deliberately distinct from --warning

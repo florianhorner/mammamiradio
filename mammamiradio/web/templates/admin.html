@@ -872,8 +872,8 @@ input[type="range"]:focus-visible {
 /* Shared lamplight card, the listener's card with the light turned down
    (--lamp-soft) because panels hold small text. --surface stays for what sits
    inside or beside a card: tiles, toggle rows, icon buttons. */
-/* Labels inside lit cards use --muted-on-card: plain --muted drops to ~3.9:1 under the lamp. */
-.a-panel, .a-station-card { --muted: var(--muted-on-card); }
+/* Text inside lit cards uses the -on-card colours: plain --muted (~3.9:1) and --news (~4.3:1) drop below 4.5:1 under the lamp. */
+.a-panel, .a-station-card { --muted: var(--muted-on-card); --news: var(--news-on-card); }
 .a-panel { background: var(--lamp-soft), var(--card); border: 1px solid var(--card-line); border-radius: 12px; padding: 18px 20px; box-shadow: var(--shadow-card); }
 .a-panel header { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line); gap: 16px; }
 .a-panel header .ttl-wrap { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -1032,6 +1032,16 @@ input[type="range"]:focus-visible {
 .segment-inline.segment-station_id::before,
 .segment-inline.segment-sweeper::before,
 .segment-inline.segment-time_check::before { content: ""; display: inline-block; width: 1.3em; height: 1.3em; margin-right: 0.5em; flex-shrink: 0; background: currentColor; -webkit-mask: var(--seg-ic, none) center / contain no-repeat; mask: var(--seg-ic, none) center / contain no-repeat; }
+/* High-contrast modes repaint backgrounds, which would erase the mask icon: paint it in the system text colour instead. */
+@media (forced-colors: active) {
+  .segment-inline.segment-music::before,
+  .segment-inline.segment-banter::before,
+  .segment-inline.segment-ad::before,
+  .segment-inline.segment-news_flash::before,
+  .segment-inline.segment-station_id::before,
+  .segment-inline.segment-sweeper::before,
+  .segment-inline.segment-time_check::before { forced-color-adjust: none; background: CanvasText; }
+}
 .segment-inline.segment-music::before { --seg-ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 18V5l12-2v13' /%3E %3Ccircle cx='6' cy='18' r='3' /%3E %3Ccircle cx='18' cy='16' r='3' /%3E%3C/svg%3E"); }
 .segment-inline.segment-banter::before { --seg-ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z'/%3E%3Cpath d='M19 10v2a7 7 0 0 1-14 0v-2'/%3E%3Cline x1='12' y1='19' x2='12' y2='22'/%3E%3Cline x1='8' y1='22' x2='16' y2='22'/%3E%3C/svg%3E"); }
 .segment-inline.segment-ad::before { --seg-ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 11 18-5v12L3 13'/%3E%3Cpath d='M11.6 16.8a3 3 0 1 1-5.8-1.6'/%3E%3C/svg%3E"); }

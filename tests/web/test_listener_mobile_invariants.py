@@ -24,6 +24,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BASE_CSS = REPO_ROOT / "mammamiradio" / "web" / "static" / "base.css"
 LISTENER_CSS = REPO_ROOT / "mammamiradio" / "web" / "static" / "listener.css"
+TOKENS_CSS = REPO_ROOT / "mammamiradio" / "web" / "static" / "tokens.css"
 LISTENER_JS = REPO_ROOT / "mammamiradio" / "web" / "static" / "listener.js"
 LISTENER_HTML = REPO_ROOT / "mammamiradio" / "web" / "templates" / "listener.html"
 UI_COPY = REPO_ROOT / "mammamiradio" / "web" / "ui_copy.py"
@@ -872,10 +873,26 @@ def test_listener_ticker_loops_without_a_seam() -> None:
 
 
 def test_listener_stamp_label_fits_on_two_lines() -> None:
+    """The "Poste Radio" label breaks only at its <br> and never wraps; the frequency line below it wraps on purpose."""
     html = LISTENER_HTML.read_text(encoding="utf-8")
     assert '<span class="stamp-top">Poste<br>Radio</span>' in html
     body = "\n".join(_rule_bodies_for_selector(_read_listener_css(), ".mmr-dedica-stamp .stamp-top"))
     assert _decl(body, "font-size") == "9px" and _decl(body, "white-space") == "nowrap"
+
+
+def test_listener_stamp_frequency_wraps_inside_the_stamp() -> None:
+    """The operator writes the frequency; a long one wraps to two lines instead of running off the stamp."""
+    rules = _rule_bodies_for_selector(_read_listener_css(), ".mmr-dedica-stamp .stamp-bot")
+    body = "\n".join(rules)
+    assert "white-space: normal" in body and "overflow-wrap: anywhere" in body
+    assert "-webkit-line-clamp: 2" in body and "overflow: hidden" in body
+    # Chrome and Safari apply the two-line limit only to a vertical -webkit-box;
+    # line-clamp is the standard name, and max-width keeps the wrap inside the stamp.
+    override = rules[-1]
+    assert _decl(override, "display") == "-webkit-box"
+    assert _decl(override, "-webkit-box-orient") == "vertical"
+    assert _decl(override, "line-clamp") == "2"
+    assert _decl(override, "max-width") == "100%"
 
 
 def test_listener_every_icon_class_in_use_is_defined() -> None:
@@ -891,6 +908,58 @@ def test_listener_every_icon_class_in_use_is_defined() -> None:
     assert "background: currentColor" in base and "var(--ic, none)" in base
 
 
+def test_listener_icons_survive_high_contrast_mode() -> None:
+    """Forced colours repaint backgrounds, which would erase a mask icon painted with currentColor."""
+    css = _read_listener_css()
+    forced = re.search(r"@media \(forced-colors: active\) \{(.*?)\}\s*\}", css, re.DOTALL)
+    assert forced, "listener.css needs a forced-colors rule for the mask icons."
+    body = "\n".join(_rule_bodies_for_selector(forced.group(1) + "}", ".ic"))
+    assert "forced-color-adjust: none" in body and "background: CanvasText" in body
+
+
+def _hex_rgb(value: str) -> tuple[int, int, int]:
+    value = value.lstrip("#")
+    return int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16)
+
+
+def _contrast(fg: tuple[float, ...], bg: tuple[float, ...]) -> float:
+    def lum(colour: tuple[float, ...]) -> float:
+        def channel(c: float) -> float:
+            c /= 255
+            return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+        r, g, b = (channel(c) for c in colour)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    hi, lo = sorted((lum(fg), lum(bg)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def test_listener_card_text_colours_hold_contrast_on_the_card() -> None:
+    """Every text colour on a listener card holds 4.5:1 on --card.
+
+    The lamp sits at the top left, where rows put the time and the title, so
+    those colours must also hold 4.5:1 under the brightest lamp. Segment colours
+    and --muted sit in the right-hand column, away from the light.
+    """
+    tokens = TOKENS_CSS.read_text(encoding="utf-8")
+
+    def token(name: str) -> tuple[int, int, int]:
+        match = re.search(rf"--{name}:\s*(#[0-9A-Fa-f]{{6}})", tokens)
+        assert match, f"tokens.css must define --{name} as a hex colour"
+        return _hex_rgb(match.group(1))
+
+    card = token("card")
+    lamp = re.search(r"--lamp:\s*radial-gradient\([^,]+,\s*rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)", tokens)
+    assert lamp
+    alpha = float(lamp.group(4))
+    lit = tuple(b + alpha * (int(c) - b) for b, c in zip(card, lamp.group(1, 2, 3), strict=True))
+    for name in ("cream", "cream-dk", "text-secondary", "sun", "seg-music-text", "seg-banter", "news", "muted"):
+        assert _contrast(token(name), card) >= 4.5, f"--{name} drops below 4.5:1 on --card."
+    for name in ("cream", "cream-dk", "text-secondary", "sun"):
+        assert _contrast(token(name), lit) >= 4.5, f"--{name} drops below 4.5:1 under the lamp."
+
+
 def test_listener_dial_glows_on_air_and_stays_readable_when_paused() -> None:
     css = _read_listener_css()
     on_air = "\n".join(_rule_bodies_for_selector(css, ".mmr-radio.is-playing .mmr-display"))
@@ -899,13 +968,21 @@ def test_listener_dial_glows_on_air_and_stays_readable_when_paused() -> None:
     paused_unit = "\n".join(_rule_bodies_for_selector(css, ".mmr-radio:not(.is-playing) .mmr-display-unit"))
     assert float(_decl(paused_mhz, "opacity") or 0) >= 0.7, "paused frequency must stay legible."
     assert float(_decl(paused_unit, "opacity") or 0) >= 0.7, "paused FM label must stay legible."
+    paused_strip = "\n".join(_rule_bodies_for_selector(css, ".mmr-radio:not(.is-playing) .mmr-display-strip"))
+    paused_waves = "\n".join(_rule_bodies_for_selector(css, ".mmr-radio:not(.is-playing) .mmr-waves"))
+    assert _decl(paused_strip, "opacity") == "0.28", "the colour strip dims while paused."
+    assert _decl(paused_waves, "opacity") == "0", "the sound waves disappear while paused."
+    on_air_mhz = "\n".join(_rule_bodies_for_selector(css, ".mmr-radio.is-playing .mmr-display-mhz"))
+    assert _decl(on_air_mhz, "color") == "#ffe2a3", "the frequency turns warm on air."
+    fade = "\n".join(_rule_bodies_for_selector(css, ".mmr-waves"))
+    assert "opacity 600ms" in fade, "waves fade, never snap, when playback stops."
 
 
 def test_listener_controls_stay_visible_on_lamplight_cards() -> None:
     """The copper card edge must not be reused where it is the only contrast."""
     css = _read_listener_css()
     bar = "\n".join(_rule_bodies_for_selector(css, ".mmr-np-bar"))
-    assert _decl(bar, "background") == "var(--card-track)", "progress track vanishes on --card-strong."
+    assert _decl(bar, "background") == "var(--card-track)", "progress track vanishes on the card."
     ghost = "\n".join(_rule_bodies_for_selector(css, ".btn-ghost"))
     assert _decl(ghost, "border") == "1px solid var(--card-control-line)", "ghost buttons need their own cream edge."
 
