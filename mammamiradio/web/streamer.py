@@ -7706,7 +7706,7 @@ async def og_card(request: Request):
 
 @router.get("/favicon.ico")
 async def favicon():
-    """Serve the canonical app logo at the browser's default favicon path."""
+    """Serve the small radio mark at the browser's default favicon path."""
     return FileResponse(
         _STATIC_DIR / "favicon.svg",
         media_type="image/svg+xml",

@@ -8,6 +8,9 @@ Dates for published releases use Europe/Berlin.
 
 ## [Unreleased]
 
+- New station icon: a classic radio with the Italian flag across its top, in
+  the app, the browser tab and the Home Assistant add-on store. Browser tabs
+  get a simpler small radio that stays crisp at 16px.
 - The listener page's cards (schedule, dedications, about) look like a warm
   lamp-lit bar at night, with a copper edge. The schedule shows each segment
   as an icon and a word, the radio dial glows while the station is on air,

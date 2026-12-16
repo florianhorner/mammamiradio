@@ -95,7 +95,7 @@ Always read `docs/design/system.md` before making any visual or UI decision; all
 
 - `mammamiradio/assets/logo.svg` is the canonical vector; every raster (HA add-on icon and logo PNGs) is regenerated from it with the commands in `docs/design/system.md` "File locations", whose table also maps the hero banner, social card, hero composite template, and favicon.
 - `docs/design/system.md` owns palette, typography, components, motion, and anti-patterns.
-- `mammamiradio/web/static/favicon.svg` stays byte-for-byte identical to the logo (`tests/web/test_route_smoke.py` enforces it); the browser fallback route is `/favicon.ico`.
+- `mammamiradio/web/static/favicon.svg` stays byte-for-byte identical to the small radio mark `icon-192.svg` (`tests/web/test_route_smoke.py` enforces it); the browser fallback route is `/favicon.ico`. `python scripts/sync_brand_assets.py` refreshes every copy and HA PNG; `--check` (run by `tests/scripts/test_sync_brand_assets.py`) fails when one is out of step.
 
 ## Brand safety — hard rule
 
