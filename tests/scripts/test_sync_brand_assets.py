@@ -17,7 +17,7 @@ def test_brand_copies_and_pngs_are_in_step() -> None:
 def test_check_names_a_stale_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A logo edit without re-rendering, or a hand-edited copy, is reported."""
     root = tmp_path
-    for rel in [*brand.SVG_COPIES, *brand.PNG_RENDERS]:
+    for rel in [*brand.SVG_COPIES, *brand.PNG_RENDERS, brand.MASKABLE]:
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_bytes(b"old")
     logo = root / "logo.svg"
@@ -35,6 +35,7 @@ def test_check_names_a_stale_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert "docs/explainer/public/logo.svg differs from logo.svg" in found
     assert "logo.svg changed since the PNGs were rendered" in found
     assert any("ha-addon/mammamiradio/icon.png" in line for line in found)
+    assert any("icon-maskable.svg" in line for line in found)
     assert brand.main(["--check"]) == 1
 
 
