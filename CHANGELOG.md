@@ -8,6 +8,9 @@ Dates for published releases use Europe/Berlin.
 
 ## [Unreleased]
 
+- The control room's panels use the same lamp-lit card as the listener page,
+  turned down for small text, and every segment badge (music, banter, ad,
+  news, station id, sweeper, time check) shows an icon next to its name.
 - New station icon: a classic radio with the Italian flag across its top, in
   the app, the browser tab and the Home Assistant add-on store. Browser tabs
   get a simpler small radio that stays crisp at 16px.
