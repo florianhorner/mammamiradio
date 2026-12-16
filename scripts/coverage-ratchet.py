@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Coverage ratchet — automatic, per-module coverage floor enforcement.
 
-Three modes:
+Four modes:
   check   — fail if any module drops below its floor (CI on PRs)
+  shard   — run one CI test shard and keep its raw coverage data
   update  — ratchet floors up to current coverage (CI on main merge)
   init    — generate initial floors from current coverage
 
@@ -33,6 +34,11 @@ COVERAGE_SNAPSHOT = (
     Path(os.environ["COVERAGE_RATCHET_SNAPSHOT"]) if os.environ.get("COVERAGE_RATCHET_SNAPSHOT") else None
 )
 COVERAGE_INPUT = Path(os.environ["COVERAGE_RATCHET_INPUT"]) if os.environ.get("COVERAGE_RATCHET_INPUT") else None
+# Set in the job that merges CI test shards: read their coverage data files from
+# this directory instead of running pytest here (see cmd_shard / combine_shards).
+COMBINE_DIR = (
+    Path(os.environ["COVERAGE_RATCHET_COMBINE_DIR"]) if os.environ.get("COVERAGE_RATCHET_COMBINE_DIR") else None
+)
 # Repo root for mapping a module key back to its source file. scripts/ -> repo root.
 SOURCE_ROOT = Path(__file__).resolve().parent.parent
 HEARTBEAT_SECONDS = 30.0
@@ -131,6 +137,60 @@ def _run_streaming(command: list[str], *, heartbeat_seconds: float = HEARTBEAT_S
     return subprocess.CompletedProcess(command, process.wait(), "".join(output), "")
 
 
+def combine_shards(directory: Path, report: Path) -> subprocess.CompletedProcess:
+    """Merge shard coverage data and print the same per-module table pytest-cov prints.
+
+    Every failure is fatal: a shard that uploaded nothing, a combine error, or
+    the aggregate falling under fail_under all return non-zero, exactly like a
+    failing pytest run does on the unsharded path.
+    """
+    # ".coverage" or ".coverage.<suffix>" only: never .coverage-floors.json or a .coveragerc.
+    data_files = sorted(
+        str(path)
+        for path in directory.rglob(".coverage*")
+        if path.is_file() and (path.name == ".coverage" or path.name.startswith(".coverage."))
+    )
+    if not data_files:
+        print(f"ERROR: no coverage data files under {directory}", file=sys.stderr)
+        return subprocess.CompletedProcess([], 1, "", "")
+    combined = subprocess.run([sys.executable, "-m", "coverage", "combine", "--keep", *data_files], check=False)
+    if combined.returncode != 0:
+        return subprocess.CompletedProcess(combined.args, combined.returncode, "", "")
+    exported = subprocess.run([sys.executable, "-m", "coverage", "json", "-q", "-o", str(report)], check=False)
+    if exported.returncode not in (0, 2):  # 2 = under fail_under; the report below fails on it too
+        return subprocess.CompletedProcess(exported.args, exported.returncode, "", "")
+    return _run_streaming([sys.executable, "-m", "coverage", "report", "-m"])
+
+
+def cmd_shard() -> int:
+    """Run this CI shard's tests (CI_TEST_SHARD, tests/ci_shard.py) and keep raw coverage data.
+
+    No per-module parsing and no aggregate floor here: one shard covers only part
+    of the package. The job that merges the shards runs ``check`` with
+    COVERAGE_RATCHET_COMBINE_DIR, which enforces both on the whole suite.
+    """
+    if not os.environ.get("CI_TEST_SHARD", "").strip():
+        print("ERROR: shard mode needs CI_TEST_SHARD, for example 2/4", file=sys.stderr)
+        return 1
+    result = _run_streaming(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "tests/",
+            "--cov=mammamiradio",
+            "--cov-report=",
+            "--cov-fail-under=0",
+            "--durations=20",
+            "--durations-min=1.0",
+            "-q",
+            *junit_args(),
+            *xdist_args(),
+        ]
+    )
+    return result.returncode
+
+
 def run_coverage() -> tuple[dict[str, int], int]:
     """Keep rounded module floors, but never round up the aggregate threshold.
 
@@ -139,22 +199,25 @@ def run_coverage() -> tuple[dict[str, int], int]:
     """
     with TemporaryDirectory(prefix="coverage-ratchet-") as directory:
         report = Path(directory) / "coverage.json"
-        result = _run_streaming(
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                "tests/",
-                "--cov=mammamiradio",
-                "--cov-report=term-missing",
-                f"--cov-report=json:{report}",
-                "--durations=20",
-                "--durations-min=1.0",
-                "-q",
-                *junit_args(),
-                *xdist_args(),
-            ]
-        )
+        if COMBINE_DIR is not None:
+            result = combine_shards(COMBINE_DIR, report)
+        else:
+            result = _run_streaming(
+                [
+                    sys.executable,
+                    "-m",
+                    "pytest",
+                    "tests/",
+                    "--cov=mammamiradio",
+                    "--cov-report=term-missing",
+                    f"--cov-report=json:{report}",
+                    "--durations=20",
+                    "--durations-min=1.0",
+                    "-q",
+                    *junit_args(),
+                    *xdist_args(),
+                ]
+            )
         if result.returncode == 0:
             raw_total = json.loads(report.read_text())["totals"]["percent_covered"]
             if type(raw_total) not in (int, float) or not math.isfinite(raw_total) or not 0 <= raw_total <= 100:
@@ -175,7 +238,8 @@ def run_coverage() -> tuple[dict[str, int], int]:
 
     if result.returncode != 0:
         print(
-            f"ERROR: pytest failed (returncode={result.returncode}). "
+            f"ERROR: {'coverage combine/report' if COMBINE_DIR is not None else 'pytest'} failed "
+            f"(returncode={result.returncode}). "
             "Coverage parsing is not a pass signal — fix tests before re-running.",
             file=sys.stderr,
         )
@@ -406,10 +470,10 @@ def cmd_init() -> int:
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) > 1 else "check"
 
-    handlers = {"check": cmd_check, "update": cmd_update, "init": cmd_init}
+    handlers = {"check": cmd_check, "update": cmd_update, "init": cmd_init, "shard": cmd_shard}
     handler = handlers.get(mode)
     if handler is None:
-        print(f"Usage: {sys.argv[0]} [check|update|init]")
+        print(f"Usage: {sys.argv[0]} [check|update|init|shard]")
         return 1
     try:
         return handler()
