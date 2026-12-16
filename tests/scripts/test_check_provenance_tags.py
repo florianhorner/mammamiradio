@@ -177,13 +177,15 @@ def test_checked_in_manifest_pins_are_well_formed() -> None:
 def test_quality_workflow_checks_tags_on_the_base_repository() -> None:
     """The CI step must ask the base repository, never the PR head or a fork."""
     workflow = yaml.safe_load((guard.REPO_ROOT / ".github" / "workflows" / "quality.yml").read_text(encoding="utf-8"))
-    steps = workflow["jobs"]["tests"]["steps"]
+    steps = workflow["jobs"]["test-shard"]["steps"]
     names = [step.get("name") for step in steps]
     step = next(s for s in steps if "check_provenance_tags.py" in str(s.get("run", "")))
     assert step["env"]["BASE_REMOTE"] == "${{ github.server_url }}/${{ github.repository }}.git"
     assert '--remote "$BASE_REMOTE"' in step["run"]
     assert "head" not in step["env"]["BASE_REMOTE"]
-    # Runs after the coverage gate, and even when it fails, so it never hides test results.
-    assert names.index(step["name"]) > names.index("Coverage gate (runs pytest + per-module floors)")
-    # Runs only upstream (fork PRs into it included); a copy cannot create tags here.
-    assert step["if"] == "${{ !cancelled() && github.repository == 'florianhorner/mammamiradio' }}"
+    # Runs after the tests, and even when they fail, so it never hides test results.
+    assert names.index(step["name"]) > names.index("Tests for this shard")
+    # Runs once (shard 1), and only upstream (fork PRs into it included); a copy cannot create tags here.
+    assert step["if"] == (
+        "${{ !cancelled() && matrix.shard == 1 && github.repository == 'florianhorner/mammamiradio' }}"
+    )
