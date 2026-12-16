@@ -8,6 +8,10 @@ Dates for published releases use Europe/Berlin.
 
 ## [Unreleased]
 
+- The listener page's cards (schedule, dedications, about) look like a warm
+  lamp-lit bar at night, with a copper edge. The schedule shows each segment
+  as an icon and a word, the radio dial glows while the station is on air,
+  and the scrolling ticker no longer jumps when it loops.
 - Log lines carry a date and time. App, web server and add-on startup lines in
   the Home Assistant log tab start with `YYYY-MM-DD HH:MM:SS+ZZZZ`, so you can
   match them to what you heard on air.
