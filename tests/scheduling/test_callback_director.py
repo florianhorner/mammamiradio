@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from mammamiradio.core.config import load_config
-from mammamiradio.core.models import Segment, SegmentType, StationState, Track
+from mammamiradio.core.models import AIR_NEXT_PREDECESSOR_EPOCH_KEY, Segment, SegmentType, StationState, Track
 from mammamiradio.hosts.ad_creative import AdBrand, AdPart, AdScript, AdVoice
 from mammamiradio.hosts.verbal_gag_ledger import VerbalGagLedger
 from mammamiradio.scheduling.producer import run_producer
@@ -65,6 +65,65 @@ async def _run_until_queued(queue, state, config, timeout: float = 5.0):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("writer", ["no_model", "model_error", "generated"])
+async def test_air_next_news_retries_only_song_dependent_copy(tmp_path, writer):
+    state = _make_state()
+    config = _make_config(tmp_path)
+    queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=1)
+    first, second = state.playlist
+
+    def play(track):
+        state.on_stream_segment(
+            Segment(
+                type=SegmentType.MUSIC,
+                path=tmp_path / f"{track.spotify_id}.mp3",
+                duration_sec=track.duration_ms / 1000,
+                metadata={"title": track.title, "artist": track.artist},
+            )
+        )
+
+    play(first)
+    state.set_force_next(SegmentType.NEWS_FLASH)
+    state.operator_force_pending = SegmentType.NEWS_FLASH
+    rendered = []
+
+    async def synthesize(text, _voice, path, **_kwargs):
+        if not rendered:
+            play(second)
+        rendered.append(text)
+        path.write_bytes(b"audio")
+        return path
+
+    with (
+        patch(f"{SCRIPTWRITER_MODULE}.has_script_llm", return_value=writer != "no_model"),
+        patch(
+            f"{SCRIPTWRITER_MODULE}._generate_json_response_with_language_guard",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("writer unavailable") if writer == "model_error" else None,
+            return_value={"text": "The evening bulletin is on the air."},
+        ) as model,
+        patch(f"{MODULE}.synthesize", side_effect=synthesize),
+        patch(f"{MODULE}._try_crossfade", side_effect=lambda path, *_args, **_kwargs: path),
+        patch(f"{MODULE}._apply_talk_bed", side_effect=lambda path, *_args, **_kwargs: path),
+        patch(f"{MODULE}.fetch_home_context", new_callable=AsyncMock),
+    ):
+        await _run_until_queued(queue, state, config)
+
+    flash = queue.get_nowait()
+    assert flash.type is SegmentType.NEWS_FLASH
+    if writer == "generated":
+        assert len(rendered) == 2
+        assert first.display in model.await_args_list[0].kwargs["prompt"]
+        assert second.display in model.await_args_list[1].kwargs["prompt"]
+        assert flash.metadata[AIR_NEXT_PREDECESSOR_EPOCH_KEY] == state.audible_playback_epoch
+    else:
+        assert len(rendered) == 1
+        assert model.await_count == (1 if writer == "model_error" else 0)
+        assert AIR_NEXT_PREDECESSOR_EPOCH_KEY not in flash.metadata
+        assert flash.air_next_force_revision is None
+
+
+@pytest.mark.asyncio
 async def test_callback_lands_retires_gag(tmp_path):
     """Model reports it used the gag -> the gag is retired (pruned) at queue time."""
     state = _make_state()
@@ -76,7 +135,8 @@ async def test_callback_lands_retires_gag(tmp_path):
     gid = next(iter(state.verbal_gag_ledger.gags))
     gag = state.verbal_gag_ledger.gags[gid]
 
-    async def _flash(state_arg, config_arg, callback_gag=None, submission_guard=None):
+    async def _flash(state_arg, config_arg, callback_gag=None, submission_guard=None, *, playback_tracks=None):
+        assert playback_tracks is None
         if callback_gag:
             state_arg.pending_callback_landed = True  # model landed it
         return (host, "Flash con un ventilatore!", "sports")
@@ -106,7 +166,8 @@ async def test_callback_ignored_does_not_retire(tmp_path):
     gid = next(iter(state.verbal_gag_ledger.gags))
     gag = state.verbal_gag_ledger.gags[gid]
 
-    async def _flash(state_arg, config_arg, callback_gag=None, submission_guard=None):
+    async def _flash(state_arg, config_arg, callback_gag=None, submission_guard=None, *, playback_tracks=None):
+        assert playback_tracks is None
         if callback_gag:
             state_arg.pending_callback_landed = False  # model ignored it
         return (host, "Flash senza riferimenti.", "sports")
@@ -145,7 +206,8 @@ async def test_discarded_segment_does_not_retire(tmp_path):
         offer_calls += 1
         return (gid, gag) if offer_calls == 1 else None  # only the discarded one carries the gag
 
-    async def _flash(state_arg, config_arg, callback_gag=None, submission_guard=None):
+    async def _flash(state_arg, config_arg, callback_gag=None, submission_guard=None, *, playback_tracks=None):
+        assert playback_tracks is None
         if callback_gag:
             state_arg.pending_callback_landed = True  # would retire IF it queued
             # A real source switch mid-generation, which is what this test always
@@ -185,7 +247,8 @@ async def test_flash_empty_ledger_no_callback_no_dead_air(tmp_path):
     flash_path.write_bytes(b"\x00" * 2048)
     seen_callback_gag = []
 
-    async def _flash(state_arg, config_arg, callback_gag=None, submission_guard=None):
+    async def _flash(state_arg, config_arg, callback_gag=None, submission_guard=None, *, playback_tracks=None):
+        assert playback_tracks is None
         seen_callback_gag.append(callback_gag)
         return (host, "Flash normale.", "sports")
 
@@ -213,7 +276,8 @@ async def test_flash_offer_raises_is_guarded(tmp_path):
     flash_path.write_bytes(b"\x00" * 2048)
     seen_callback_gag = []
 
-    async def _flash(state_arg, config_arg, callback_gag=None, submission_guard=None):
+    async def _flash(state_arg, config_arg, callback_gag=None, submission_guard=None, *, playback_tracks=None):
+        assert playback_tracks is None
         seen_callback_gag.append(callback_gag)
         return (host, "Flash normale.", "sports")
 
@@ -277,7 +341,9 @@ async def test_ad_callback_lands_retires_gag(tmp_path):
         callback_gag=None,
         submission_guard=None,
         require_generated=False,
+        playback_tracks=None,
     ):
+        assert playback_tracks is None
         if callback_gag:
             state_arg.pending_callback_landed = True
         return fake_script
@@ -327,7 +393,9 @@ async def test_ad_callback_ignored_does_not_retire(tmp_path):
         callback_gag=None,
         submission_guard=None,
         require_generated=False,
+        playback_tracks=None,
     ):
+        assert playback_tracks is None
         if callback_gag:
             state_arg.pending_callback_landed = False
         return fake_script
