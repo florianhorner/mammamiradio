@@ -558,8 +558,8 @@
       },
       {
         "name": "shadow-overlay",
-        "value": "0 8px 40px rgba(0, 0, 0, 0.4)",
-        "usage": "Overlay lift: toasts, floating panels."
+        "value": "0 8px 40px rgba(0, 0, 0, 0.45), 0 0 24px rgba(236, 204, 48, 0.1)",
+        "usage": "Overlay lift with a faint gold glow: the admin toast."
       },
       {
         "name": "shadow-needle",

@@ -120,6 +120,7 @@ The `tests/` tree mirrors the source tree exactly. To find the test for `mammami
 | Festival Mode (operator guide)   | `docs/festival-mode.md`          |
 | Adding a new party mode theme    | `docs/party-mode-extension.md`   |
 | Design system (colors, fonts)    | `docs/design/system.md`          |
+| Design-system token snapshot     | `docs/design/design-system-tokens.json` (checked against `tokens.css`) |
 | Admin panel layout standards     | `docs/design/admin-panel.md`     |
 | Listener interaction contract    | `docs/design/listener-contract.md` |
 | Conductor workspace lifecycle    | `docs/conductor.md`              |

@@ -509,7 +509,10 @@ def test_system_md_root_tokens_match_tokens_css_values() -> None:
 def _design_system_tokens() -> dict[str, str]:
     """CSS custom properties described by the committed design-system snapshot."""
     data = json.loads(DESIGN_SYSTEM_TOKENS.read_text(encoding="utf-8"))
-    first_theme = data["color"]["themes"][0]["id"]
+    themes = data["color"]["themes"]
+    # The app has one theme; a second one must come with tests that compare it too.
+    assert len(themes) == 1, f"design-system snapshot has {len(themes)} themes; only one is compared to tokens.css."
+    first_theme = themes[0]["id"]
     tokens = {f"--font-{key}": stack for key, stack in data["type"]["families"].items()}
     for family in data.values():
         if not isinstance(family, dict):
@@ -523,14 +526,19 @@ def _design_system_tokens() -> dict[str, str]:
 
 
 # Intended differences between the design system and tokens.css, each with its reason.
-_DESIGN_SYSTEM_ONLY = {
-    "--bg2": "alias of --bg-elevated kept for older design pages",
-    "--ai-purple": "used by design-system cards only",
-    "--space-0.5": "2px hairline step, design-system only",
-    "--shadow-play": "named in the design system, written inline in base.css",
-    "--shadow-play-playing": "named in the design system, written inline in base.css",
-    "--shadow-overlay": "named in the design system only",
-    "--shadow-needle": "named in the design system only",
+# A token the app writes inline names the file that holds its value; the value
+# is checked there. The others are unused in the app.
+_DESIGN_SYSTEM_ONLY: dict[str, tuple[str, Path | None]] = {
+    "--bg2": ("legacy alias of --bg-elevated, unused in the app", None),
+    "--ai-purple": ("design-system cards only, unused in the app", None),
+    "--space-0.5": ("2px hairline step, unused in the app", None),
+    "--shadow-needle": ("design-system dial needle only, unused in the app", None),
+    "--shadow-play": ("written inline in .play-btn", REPO_ROOT / "mammamiradio" / "web" / "static" / "base.css"),
+    "--shadow-play-playing": (
+        "written inline in .play-btn.playing",
+        REPO_ROOT / "mammamiradio" / "web" / "static" / "base.css",
+    ),
+    "--shadow-overlay": ("written inline in the admin .a-toast", ADMIN_HTML),
 }
 _TOKENS_CSS_ONLY = {
     "--transition-fast": "the design-system token format has no motion family",
@@ -565,12 +573,20 @@ def test_design_system_snapshot_matches_tokens_css() -> None:
     }
     assert not mismatched, f"design-system values drifted from tokens.css (tokens.css is authoritative): {mismatched}"
 
+    for name, (reason, source) in _DESIGN_SYSTEM_ONLY.items():
+        if source is None:
+            continue
+        inline = re.sub(r"\s+", "", source.read_text(encoding="utf-8")).lower()
+        assert normalized(design[name]) in inline, (
+            f"{name} ({reason}) drifted: {design[name]!r} is not in {source.name}, which is authoritative."
+        )
+
 
 def test_system_md_layout_names_radius_tokens_without_values() -> None:
     """The radius rule names tokens only: a copied value drifted once already."""
     lines = [line for line in SYSTEM_MD.read_text(encoding="utf-8").splitlines() if "**Border radius:**" in line]
     assert len(lines) == 1, "system.md must keep exactly one **Border radius:** rule."
-    assert not re.search(r"\d+(?:\.\d+)?(?:px|rem)", lines[0]), f"name the --radius-* tokens, not values: {lines[0]}"
+    assert not re.search(r"\d", lines[0]), f"name the --radius-* tokens, not values: {lines[0]}"
 
 
 def test_tricolor_stripes_use_flag_tokens() -> None:
