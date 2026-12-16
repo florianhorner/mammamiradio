@@ -1,0 +1,70 @@
+name: merge-train
+
+# Updates only the oldest armed PR that is behind main, so one PR at a time
+# reruns CI instead of every open PR after every merge. Decision logic and its
+# rules: scripts/merge-train.py; runbook: docs/runbooks/parallel-workspaces.md
+# "Merge train".
+#
+# Off until both are true:
+#   1. Repository variable MERGE_TRAIN=1.
+#   2. A GitHub App is installed on this repository (contents: write,
+#      pull-requests: write), with its id in variable MERGE_TRAIN_APP_ID and
+#      its private key in secret MERGE_TRAIN_APP_PRIVATE_KEY. GITHUB_TOKEN
+#      cannot do this job: a branch update it makes starts no CI, so the PR
+#      would never get the green checks it needs to merge.
+# Without them the job reports what it would do and changes nothing.
+
+on:
+  push:
+    branches: [main]
+  # Base-branch code only: this workflow never checks out or runs PR code.
+  pull_request_target:
+    types: [auto_merge_enabled, labeled, unlabeled, ready_for_review]
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+  statuses: read
+
+concurrency:
+  group: merge-train
+  cancel-in-progress: false
+
+jobs:
+  advance:
+    name: merge train
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.repository == 'florianhorner/mammamiradio' && vars.MERGE_TRAIN != '0'
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          # Always the default branch, also for pull_request_target events.
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: App token
+        id: app
+        if: vars.MERGE_TRAIN == '1' && vars.MERGE_TRAIN_APP_ID != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.MERGE_TRAIN_APP_ID }}
+          private-key: ${{ secrets.MERGE_TRAIN_APP_PRIVATE_KEY }}
+
+      - name: Advance the train
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.GITHUB_TOKEN }}
+          LIVE: ${{ steps.app.outputs.token != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$LIVE" = "true" ]; then
+            python3 scripts/merge-train.py | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Merge train is off (needs MERGE_TRAIN=1 and the App). Dry run:" | tee -a "$GITHUB_STEP_SUMMARY"
+            python3 scripts/merge-train.py --dry-run | tee -a "$GITHUB_STEP_SUMMARY"
+          fi

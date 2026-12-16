@@ -1,0 +1,191 @@
+"""Decision guards for the merge train (scripts/merge-train.py)."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts" / "merge-train.py"
+WORKFLOW = ROOT / ".github" / "workflows" / "merge-train.yml"
+REPO = "owner/repo"
+REQUIRED = ["quality", "pi-smoke"]
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("merge_train", SCRIPT)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    # dataclasses resolve their module through sys.modules.
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+train = _load()
+
+
+def _pr(number, state, *, created, checks="green", labels=(), bot=False, draft=False, armed=True):
+    return {
+        "number": number,
+        "created_at": created,
+        "draft": draft,
+        "auto_merge": {"merge_method": "squash"} if armed else None,
+        "labels": [{"name": name} for name in labels],
+        "user": {"type": "Bot" if bot else "User"},
+        "mergeable_state": state,
+        "head": {"sha": f"sha{number}"},
+        "_checks": checks,
+    }
+
+
+class FakeGitHub:
+    def __init__(self, prs, *, required=REQUIRED):
+        self.prs = {pr["number"]: pr for pr in prs}
+        self.required = required
+        self.writes: list[tuple[str, dict]] = []
+
+    def __call__(self, path, *, method="GET", fields=None):
+        if method != "GET":
+            self.writes.append((path, fields or {}))
+            return {}
+        if path.endswith("/rules/branches/main"):
+            checks = [{"context": name} for name in self.required]
+            return [{"type": "required_status_checks", "parameters": {"required_status_checks": checks}}]
+        if "/pulls?" in path:
+            return list(self.prs.values())
+        if "/pulls/" in path:
+            return self.prs[int(path.rsplit("/", 1)[1])]
+        if path.endswith("/status"):
+            return {"statuses": []}
+        if "/check-runs" in path:
+            sha = path.split("/commits/")[1].split("/")[0]
+            pr = next(pr for pr in self.prs.values() if pr["head"]["sha"] == sha)
+            return {"check_runs": [_run(name, pr["_checks"]) for name in self.required]}
+        raise AssertionError(f"unexpected call {path}")
+
+
+def _run(name, checks):
+    if checks == "pending":
+        return {"name": name, "status": "in_progress", "conclusion": None, "started_at": "t"}
+    conclusion = "failure" if checks == "red" else "success"
+    return {"name": name, "status": "completed", "conclusion": conclusion, "started_at": "t"}
+
+
+def test_updates_only_the_oldest_behind_pr() -> None:
+    api = FakeGitHub(
+        [
+            _pr(3, "behind", created="2026-12-03"),
+            _pr(1, "behind", created="2026-12-01"),
+            _pr(2, "behind", created="2026-12-02"),
+        ]
+    )
+    decision = train.run(api, REPO, dry_run=False)
+    assert (decision.action, decision.pr) == ("update", 1)
+    assert api.writes == [(f"repos/{REPO}/pulls/1/update-branch", {"expected_head_sha": "sha1"})]
+
+
+def test_waits_while_an_up_to_date_pr_is_still_running_its_checks() -> None:
+    api = FakeGitHub(
+        [_pr(1, "behind", created="2026-12-01"), _pr(2, "blocked", created="2026-12-02", checks="pending")]
+    )
+    decision = train.run(api, REPO, dry_run=False)
+    assert (decision.action, decision.pr) == ("wait", 2)
+    assert api.writes == []
+
+
+@pytest.mark.parametrize("state", ["clean", "unstable", "has_hooks", "unknown"])
+def test_waits_when_a_pr_is_landing_or_not_computed(state) -> None:
+    api = FakeGitHub([_pr(1, state, created="2026-12-01"), _pr(2, "behind", created="2026-12-02")])
+    decision = train.run(api, REPO, dry_run=False)
+    assert decision.action == "wait"
+    assert api.writes == []
+
+
+def test_skips_stuck_prs_instead_of_stalling_the_train() -> None:
+    api = FakeGitHub(
+        [
+            _pr(1, "dirty", created="2026-12-01"),
+            _pr(2, "blocked", created="2026-12-02", checks="red"),
+            _pr(3, "blocked", created="2026-12-03", checks="green"),
+            _pr(4, "behind", created="2026-12-04", checks="red"),
+            _pr(5, "behind", created="2026-12-05"),
+        ]
+    )
+    decision = train.run(api, REPO, dry_run=False)
+    assert (decision.action, decision.pr) == ("update", 5)
+    assert [note.split(" ")[0] for note in decision.notes] == ["#1", "#2", "#3", "#4"]
+
+
+def test_leaves_unarmed_draft_bot_and_held_prs_alone() -> None:
+    api = FakeGitHub(
+        [
+            _pr(1, "behind", created="2026-12-01", armed=False),
+            _pr(2, "behind", created="2026-12-02", draft=True),
+            _pr(3, "behind", created="2026-12-03", bot=True),
+            _pr(4, "behind", created="2026-12-04", labels=("hold",)),
+            _pr(5, "behind", created="2026-12-05", labels=("manual-land",)),
+            _pr(6, "behind", created="2026-12-06", labels=("skip-queue",)),
+        ]
+    )
+    decision = train.run(api, REPO, dry_run=False)
+    assert decision.action == "idle"
+    assert api.writes == []
+
+
+def test_dry_run_never_writes() -> None:
+    api = FakeGitHub([_pr(1, "behind", created="2026-12-01")])
+    decision = train.run(api, REPO, dry_run=True)
+    assert (decision.action, decision.pr) == ("update", 1)
+    assert api.writes == []
+
+
+def test_missing_required_check_counts_as_pending_not_green() -> None:
+    api = FakeGitHub([_pr(1, "blocked", created="2026-12-01")], required=REQUIRED)
+    api.prs[1]["_checks"] = "green"
+    original = api.__call__
+
+    def only_quality(path, **kwargs):
+        result = original(path, **kwargs)
+        if "/check-runs" in path:
+            result["check_runs"] = [run for run in result["check_runs"] if run["name"] == "quality"]
+        return result
+
+    assert train.checks_state(only_quality, REPO, "sha1", set(REQUIRED)) == "pending"
+
+
+def test_refuses_to_judge_without_required_checks() -> None:
+    api = FakeGitHub([_pr(1, "behind", created="2026-12-01")], required=[])
+    with pytest.raises(RuntimeError):
+        train.run(api, REPO, dry_run=False)
+    assert api.writes == []
+
+
+def test_main_stops_without_acting_on_a_github_error(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("GH_REPO", REPO)
+
+    def broken(path, **kwargs):
+        raise RuntimeError("gh api GET boom failed")
+
+    monkeypatch.setattr(train, "gh_api", broken)
+    assert train.main([]) == 1
+    assert "stopped without acting" in capsys.readouterr().err
+
+
+def test_workflow_is_off_by_default_and_never_runs_pr_code() -> None:
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    job = workflow["jobs"]["advance"]
+    steps = {step.get("name", step.get("uses", "")): step for step in job["steps"]}
+    assert steps["App token"]["if"] == "vars.MERGE_TRAIN == '1' && vars.MERGE_TRAIN_APP_ID != ''"
+    run = steps["Advance the train"]["run"]
+    assert "--dry-run" in run
+    checkout = next(step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/checkout@"))
+    assert checkout["with"]["ref"] == "${{ github.event.repository.default_branch }}"
+    assert checkout["with"]["persist-credentials"] is False
+    # The workflow's own token stays read-only; writes need the App token.
+    assert all(value in {"read"} for value in workflow["permissions"].values())
+    assert workflow["concurrency"] == {"group": "merge-train", "cancel-in-progress": False}
