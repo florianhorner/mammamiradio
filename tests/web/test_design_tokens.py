@@ -14,6 +14,7 @@ Decisions Log entry dated 2026-04-21.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -27,6 +28,7 @@ ADMIN_HTML = REPO_ROOT / "mammamiradio" / "web" / "templates" / "admin.html"
 _ADMIN_HTML_TEXT = ADMIN_HTML.read_text(encoding="utf-8")
 LISTENER_CSS = REPO_ROOT / "mammamiradio" / "web" / "static" / "listener.css"
 SYSTEM_MD = REPO_ROOT / "docs" / "design" / "system.md"
+DESIGN_SYSTEM_TOKENS = REPO_ROOT / "docs" / "design" / "design-system-tokens.json"
 CLIP_HTML = REPO_ROOT / "mammamiradio" / "web" / "templates" / "clip.html"
 _HTML_FILES = sorted((REPO_ROOT / "mammamiradio" / "web" / "templates").rglob("*.html"))
 _CSS_FILES = sorted((REPO_ROOT / "mammamiradio" / "web" / "static").glob("*.css"))
@@ -502,6 +504,73 @@ def test_system_md_root_tokens_match_tokens_css_values() -> None:
     assert not mismatched, (
         f"system.md :root token values drifted from tokens.css (tokens.css is authoritative): {mismatched}"
     )
+
+
+def _design_system_tokens() -> dict[str, str]:
+    """CSS custom properties described by the committed design-system snapshot."""
+    data = json.loads(DESIGN_SYSTEM_TOKENS.read_text(encoding="utf-8"))
+    first_theme = data["color"]["themes"][0]["id"]
+    tokens = {f"--font-{key}": stack for key, stack in data["type"]["families"].items()}
+    for family in data.values():
+        if not isinstance(family, dict):
+            continue
+        for token in family.get("tokens", []):
+            value = token["value"]
+            if isinstance(value, dict):
+                value = value[first_theme]
+            tokens[f"--{token['name']}"] = re.sub(r"^\{(.+)\}$", r"var(--\1)", value)
+    return tokens
+
+
+# Intended differences between the design system and tokens.css, each with its reason.
+_DESIGN_SYSTEM_ONLY = {
+    "--bg2": "alias of --bg-elevated kept for older design pages",
+    "--ai-purple": "used by design-system cards only",
+    "--space-0.5": "2px hairline step, design-system only",
+    "--shadow-play": "named in the design system, written inline in base.css",
+    "--shadow-play-playing": "named in the design system, written inline in base.css",
+    "--shadow-overlay": "named in the design system only",
+    "--shadow-needle": "named in the design system only",
+}
+_TOKENS_CSS_ONLY = {
+    "--transition-fast": "the design-system token format has no motion family",
+    "--transition": "the design-system token format has no motion family",
+    "--transition-slow": "the design-system token format has no motion family",
+    "--transition-track": "the design-system token format has no motion family",
+}
+
+
+def test_design_system_snapshot_matches_tokens_css() -> None:
+    """The design-system snapshot and tokens.css must agree on names and values.
+
+    tokens.css is authoritative. The snapshot is a committed copy, so this
+    cannot see a design-system edit that was never copied into the repository.
+    """
+    code = _css_root_declarations(TOKENS_CSS.read_text(encoding="utf-8"))
+    design = _design_system_tokens()
+
+    def normalized(value: str) -> str:
+        return _normalized_css_value(value).replace("'", '"')
+
+    assert design.keys() - code.keys() == _DESIGN_SYSTEM_ONLY.keys(), (
+        "design-system-only tokens changed: add them to tokens.css, or list them with a reason."
+    )
+    assert code.keys() - design.keys() == _TOKENS_CSS_ONLY.keys(), (
+        "tokens.css-only tokens changed: copy them into the design system, or list them with a reason."
+    )
+    mismatched = {
+        name: {"design system": design[name], "tokens.css": code[name]}
+        for name in sorted(design.keys() & code.keys())
+        if normalized(design[name]) != normalized(code[name])
+    }
+    assert not mismatched, f"design-system values drifted from tokens.css (tokens.css is authoritative): {mismatched}"
+
+
+def test_system_md_layout_names_radius_tokens_without_values() -> None:
+    """The radius rule names tokens only: a copied value drifted once already."""
+    lines = [line for line in SYSTEM_MD.read_text(encoding="utf-8").splitlines() if "**Border radius:**" in line]
+    assert len(lines) == 1, "system.md must keep exactly one **Border radius:** rule."
+    assert not re.search(r"\d+(?:\.\d+)?(?:px|rem)", lines[0]), f"name the --radius-* tokens, not values: {lines[0]}"
 
 
 def test_tricolor_stripes_use_flag_tokens() -> None:

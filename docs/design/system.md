@@ -51,6 +51,13 @@ Restrained — golden accent + warm neutrals. Color is rare and meaningful. The 
 > truth (flag and illustration tokens live in their own sections below). If they
 > differ, the file wins. `tests/web/test_design_tokens.py` fails if a token
 > documented here is absent from `tokens.css`.
+>
+> Anywhere else in this spec, refer to a token by name, never by its value.
+>
+> New looks are drafted in the Claude design system, and `design-system-tokens.json`
+> is a copy of its tokens. A draft value is binding only once `tokens.css` carries
+> it: change both files in the same PR. The same test fails when they differ;
+> intended differences are listed there with a reason.
 
 ```css
 :root {
@@ -150,7 +157,7 @@ This IS dark mode. There is no light mode. Both listener and admin pages use thi
 - **Approach:** Grid-disciplined — single column (listener), multi-column (admin)
 - **Grid:** Listener: single column, 640px max. Admin: 2-3 column grid, same max-width
 - **Max content width:** 640px (listener), 960px (admin)
-- **Border radius:** sm:4px, md:6px, lg:8px, xl:12px, full:9999px (badges, play button)
+- **Border radius:** `--radius-sm`, `--radius-md`, `--radius-lg`, `--radius-xl`, `--radius-full` (badges, play button). Values live in `tokens.css` only.
 - **Unified shell:** Listener and admin share the same chrome, palette, and component library. The difference is information density, not visual language. Walking from listener to admin should feel like walking from the lounge to the control room.
 
 ## Motion
