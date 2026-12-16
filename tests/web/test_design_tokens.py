@@ -528,17 +528,16 @@ def _design_system_tokens() -> dict[str, str]:
 # Intended differences between the design system and tokens.css, each with its reason.
 # A token the app writes inline names the file that holds its value; the value
 # is checked there. The others are unused in the app.
-_DESIGN_SYSTEM_ONLY: dict[str, tuple[str, Path | None]] = {
-    "--bg2": ("legacy alias of --bg-elevated, unused in the app", None),
-    "--ai-purple": ("design-system cards only, unused in the app", None),
-    "--space-0.5": ("2px hairline step, unused in the app", None),
-    "--shadow-needle": ("design-system dial needle only, unused in the app", None),
-    "--shadow-play": ("written inline in .play-btn", REPO_ROOT / "mammamiradio" / "web" / "static" / "base.css"),
-    "--shadow-play-playing": (
-        "written inline in .play-btn.playing",
-        REPO_ROOT / "mammamiradio" / "web" / "static" / "base.css",
-    ),
-    "--shadow-overlay": ("written inline in the admin .a-toast", ADMIN_HTML),
+_BASE_CSS_PATH = REPO_ROOT / "mammamiradio" / "web" / "static" / "base.css"
+# name -> (reason, authoritative file, selector whose box-shadow must equal the snapshot value)
+_DESIGN_SYSTEM_ONLY: dict[str, tuple[str, Path | None, str | None]] = {
+    "--bg2": ("legacy alias of --bg-elevated, unused in the app", None, None),
+    "--ai-purple": ("design-system cards only, unused in the app", None, None),
+    "--space-0.5": ("2px hairline step, unused in the app", None, None),
+    "--shadow-needle": ("design-system dial needle only, unused in the app", None, None),
+    "--shadow-play": ("written inline in .play-btn", _BASE_CSS_PATH, ".play-btn"),
+    "--shadow-play-playing": ("written inline in .play-btn.playing", _BASE_CSS_PATH, ".play-btn.playing"),
+    "--shadow-overlay": ("written inline in the admin .a-toast", ADMIN_HTML, ".a-toast"),
 }
 _TOKENS_CSS_ONLY = {
     "--transition-fast": "the design-system token format has no motion family",
@@ -573,12 +572,14 @@ def test_design_system_snapshot_matches_tokens_css() -> None:
     }
     assert not mismatched, f"design-system values drifted from tokens.css (tokens.css is authoritative): {mismatched}"
 
-    for name, (reason, source) in _DESIGN_SYSTEM_ONLY.items():
-        if source is None:
+    for name, (reason, source, selector) in _DESIGN_SYSTEM_ONLY.items():
+        if source is None or selector is None:
             continue
-        inline = re.sub(r"\s+", "", source.read_text(encoding="utf-8")).lower()
-        assert normalized(design[name]) in inline, (
-            f"{name} ({reason}) drifted: {design[name]!r} is not in {source.name}, which is authoritative."
+        declarations = _css_declarations(_css_block(source.read_text(encoding="utf-8"), selector))
+        assert "box-shadow" in declarations, f"{selector} in {source.name} has no box-shadow ({name}, {reason})."
+        assert normalized(declarations["box-shadow"]) == normalized(design[name]), (
+            f"{name} ({reason}) drifted: {selector} in {source.name} has "
+            f"{declarations['box-shadow']!r}, snapshot has {design[name]!r}; {source.name} is authoritative."
         )
 
 
