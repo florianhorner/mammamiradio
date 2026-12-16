@@ -71,6 +71,20 @@
         "usage": "Copper edge of every card. It carries the separation from bg, so never leave it out."
       },
       {
+        "name": "card-track",
+        "value": {
+          "dark": "rgba(245, 237, 216, 0.20)"
+        },
+        "usage": "Progress track on a card; the card colours themselves are too close to see."
+      },
+      {
+        "name": "card-control-line",
+        "value": {
+          "dark": "rgba(245, 237, 216, 0.45)"
+        },
+        "usage": "Edge of ghost buttons on a card, so they do not melt into the copper card edge."
+      },
+      {
         "name": "shadow",
         "value": {
           "dark": "#0E0C0A"
