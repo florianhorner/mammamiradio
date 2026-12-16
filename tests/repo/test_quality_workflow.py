@@ -49,7 +49,8 @@ def test_quality_aggregator_requires_every_lane() -> None:
     assert quality["if"] == "${{ always() && !cancelled() }}"
     assert quality["needs"] == ["changes", "lint", "types", "tests", "invariants", "browser-smoke", "media-report"]
     assert quality["timeout-minutes"] == 5
-    assert _workflow()["jobs"]["tests"]["timeout-minutes"] == 45
+    assert _workflow()["jobs"]["test-shard"]["timeout-minutes"] == 30
+    assert _workflow()["jobs"]["tests"]["timeout-minutes"] == 15
     assert _workflow()["jobs"]["browser-smoke"]["timeout-minutes"] == 15
 
 
@@ -77,10 +78,10 @@ def test_quality_workflow_fetches_history_for_pinned_audio_provenance() -> None:
         checkout = next(step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@"))
         return checkout.get("with", {}).get("fetch-depth")
 
-    tests_block = _job_block(_workflow_text(), "tests")
+    tests_block = _job_block(_workflow_text(), "test-shard")
     assert checkout_fetch_depth("media-report") == 0
     assert checkout_fetch_depth("invariants") == 0
-    assert checkout_fetch_depth("tests") == 0
+    assert checkout_fetch_depth("test-shard") == 0
     assert "pinned in the provenance manifest" in tests_block
 
 
@@ -100,7 +101,7 @@ def test_quality_lint_has_full_history_for_the_admin_standards_diff() -> None:
 
 
 def test_quality_workflow_fetches_provenance_tags_in_copies_before_the_pack_is_read() -> None:
-    for job_name in ("tests", "media-report"):
+    for job_name in ("test-shard", "media-report"):
         steps = _steps(job_name)
         names = [step.get("name") for step in steps]
         fetch_index = names.index("Fetch pinned provenance tags")
@@ -143,15 +144,19 @@ def test_quality_workflow_passes_coverage_snapshot_by_artifact() -> None:
     tests_block = _job_block(text, "tests")
     ratchet_block = _job_block(text, "coverage-ratchet")
 
+    shard_block = _job_block(text, "test-shard")
+
     assert "COVERAGE_RATCHET_SNAPSHOT: coverage-ratchet-current.json" in tests_block
-    assert "COVERAGE_RATCHET_XDIST: auto" in tests_block
-    assert "COVERAGE_RATCHET_JUNIT: pytest-results.xml" in tests_block
+    assert "COVERAGE_RATCHET_COMBINE_DIR: shards" in tests_block
+    assert "COVERAGE_RATCHET_XDIST: auto" in shard_block
+    assert "COVERAGE_RATCHET_JUNIT: pytest-results.xml" in shard_block
+    assert "python scripts/coverage-ratchet.py shard" in shard_block
     assert "python scripts/coverage-ratchet.py check" in tests_block
     assert re.search(r"actions/upload-artifact@", tests_block) is not None
     assert "name: coverage-ratchet-current" in tests_block
-    assert "name: Upload pytest results" in tests_block
-    assert "if: always()" in tests_block
-    assert "path: pytest-results.xml" in tests_block
+    assert "name: Upload pytest results" in shard_block
+    assert "if: always()" in shard_block
+    assert "path: pytest-results.xml" in shard_block
     assert re.search(r"actions/download-artifact@", ratchet_block) is not None
     assert "name: coverage-ratchet-current" in ratchet_block
     assert "COVERAGE_RATCHET_INPUT: coverage-ratchet-current.json" in ratchet_block
@@ -159,7 +164,7 @@ def test_quality_workflow_passes_coverage_snapshot_by_artifact() -> None:
 
 def test_quality_lanes_use_shared_python_setup() -> None:
     jobs = _workflow()["jobs"]
-    for name in ("lint", "types", "tests", "invariants", "browser-smoke", "media-report"):
+    for name in ("lint", "types", "test-shard", "tests", "invariants", "browser-smoke", "media-report"):
         uses = [str(step.get("uses", "")) for step in jobs[name]["steps"]]
         assert "./.github/actions/setup-python-ci" in uses, f"{name} must use the shared Python CI setup"
 
@@ -194,3 +199,26 @@ def test_quality_workflow_emits_strict_media_proof_on_prs_and_main() -> None:
     assert "name: media-proof-quality-${{ github.sha }}" in media_block
     assert "path: media-proof.json" in media_block
     assert "if-no-files-found: error" in media_block
+
+
+def test_quality_tests_run_as_shards_merged_by_the_tests_job() -> None:
+    jobs = _workflow()["jobs"]
+    shard = jobs["test-shard"]
+    assert shard["strategy"]["matrix"]["shard"] == [1, 2, 3, 4]
+    assert shard["strategy"]["fail-fast"] is False
+    run_step = next(step for step in shard["steps"] if step.get("name") == "Tests for this shard")
+    # The split size in the env must match the matrix, or files would be dropped.
+    assert run_step["env"]["CI_TEST_SHARD"] == "${{ matrix.shard }}/4"
+    assert run_step["env"]["CI_TEST_SHARD_MANIFEST"] == "shard-manifest.json"
+    upload = next(step for step in shard["steps"] if step.get("name") == "Upload shard coverage data")
+    assert upload["with"]["include-hidden-files"] is True
+    assert upload["with"]["if-no-files-found"] == "error"
+    assert "shard-manifest.json" in upload["with"]["path"]
+
+    merge = jobs["tests"]
+    assert merge["needs"] == ["test-shard"]
+    names = [step.get("name") for step in merge["steps"]]
+    verify = names.index("Shards covered the whole suite")
+    gate = names.index("Coverage gate (merged shards + per-module floors)")
+    assert verify < gate
+    assert merge["steps"][verify]["run"] == "python -m tests.ci_shard verify shards/*/shard-manifest.json"

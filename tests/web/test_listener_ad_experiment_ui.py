@@ -91,7 +91,8 @@ def test_listener_status_poll_is_bounded_and_rejects_stale_responses() -> None:
         "STATUS_POLL_STOPPED_MS",
         "const receivedAtMonoMs = performance.now();",
         "state.statusClockAnchorMs = receivedAtMonoMs;",
-        "_localStatusMinutes(m.ago_min)",
+        "casaMomentAgeMinutes(ha.last_event_ago_min)",
+        "formatCasaMomentAge(m.ago_min)",
         "casa_moment_age_unknown",
         "if (Array.isArray(status.starter_catalog)) {",
     ):
@@ -110,9 +111,10 @@ def test_listener_status_poll_is_bounded_and_rejects_stale_responses() -> None:
     assert "~1,200 header-only polls/h" in js
 
     local_clocks = _function_block(js, "_renderLocalStatusClocks", "_ensureProgressTicker")
-    minute_guard = local_clocks.index("if (minuteOffset === state.statusClockRenderedMinuteOffset) return;")
-    casa_render = local_clocks.index("updateCasa(state.status.ha_moments);")
-    assert minute_guard < casa_render
+    assert "_renderLocalProgress();" in local_clocks and "renderAirtime(state.status);" in local_clocks
+    assert "updateCasa(" not in local_clocks
+    assert "updateCasa(" not in fetch[not_modified:generic_failure]
+    assert freshness_guard < fetch.index("updateCasa(status.ha_moments);") < etag_commit
 
 
 def test_carosello_copy_exists_in_both_listener_modes() -> None:
