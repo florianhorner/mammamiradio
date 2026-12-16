@@ -714,7 +714,7 @@ input[type="range"]:focus-visible {
 .a-brand .sub { font-family: var(--font-body); font-size: 10px; color: var(--sun2); letter-spacing: 0.12em; line-height: 1.35; text-transform: uppercase; margin-top: 5px; font-weight: 700; }
 
 /* Station card */
-.a-station-card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.a-station-card { background: var(--lamp-soft), var(--card); border: 1px solid var(--card-line); border-radius: 10px; padding: 12px 14px; box-shadow: var(--shadow-card); }
 .a-station-card .eyebrow { font-size: 10px; font-weight: 700; letter-spacing: 0.12em; line-height: 1.35; text-transform: uppercase; color: var(--muted); margin-bottom: 10px; }
 .a-station-card .row { display: flex; align-items: center; gap: 8px; }
 .a-station-card .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
@@ -869,7 +869,12 @@ input[type="range"]:focus-visible {
 .btn-primary-sm:focus-visible { outline: none; box-shadow: 0 0 0 2px rgba(245,237,216,0.85); }
 
 /* Panels */
-.a-panel { background: var(--surface); border: 1px solid var(--line-strong); border-radius: 12px; padding: 18px 20px; box-shadow: inset 0 1px 0 rgba(245,237,216,0.06), 0 8px 24px -12px rgba(0,0,0,0.55); }
+/* Shared lamplight card, the listener's card with the light turned down
+   (--lamp-soft) because panels hold small text. --surface stays for what sits
+   inside or beside a card: tiles, toggle rows, icon buttons. */
+/* Text inside lit cards uses the -on-card colours: plain --muted (~3.9:1) and --news (~4.3:1) drop below 4.5:1 under the lamp. */
+.a-panel, .a-station-card { --muted: var(--muted-on-card); --news: var(--news-on-card); }
+.a-panel { background: var(--lamp-soft), var(--card); border: 1px solid var(--card-line); border-radius: 12px; padding: 18px 20px; box-shadow: var(--shadow-card); }
 .a-panel header { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line); gap: 16px; }
 .a-panel header .ttl-wrap { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .a-panel header .ttl-eyebrow { font-family: var(--font-mono); font-size: 10px; font-weight: 700; letter-spacing: 0.12em; line-height: 1.35; text-transform: uppercase; color: var(--muted); max-width: 100%; overflow-wrap: anywhere; }
@@ -1002,6 +1007,15 @@ input[type="range"]:focus-visible {
   white-space: nowrap;
 }
 .segment-inline { color: var(--muted); }
+/* Every badge view (programme, archive, live console, production feed) puts
+   the type icon and its word side by side with the same gap. */
+.segment-inline.segment-music,
+.segment-inline.segment-banter,
+.segment-inline.segment-ad,
+.segment-inline.segment-news_flash,
+.segment-inline.segment-station_id,
+.segment-inline.segment-sweeper,
+.segment-inline.segment-time_check { display: inline-flex; align-items: center; gap: 0; }
 .segment-inline.segment-music { color: var(--seg-music-text); }
 .segment-inline.segment-banter { color: var(--seg-banter); }
 .segment-inline.segment-ad { color: var(--seg-ad); } /* dedicated ad token — distinct from --warning (degraded) */
@@ -1009,6 +1023,32 @@ input[type="range"]:focus-visible {
 .segment-inline.segment-station_id,
 .segment-inline.segment-sweeper,
 .segment-inline.segment-time_check { color: var(--muted); }
+/* Segment type icon (Lucide, as in the listener palinsesto), drawn as a mask so
+   it takes the segment colour. The badge text is the word only. */
+.segment-inline.segment-music::before,
+.segment-inline.segment-banter::before,
+.segment-inline.segment-ad::before,
+.segment-inline.segment-news_flash::before,
+.segment-inline.segment-station_id::before,
+.segment-inline.segment-sweeper::before,
+.segment-inline.segment-time_check::before { content: ""; display: inline-block; width: 1.3em; height: 1.3em; margin-right: 0.5em; flex-shrink: 0; background: currentColor; -webkit-mask: var(--seg-ic, none) center / contain no-repeat; mask: var(--seg-ic, none) center / contain no-repeat; }
+/* High-contrast modes repaint backgrounds, which would erase the mask icon: paint it in the system text colour instead. */
+@media (forced-colors: active) {
+  .segment-inline.segment-music::before,
+  .segment-inline.segment-banter::before,
+  .segment-inline.segment-ad::before,
+  .segment-inline.segment-news_flash::before,
+  .segment-inline.segment-station_id::before,
+  .segment-inline.segment-sweeper::before,
+  .segment-inline.segment-time_check::before { forced-color-adjust: none; background: CanvasText; }
+}
+.segment-inline.segment-music::before { --seg-ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 18V5l12-2v13' /%3E %3Ccircle cx='6' cy='18' r='3' /%3E %3Ccircle cx='18' cy='16' r='3' /%3E%3C/svg%3E"); }
+.segment-inline.segment-banter::before { --seg-ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z'/%3E%3Cpath d='M19 10v2a7 7 0 0 1-14 0v-2'/%3E%3Cline x1='12' y1='19' x2='12' y2='22'/%3E%3Cline x1='8' y1='22' x2='16' y2='22'/%3E%3C/svg%3E"); }
+.segment-inline.segment-ad::before { --seg-ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 11 18-5v12L3 13'/%3E%3Cpath d='M11.6 16.8a3 3 0 1 1-5.8-1.6'/%3E%3C/svg%3E"); }
+.segment-inline.segment-news_flash::before { --seg-ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2' /%3E %3Cpath d='M18 14h-8' /%3E %3Cpath d='M15 18h-5' /%3E %3Cpath d='M10 6h8v4h-8V6Z' /%3E%3C/svg%3E"); }
+.segment-inline.segment-station_id::before { --seg-ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.9 19.1C1 15.2 1 8.8 4.9 4.9'/%3E%3Cpath d='M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5'/%3E%3Ccircle cx='12' cy='12' r='2'/%3E%3Cpath d='M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5'/%3E%3Cpath d='M19.1 4.9C23 8.8 23 15.1 19.1 19'/%3E%3C/svg%3E"); }
+.segment-inline.segment-sweeper::before { --seg-ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 13a2 2 0 0 0 2-2V7a2 2 0 0 1 4 0v13a2 2 0 0 0 4 0V4a2 2 0 0 1 4 0v13a2 2 0 0 0 4 0v-4a2 2 0 0 1 2-2'/%3E%3C/svg%3E"); }
+.segment-inline.segment-time_check::before { --seg-ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpolyline points='12 6 12 12 16 14'/%3E%3C/svg%3E"); }
 
 /* Triggers */
 .a-triggers { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
@@ -3001,7 +3041,6 @@ let _programmeFilter='all', _lastProgrammeHash='', _lastRunwayHash='';
 const _pendingRemovals=new Set();
 let _pendingPurge=false;
 const SHAPE={ok:'✓',warn:'△',error:'✕',info:'·'};
-const SEGMENT_GLYPH={music:'♪',banter:'🎙',ad:'[Ad]',news_flash:'[!]'};
 const CHARTS_SENTINEL_URL='https://rss.applemarketingtools.com/api/v2/it/music/most-played/100/songs.json';
 const _SOURCE_DISPATCH={
   charts:{url:CHARTS_SENTINEL_URL,toast:'Charts added to rotation'},
@@ -3432,8 +3471,8 @@ function fmtRuntimeTs(ts){
 function flash(el){if(!el)return;el.classList.remove('flash');void el.offsetWidth;el.classList.add('flash')}
 function segmentTypeKey(type){const raw=String(type||'music');return raw==='welcome'?'banter':raw}
 function segmentText(type){return ({music:'music',banter:'banter',ad:'ad',news_flash:'news'}[segmentTypeKey(type)]||segmentTypeKey(type).replace('_',' '))}
-function segmentGlyph(type){return SEGMENT_GLYPH[segmentTypeKey(type)]||'•'}
-function segmentBadge(type){return `${segmentGlyph(type)} ${segmentText(type)}`}
+// The segment icon comes from CSS (.segment-inline.segment-*::before); the badge text is the word only.
+function segmentBadge(type){return segmentText(type)}
 function segmentClass(type){return String(type||'music').replace(/[^a-z0-9_-]/gi,'_').toLowerCase()}
 const STATUS_STATES=['ready','working','degraded','blocked','idle'];
 function statusState(state){const s=String(state||'idle');return STATUS_STATES.includes(s)?s:'idle'}
@@ -5191,6 +5230,7 @@ function jamendoPresentation(status){
   if(internal==='playing'&&!s.enabled)return{state:'working',shape:'●',label:'Jamendo track finishing',detail:'Jamendo is off. This track will finish and then be deleted.',actions:[],announcement:'Jamendo track finishing'};
   if(!s.enabled||internal==='disabled')return{state:'idle',shape:'○',label:'Jamendo off',detail:'Starter and local music continue.',actions:['setup'],announcement:''};
   if(internal==='needs_config')return{state:'blocked',shape:'✗',label:'Finish Jamendo setup',detail:s.shared_access_available?'Confirm non-commercial use to finish. No client ID needed — the station brings its own Jamendo access.':'Add your own Jamendo client ID and confirm non-commercial use.',actions:['setup'],announcement:'Jamendo setup needed'};
+  if(internal==='idle'&&s.standby===true)return{state:'idle',chipWord:'standby',shape:'○',label:'Jamendo on standby',detail:'The last prepared track went unused, so nothing is downloading. A new one is prepared the next time the station needs music. Starter and local music continue.',actions:['retry'],announcement:''};
   if(['idle','discovering','fetching','normalizing','queued','playing','consumed'].includes(internal)){
     // No candidate count here by design. A lifetime total ("823 candidates
     // skipped") reads as catastrophic, says nothing about whether the attempt
@@ -5249,9 +5289,9 @@ const MEDIA_SOURCE_STATE_WORDS={
 function mediaSourceStateWord(state){
   return MEDIA_SOURCE_STATE_WORDS[state]||state;
 }
-function mediaSourceStatusChip(state){
+function mediaSourceStatusChip(state,wordOverride){
   const chip=document.createElement('span');
-  const word=mediaSourceStateWord(state);
+  const word=wordOverride||mediaSourceStateWord(state);
   chip.className='status-chip '+state;
   chip.setAttribute('aria-label','status: '+word);
   chip.textContent=word;
@@ -5346,7 +5386,7 @@ function renderStarterCatalogStatus(status){
   }
 }
 function jamendoStatusChip(presentation){
-  return mediaSourceStatusChip(presentation.state);
+  return mediaSourceStatusChip(presentation.state,presentation.chipWord);
 }
 function jamendoAction(label,handler){
   const button=document.createElement('button');

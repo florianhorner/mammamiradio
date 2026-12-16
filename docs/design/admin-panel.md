@@ -30,7 +30,7 @@ differences. Use blue for success and connected states, with a shape or text lab
 See `system.md` (sibling) for the full system. Admin panel must use:
 
 - **Background:** espresso dark `#14110F` with warm gradient
-- **Cards:** warm brown `#251E19`
+- **Cards:** the shared lamplight card, `var(--lamp-soft), var(--card)` with the copper `--card-line` edge and `--shadow-card` (see `system.md` "Cards"). Tiles, rows and controls inside a card keep `--surface` (`#251E19`)
 - **Accent:** golden sun `#F4D048` / `#ECCC30`
 - **Text:** cream `#F5EDD8`
 - **Fonts:** Playfair Display italic (display) · Outfit (body) · JetBrains Mono (technical)

@@ -1,0 +1,10 @@
+{
+  "logo_sha256": "ddd36c7066a0feb5acb71462cdbec3021ba7b3e6a341c82694205deba05cccad",
+  "png_sha256": {
+    "ha-addon/mammamiradio/icon.png": "58d6e2a352c575a4b573f16ee20d9f08362da3fc423e09a93cf813a5d4d1bf0d",
+    "ha-addon/mammamiradio/logo.png": "0b89ce55241d69ff2e8bea91f2c45c961314a7bd89df790d6a7a643db1ec141f",
+    "ha-addon/mammamiradio-edge/icon.png": "58d6e2a352c575a4b573f16ee20d9f08362da3fc423e09a93cf813a5d4d1bf0d",
+    "ha-addon/mammamiradio-edge/logo.png": "0b89ce55241d69ff2e8bea91f2c45c961314a7bd89df790d6a7a643db1ec141f",
+    "custom_components/mammamiradio/brand/icon.png": "58d6e2a352c575a4b573f16ee20d9f08362da3fc423e09a93cf813a5d4d1bf0d"
+  }
+}

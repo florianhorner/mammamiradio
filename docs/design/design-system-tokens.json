@@ -1,0 +1,624 @@
+{
+  "name": "Mamma Mi Radio",
+  "version": 1,
+  "color": {
+    "themes": [
+      {
+        "id": "dark",
+        "name": "Volare Refined"
+      }
+    ],
+    "tokens": [
+      {
+        "name": "bg",
+        "value": {
+          "dark": "#14110F"
+        },
+        "usage": "Page background. Espresso, never cold charcoal."
+      },
+      {
+        "name": "bg-elevated",
+        "value": {
+          "dark": "#1C1714"
+        },
+        "usage": "Raised surfaces: ticker band, log, form fields."
+      },
+      {
+        "name": "bg2",
+        "value": "{bg-elevated}",
+        "usage": "Legacy alias of bg-elevated. Use bg-elevated in new work."
+      },
+      {
+        "name": "surface",
+        "value": {
+          "dark": "#251E19"
+        },
+        "usage": "Card background. Always opaque."
+      },
+      {
+        "name": "surface-hover",
+        "value": {
+          "dark": "#2E2520"
+        },
+        "usage": "Card and row hover."
+      },
+      {
+        "name": "surface-strong",
+        "value": {
+          "dark": "#362B25"
+        },
+        "usage": "Emphasized surface: about card, dedica, slider and toggle tracks."
+      },
+      {
+        "name": "card",
+        "value": {
+          "dark": "#2A1C15"
+        },
+        "usage": "The one card ground, for listener and admin: warm, dark, lit by lamp or lamp-soft. Text on it: cream, cream-dk, text-secondary, sun, sun2. muted only away from the lit corner (4.7:1 at rest, 3:1 in the full light)."
+      },
+      {
+        "name": "card-strong",
+        "value": {
+          "dark": "#33231A"
+        },
+        "usage": "A step lighter than card. No app surface uses it since the lamplight cards. Text on it: cream, cream-dk, text-secondary, sun, sun2. Not muted (4.3:1)."
+      },
+      {
+        "name": "card-line",
+        "value": {
+          "dark": "rgba(180, 120, 80, 0.42)"
+        },
+        "usage": "Copper edge of every card. It carries the separation from bg, so never leave it out."
+      },
+      {
+        "name": "card-track",
+        "value": {
+          "dark": "rgba(245, 237, 216, 0.20)"
+        },
+        "usage": "Progress track on a card; the card colours themselves are too close to see."
+      },
+      {
+        "name": "card-control-line",
+        "value": {
+          "dark": "rgba(245, 237, 216, 0.45)"
+        },
+        "usage": "Edge of ghost buttons on a card, so they do not melt into the copper card edge."
+      },
+      {
+        "name": "shadow",
+        "value": {
+          "dark": "#0E0C0A"
+        },
+        "usage": "Deepest dark: FM dial interior, heavy shadows, the glyph on the golden play button."
+      },
+      {
+        "name": "sun",
+        "value": {
+          "dark": "#F4D048"
+        },
+        "usage": "Brightest gold: accent word, live dot, working status, waveform bars, focus outline. Text on bg and every surface (9:1 or better)."
+      },
+      {
+        "name": "sun2",
+        "value": {
+          "dark": "#ECCC30"
+        },
+        "usage": "Primary accent: golden button fill, active borders, eyebrow labels. Text on bg and every surface; text on it is shadow or ink."
+      },
+      {
+        "name": "accent-warm",
+        "value": {
+          "dark": "#E8A030"
+        },
+        "usage": "Warm amber, secondary accent. Not a status colour."
+      },
+      {
+        "name": "slider-track-low",
+        "value": {
+          "dark": "#7a5020"
+        },
+        "usage": "Low end of the admin pacing-slider track. Not a text or status colour."
+      },
+      {
+        "name": "cream",
+        "value": {
+          "dark": "#F5EDD8"
+        },
+        "usage": "Primary text on bg and every surface. Also the ground of the Connect CTA, the only light card."
+      },
+      {
+        "name": "cream-dk",
+        "value": {
+          "dark": "#EADDC4"
+        },
+        "usage": "Secondary text and body copy on bg and every surface."
+      },
+      {
+        "name": "text-secondary",
+        "value": {
+          "dark": "#CBB9A6"
+        },
+        "usage": "Metadata and artist names on bg and every surface."
+      },
+      {
+        "name": "muted",
+        "value": {
+          "dark": "#9B8574"
+        },
+        "usage": "Tertiary text, labels, timestamps, and the idle status. Text on bg, bg-elevated and surface; below 4.5:1 on surface-hover (4.3) and surface-strong (3.9)."
+      },
+      {
+        "name": "muted-on-card",
+        "value": {
+          "dark": "#A8927F"
+        },
+        "usage": "muted inside lit admin cards: plain muted drops to 3.9:1 under the lamp, this holds 4.6:1."
+      },
+      {
+        "name": "news-on-card",
+        "value": {
+          "dark": "#E67A45"
+        },
+        "usage": "news inside lit admin cards: plain news drops to 4.3:1 under the lamp, this holds 4.7:1."
+      },
+      {
+        "name": "lancia",
+        "value": {
+          "dark": "#A02018"
+        },
+        "usage": "Lancia red, deep: ON AIR chip, destructive fill, borders. Cream text on it reads 6.6:1. As text on bg it is 2.4:1, so use it as a fill."
+      },
+      {
+        "name": "lancia2",
+        "value": {
+          "dark": "#B82C20"
+        },
+        "usage": "Lancia red, brighter: live dot, dial needle. Cream text on it reads 5.3:1. As text on bg it is 3.1:1, below 4.5:1."
+      },
+      {
+        "name": "ink",
+        "value": {
+          "dark": "#1F1610"
+        },
+        "usage": "Darkest legible type, on cream surfaces: stamps, the Dediche form."
+      },
+      {
+        "name": "terracotta",
+        "value": {
+          "dark": "#6B3E2D"
+        },
+        "usage": "Radio-cabinet illustration only: copper-brown body. Not chrome."
+      },
+      {
+        "name": "terracotta-lt",
+        "value": {
+          "dark": "#B47850"
+        },
+        "usage": "Radio-cabinet illustration only: knobs, antenna, rings. Not chrome."
+      },
+      {
+        "name": "sage",
+        "value": {
+          "dark": "#9CAB7E"
+        },
+        "usage": "Radio-cabinet illustration only: vintage display strip. Never a success colour."
+      },
+      {
+        "name": "flag-green",
+        "value": {
+          "dark": "#009246"
+        },
+        "usage": "Tricolor signature only. Never for success."
+      },
+      {
+        "name": "flag-white",
+        "value": {
+          "dark": "#F5EFE6"
+        },
+        "usage": "Tricolor signature only."
+      },
+      {
+        "name": "flag-red",
+        "value": {
+          "dark": "#CE2B37"
+        },
+        "usage": "Tricolor signature only."
+      },
+      {
+        "name": "line",
+        "value": {
+          "dark": "rgba(245, 237, 216, 0.10)"
+        },
+        "usage": "Dividers and panel borders, kept subtle. Decorative: does not reach 3:1."
+      },
+      {
+        "name": "line-strong",
+        "value": {
+          "dark": "rgba(245, 237, 216, 0.16)"
+        },
+        "usage": "Emphasized and ghost-button borders. Decorative: does not reach 3:1."
+      },
+      {
+        "name": "ok",
+        "value": {
+          "dark": "#2563EB"
+        },
+        "usage": "Success, connected, playing. Blue, never green. Pair with ✓ and a label. As small text it misses 4.5:1 (3.6 on bg, 3.2 on surface); white on it reads 5.2:1. For text use ok-text."
+      },
+      {
+        "name": "ok-text",
+        "value": {
+          "dark": "#60A5FA"
+        },
+        "usage": "Success and connected as text or icon, on bg and every surface (5.4:1 or better). Keep ok for fills."
+      },
+      {
+        "name": "error",
+        "value": {
+          "dark": "#c44a4a"
+        },
+        "usage": "Failed, errors only. Pair with ✗ and a label. As small text it misses 4.5:1 (4.0 on bg, 3.5 on surface)."
+      },
+      {
+        "name": "warning",
+        "value": {
+          "dark": "#D97706"
+        },
+        "usage": "Degraded: running on a fallback. Pair with △ and a label. Text on bg, bg-elevated and surface."
+      },
+      {
+        "name": "news",
+        "value": {
+          "dark": "#e07038"
+        },
+        "usage": "News-flash segment type. Text on bg, bg-elevated and surface."
+      },
+      {
+        "name": "ai-purple",
+        "value": {
+          "dark": "#A855F7"
+        },
+        "usage": "Marks AI-generated segments. Text on bg (4.7:1); below 4.5:1 on surface (4.2)."
+      },
+      {
+        "name": "seg-ad",
+        "value": "{accent-warm}",
+        "usage": "Ad segment type. Not warning."
+      },
+      {
+        "name": "seg-music",
+        "value": {
+          "dark": "#2563EB"
+        },
+        "usage": "Music segment type. A dedicated token, never an alias of ok. As small text it misses 4.5:1 (3.6 on bg). For text use seg-music-text."
+      },
+      {
+        "name": "seg-music-text",
+        "value": {
+          "dark": "#60A5FA"
+        },
+        "usage": "Music segment type as text, on bg and every surface (5.4:1 or better). Keep seg-music for fills."
+      },
+      {
+        "name": "seg-banter",
+        "value": {
+          "dark": "#F4D048"
+        },
+        "usage": "Banter segment type. A dedicated token, never sun or sun2."
+      }
+    ]
+  },
+  "type": {
+    "fonts": [],
+    "families": {
+      "display": "\"Playfair Display\", Georgia, serif",
+      "body": "\"Outfit\", system-ui, -apple-system, sans-serif",
+      "mono": "\"JetBrains Mono\", monospace"
+    },
+    "groups": [
+      {
+        "name": "Display",
+        "family": "display",
+        "styles": [
+          {
+            "name": "type-hero",
+            "fontSize": "64px",
+            "lineHeight": "0.98",
+            "fontWeight": 700,
+            "letterSpacing": "-0.025em",
+            "fontStyle": "italic",
+            "sample": "La notte è italiana",
+            "usage": "Hero headline. One accent word in sun at most."
+          },
+          {
+            "name": "type-display",
+            "fontSize": "52px",
+            "lineHeight": "1",
+            "fontWeight": 700,
+            "letterSpacing": "-0.02em",
+            "fontStyle": "italic",
+            "sample": "Mamma Mi Radio",
+            "usage": "Station name and h1. Scales down to 34px on narrow screens."
+          },
+          {
+            "name": "type-section",
+            "fontSize": "34px",
+            "lineHeight": "1.1",
+            "fontWeight": 700,
+            "letterSpacing": "-0.015em",
+            "fontStyle": "italic",
+            "sample": "Stasera in Onda",
+            "usage": "Section heads (h2). Scales down to 26px on narrow screens."
+          },
+          {
+            "name": "type-title-lg",
+            "fontSize": "26px",
+            "lineHeight": "1",
+            "fontWeight": 600,
+            "letterSpacing": "0",
+            "fontStyle": "italic",
+            "sample": "Stasera in Onda",
+            "usage": "Large title."
+          },
+          {
+            "name": "type-title",
+            "fontSize": "22px",
+            "lineHeight": "1.1",
+            "fontWeight": 700,
+            "letterSpacing": "-0.015em",
+            "fontStyle": "italic",
+            "sample": "Con te partirò",
+            "usage": "Track titles and card heads (h3)."
+          },
+          {
+            "name": "type-title-sm",
+            "fontSize": "18px",
+            "lineHeight": "1.1",
+            "fontWeight": 700,
+            "letterSpacing": "-0.015em",
+            "fontStyle": "italic",
+            "sample": "Notturno Partenopeo",
+            "usage": "Small heads (h4)."
+          }
+        ]
+      },
+      {
+        "name": "Body and UI",
+        "family": "body",
+        "styles": [
+          {
+            "name": "type-body-lg",
+            "fontSize": "15px",
+            "lineHeight": "1.6",
+            "fontWeight": 400,
+            "letterSpacing": "0",
+            "usage": "Longer body copy, in cream-dk."
+          },
+          {
+            "name": "type-body",
+            "fontSize": "14px",
+            "lineHeight": "1.6",
+            "fontWeight": 400,
+            "letterSpacing": "0",
+            "usage": "Body copy (p), in cream-dk."
+          },
+          {
+            "name": "type-ui",
+            "fontSize": "13px",
+            "lineHeight": "1.55",
+            "fontWeight": 500,
+            "letterSpacing": "0",
+            "sample": "Andrea Bocelli — Con te partirò",
+            "usage": "Controls and list rows."
+          },
+          {
+            "name": "type-ui-sm",
+            "fontSize": "12px",
+            "lineHeight": "1.55",
+            "fontWeight": 600,
+            "letterSpacing": "0.04em",
+            "sample": "Next song · Shuffle · Banter · Pause",
+            "usage": "Compact control labels."
+          },
+          {
+            "name": "type-eyebrow",
+            "fontSize": "10px",
+            "lineHeight": "1.55",
+            "fontWeight": 700,
+            "letterSpacing": "0.18em",
+            "sample": "NOW PLAYING · IN ONDA",
+            "usage": "Eyebrow. Set in uppercase; sun2 for music sections, muted for structural labels."
+          },
+          {
+            "name": "type-eyebrow-sm",
+            "fontSize": "9px",
+            "lineHeight": "1.55",
+            "fontWeight": 700,
+            "letterSpacing": "0.18em",
+            "sample": "STATION NAME",
+            "usage": "Smallest label, in uppercase. 9px is the legibility floor: nothing goes below it."
+          }
+        ]
+      },
+      {
+        "name": "Mono",
+        "family": "mono",
+        "styles": [
+          {
+            "name": "type-mono-lg",
+            "fontSize": "13px",
+            "lineHeight": "1.55",
+            "fontWeight": 400,
+            "letterSpacing": "0",
+            "sample": "96.7 MHz · 320 kbps · 02:14 / 03:48",
+            "usage": "Bitrate, frequency, time codes, in text-secondary with tabular numerals."
+          },
+          {
+            "name": "type-mono",
+            "fontSize": "12px",
+            "lineHeight": "1.55",
+            "fontWeight": 400,
+            "letterSpacing": "0",
+            "sample": "queue_depth=7",
+            "usage": "Default for code, pre, kbd, samp."
+          },
+          {
+            "name": "type-mono-sm",
+            "fontSize": "11px",
+            "lineHeight": "1.55",
+            "fontWeight": 400,
+            "letterSpacing": "0.05em",
+            "sample": "01:42  01:38  01:34  uptime 4h 12m",
+            "usage": "Timestamps and uptime, in muted."
+          },
+          {
+            "name": "type-mono-xs",
+            "fontSize": "10px",
+            "lineHeight": "1.55",
+            "fontWeight": 400,
+            "letterSpacing": "0",
+            "sample": "queue_depth=7  bitrate=320",
+            "usage": "Diagnostics. The source card sets it in rgba(245,237,216,0.3), which misses 4.5:1 on bg; use muted where it must be read."
+          }
+        ]
+      }
+    ]
+  },
+  "spacing": {
+    "tokens": [
+      {
+        "name": "space-0.5",
+        "value": "2px",
+        "usage": "2xs, 2px. Hairline gaps."
+      },
+      {
+        "name": "space-1",
+        "value": "0.25rem",
+        "usage": "xs, 4px. The base unit."
+      },
+      {
+        "name": "space-2",
+        "value": "0.5rem",
+        "usage": "sm, 8px. Chip and icon gaps."
+      },
+      {
+        "name": "space-3",
+        "value": "0.75rem",
+        "usage": "12px. Between controls."
+      },
+      {
+        "name": "space-4",
+        "value": "1rem",
+        "usage": "md, 16px. Card padding in the admin."
+      },
+      {
+        "name": "space-5",
+        "value": "1.25rem",
+        "usage": "20px. Card padding."
+      },
+      {
+        "name": "space-6",
+        "value": "1.5rem",
+        "usage": "lg, 24px. Between cards."
+      },
+      {
+        "name": "space-8",
+        "value": "2rem",
+        "usage": "xl, 32px. Section padding."
+      },
+      {
+        "name": "space-10",
+        "value": "2.5rem",
+        "usage": "40px. Between blocks."
+      },
+      {
+        "name": "space-12",
+        "value": "3rem",
+        "usage": "2xl, 48px. Between sections, ticker gap."
+      },
+      {
+        "name": "space-16",
+        "value": "4rem",
+        "usage": "3xl, 64px. Page gutters on the listener."
+      }
+    ]
+  },
+  "radius": {
+    "tokens": [
+      {
+        "name": "radius-sm",
+        "value": "0.375rem",
+        "usage": "6px. Small buttons, inline badges."
+      },
+      {
+        "name": "radius-md",
+        "value": "0.5rem",
+        "usage": "8px. Buttons, icon buttons, toggles."
+      },
+      {
+        "name": "radius-lg",
+        "value": "0.75rem",
+        "usage": "12px. Cards."
+      },
+      {
+        "name": "radius-xl",
+        "value": "1rem",
+        "usage": "16px. Large panels."
+      },
+      {
+        "name": "radius-full",
+        "value": "9999px",
+        "usage": "Pills, status chips, play button."
+      }
+    ]
+  },
+  "shadow": {
+    "tokens": [
+      {
+        "name": "shadow-play",
+        "value": "0 4px 20px rgba(236, 204, 48, 0.5), 0 0 0 6px rgba(236, 204, 48, 0.1), 0 0 28px rgba(236, 204, 48, 0.2)",
+        "usage": "Golden halo of the play button at rest."
+      },
+      {
+        "name": "shadow-play-playing",
+        "value": "0 4px 20px rgba(37, 99, 235, 0.4), 0 0 0 6px rgba(37, 99, 235, 0.08), 0 0 28px rgba(37, 99, 235, 0.15)",
+        "usage": "Blue halo of the play button while playing."
+      },
+      {
+        "name": "shadow-overlay",
+        "value": "0 8px 40px rgba(0, 0, 0, 0.45), 0 0 24px rgba(236, 204, 48, 0.1)",
+        "usage": "Overlay lift with a faint gold glow: the admin toast."
+      },
+      {
+        "name": "shadow-needle",
+        "value": "0 0 8px rgba(184, 44, 32, 0.8), 0 0 18px rgba(184, 44, 32, 0.4)",
+        "usage": "Lancia glow of the dial needle and live dot."
+      },
+      {
+        "name": "shadow-card",
+        "value": "inset 0 1px 0 rgba(255, 214, 140, 0.22), 0 16px 34px -18px rgba(0, 0, 0, 0.95)",
+        "usage": "Lit top edge and deep drop of every card, listener and admin."
+      }
+    ]
+  },
+  "light": {
+    "note": "One lamp, upper left. Listener cards stand in it, admin panels at its edge.",
+    "tokens": [
+      {
+        "name": "lamp",
+        "value": "radial-gradient(90% 240px at 10% -14%, rgba(232, 160, 48, 0.24), rgba(232, 160, 48, 0.07) 48%, rgba(232, 160, 48, 0) 76%)",
+        "usage": "Lamplight on a listener card, layered over card."
+      },
+      {
+        "name": "lamp-soft",
+        "value": "radial-gradient(90% 240px at 10% -14%, rgba(232, 160, 48, 0.10), rgba(232, 160, 48, 0.03) 48%, rgba(232, 160, 48, 0) 76%)",
+        "usage": "The same light turned down, for dense admin panels with small text."
+      },
+      {
+        "name": "dial-glow",
+        "value": "0 0 22px rgba(232, 160, 48, 0.38)",
+        "usage": "Glow of the radio dial while on air. Absent when paused."
+      }
+    ]
+  }
+}

@@ -14,6 +14,7 @@ Decisions Log entry dated 2026-04-21.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -27,6 +28,7 @@ ADMIN_HTML = REPO_ROOT / "mammamiradio" / "web" / "templates" / "admin.html"
 _ADMIN_HTML_TEXT = ADMIN_HTML.read_text(encoding="utf-8")
 LISTENER_CSS = REPO_ROOT / "mammamiradio" / "web" / "static" / "listener.css"
 SYSTEM_MD = REPO_ROOT / "docs" / "design" / "system.md"
+DESIGN_SYSTEM_TOKENS = REPO_ROOT / "docs" / "design" / "design-system-tokens.json"
 CLIP_HTML = REPO_ROOT / "mammamiradio" / "web" / "templates" / "clip.html"
 _HTML_FILES = sorted((REPO_ROOT / "mammamiradio" / "web" / "templates").rglob("*.html"))
 _CSS_FILES = sorted((REPO_ROOT / "mammamiradio" / "web" / "static").glob("*.css"))
@@ -441,11 +443,25 @@ def test_listener_card_surfaces_use_card_tokens_not_magic_literals() -> None:
     )
     expected_declarations = {
         ".mmr-stage": {"border": "1px solid var(--card-line)"},
-        ".mmr-np-bar": {"background": "var(--card-strong)"},
-        ".btn-ghost": {"border": "1px solid var(--card-line)"},
-        ".mmr-schedule": {"background": "var(--card)", "border": "1px solid var(--card-line)"},
-        ".mmr-dedica": {"background": "var(--card-strong)", "border": "1px solid var(--card-line)"},
-        ".mmr-about-card": {"background": "var(--card-strong)", "border": "1px solid var(--card-line)"},
+        ".mmr-np-bar": {"background": "var(--card-track)"},
+        ".btn-ghost": {"border": "1px solid var(--card-control-line)"},
+        # Lamplight cards: the copper edge and --shadow-card carry the separation
+        # from --bg (~1.1:1), so both are pinned with the lit background.
+        ".mmr-schedule": {
+            "background": "var(--lamp), var(--card)",
+            "border": "1px solid var(--card-line)",
+            "box-shadow": "var(--shadow-card)",
+        },
+        ".mmr-dedica": {
+            "background": "var(--lamp), var(--card)",
+            "border": "1px solid var(--card-line)",
+            "box-shadow": "var(--shadow-card)",
+        },
+        ".mmr-about-card": {
+            "background": "var(--lamp), var(--card)",
+            "border": "1px solid var(--card-line)",
+            "box-shadow": "var(--shadow-card)",
+        },
     }
     listener_css = LISTENER_CSS.read_text(encoding="utf-8")
     for selector, declarations in expected_declarations.items():
@@ -501,6 +517,94 @@ def test_system_md_root_tokens_match_tokens_css_values() -> None:
     }
     assert not mismatched, (
         f"system.md :root token values drifted from tokens.css (tokens.css is authoritative): {mismatched}"
+    )
+
+
+def _design_system_tokens() -> dict[str, str]:
+    """CSS custom properties described by the committed design-system snapshot."""
+    data = json.loads(DESIGN_SYSTEM_TOKENS.read_text(encoding="utf-8"))
+    themes = data["color"]["themes"]
+    # The app has one theme; a second one must come with tests that compare it too.
+    assert len(themes) == 1, f"design-system snapshot has {len(themes)} themes; only one is compared to tokens.css."
+    first_theme = themes[0]["id"]
+    tokens = {f"--font-{key}": stack for key, stack in data["type"]["families"].items()}
+    for family in data.values():
+        if not isinstance(family, dict):
+            continue
+        for token in family.get("tokens", []):
+            value = token["value"]
+            if isinstance(value, dict):
+                value = value[first_theme]
+            tokens[f"--{token['name']}"] = re.sub(r"^\{(.+)\}$", r"var(--\1)", value)
+    return tokens
+
+
+# Intended differences between the design system and tokens.css, each with its reason.
+# A token the app writes inline names the file that holds its value; the value
+# is checked there. The others are unused in the app.
+_BASE_CSS_PATH = REPO_ROOT / "mammamiradio" / "web" / "static" / "base.css"
+# name -> (reason, authoritative file, selector whose box-shadow must equal the snapshot value)
+_DESIGN_SYSTEM_ONLY: dict[str, tuple[str, Path | None, str | None]] = {
+    "--bg2": ("legacy alias of --bg-elevated, unused in the app", None, None),
+    "--ai-purple": ("design-system cards only, unused in the app", None, None),
+    "--space-0.5": ("2px hairline step, unused in the app", None, None),
+    "--shadow-needle": ("design-system dial needle only, unused in the app", None, None),
+    "--shadow-play": ("written inline in .play-btn", _BASE_CSS_PATH, ".play-btn"),
+    "--shadow-play-playing": ("written inline in .play-btn.playing", _BASE_CSS_PATH, ".play-btn.playing"),
+    "--shadow-overlay": ("written inline in the admin .a-toast", ADMIN_HTML, ".a-toast"),
+}
+_TOKENS_CSS_ONLY = {
+    "--transition-fast": "the design-system token format has no motion family",
+    "--transition": "the design-system token format has no motion family",
+    "--transition-slow": "the design-system token format has no motion family",
+    "--transition-track": "the design-system token format has no motion family",
+}
+
+
+def test_design_system_snapshot_matches_tokens_css() -> None:
+    """The design-system snapshot and tokens.css must agree on names and values.
+
+    tokens.css is authoritative. The snapshot is a committed copy, so this
+    cannot see a design-system edit that was never copied into the repository.
+    """
+    code = _css_root_declarations(TOKENS_CSS.read_text(encoding="utf-8"))
+    design = _design_system_tokens()
+
+    def normalized(value: str) -> str:
+        return _normalized_css_value(value).replace("'", '"')
+
+    assert design.keys() - code.keys() == _DESIGN_SYSTEM_ONLY.keys(), (
+        "design-system-only tokens changed: add them to tokens.css, or list them with a reason."
+    )
+    assert code.keys() - design.keys() == _TOKENS_CSS_ONLY.keys(), (
+        "tokens.css-only tokens changed: copy them into the design system, or list them with a reason."
+    )
+    mismatched = {
+        name: {"design system": design[name], "tokens.css": code[name]}
+        for name in sorted(design.keys() & code.keys())
+        if normalized(design[name]) != normalized(code[name])
+    }
+    assert not mismatched, f"design-system values drifted from tokens.css (tokens.css is authoritative): {mismatched}"
+
+    for name, (reason, source, selector) in _DESIGN_SYSTEM_ONLY.items():
+        if source is None or selector is None:
+            continue
+        declarations = _css_declarations(_css_block(source.read_text(encoding="utf-8"), selector))
+        assert "box-shadow" in declarations, f"{selector} in {source.name} has no box-shadow ({name}, {reason})."
+        assert normalized(declarations["box-shadow"]) == normalized(design[name]), (
+            f"{name} ({reason}) drifted: {selector} in {source.name} has "
+            f"{declarations['box-shadow']!r}, snapshot has {design[name]!r}; {source.name} is authoritative."
+        )
+
+
+def test_system_md_layout_names_radius_tokens_without_values() -> None:
+    """The radius rule names tokens only: a copied value drifted once already."""
+    lines = [line for line in SYSTEM_MD.read_text(encoding="utf-8").splitlines() if "**Border radius:**" in line]
+    assert len(lines) == 1, "system.md must keep exactly one **Border radius:** rule."
+    assert not re.search(r"\d", lines[0]), f"name the --radius-* tokens, not values: {lines[0]}"
+    named = re.findall(r"`(--radius-[a-z]+)`", lines[0])
+    assert named == ["--radius-sm", "--radius-md", "--radius-lg", "--radius-xl", "--radius-full"], (
+        f"the radius rule must name all five --radius-* tokens in order, got {named}"
     )
 
 
@@ -612,3 +716,12 @@ def test_admin_section_labels_keep_quiet_hierarchy() -> None:
     panel_heading = _css_declarations(_css_block(_ADMIN_HTML_TEXT, ".mmr-panel-head h2"))
     assert panel_heading.get("line-height") == "1.22"
     assert panel_heading.get("padding-top") == "2px"
+
+
+def test_system_md_documents_every_card_token() -> None:
+    """The lamplight card tokens are documented in system.md's :root block."""
+    documented = set(_system_md_root_primitives())
+    defined = _css_root_declarations(TOKENS_CSS.read_text(encoding="utf-8"))
+    card = {n for n in defined if n.startswith(("--card", "--lamp", "--shadow-card", "--dial-glow"))}
+    assert card, "card tokens missing from tokens.css."
+    assert card <= documented, f"system.md :root is missing {sorted(card - documented)}."

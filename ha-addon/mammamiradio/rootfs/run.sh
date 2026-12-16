@@ -4,7 +4,12 @@
 # Maps Supervisor environment and add-on options to app env vars.
 set -e
 
-echo "[mammamiradio] Starting add-on..."
+# Timestamped log line: the HA add-on log tab adds no timestamps of its own.
+mm_log() {
+    printf '%s [run.sh] %s\n' "$(date '+%Y-%m-%d %H:%M:%S%z')" "$*"
+}
+
+mm_log "Starting add-on..."
 
 # ---- Read add-on options plus file-backed provider secrets ----
 OPTIONS_FILE="/data/options.json"
@@ -48,7 +53,7 @@ for key, env_key in provider_option_map:
         provider_values[env_key] = str(val)
 
 def warning(message):
-    print('echo ' + shlex.quote('[mammamiradio] WARNING: ' + message) + ' >&2')
+    print('mm_log ' + shlex.quote('WARNING: ' + message) + ' >&2')
 
 def parse_secret_value(raw_value, line_no):
     value = raw_value.strip()
@@ -450,8 +455,10 @@ music_folder = music_folder.strip()
 if music_folder:
     print('export MAMMAMIRADIO_MUSIC_FOLDER=' + shlex.quote(music_folder))
 " 2>"$OPTS_LOG"); then
-        echo "[mammamiradio] WARNING: Failed to parse add-on config, continuing with defaults"
-        cat "$OPTS_LOG" 2>/dev/null
+        mm_log "WARNING: Failed to parse add-on config, continuing with defaults"
+        while IFS= read -r opts_line || [ -n "$opts_line" ]; do
+            mm_log "$opts_line"
+        done < "$OPTS_LOG" || true
     else
         eval "$OPTS_EXPORT"
     fi
@@ -463,17 +470,17 @@ if [ "${HA_ENABLED:-true}" != "false" ]; then
         export HA_TOKEN="$SUPERVISOR_TOKEN"
         export HA_URL="http://supervisor/core"
         export HA_ENABLED="true"
-        echo "[mammamiradio] Home Assistant API access configured via Supervisor"
+        mm_log "Home Assistant API access configured via Supervisor"
     elif [ -n "$HASSIO_TOKEN" ]; then
         export HA_TOKEN="$HASSIO_TOKEN"
         export HA_URL="http://supervisor/core"
         export HA_ENABLED="true"
-        echo "[mammamiradio] Home Assistant API access configured via Supervisor (legacy token)"
+        mm_log "Home Assistant API access configured via Supervisor (legacy token)"
     fi
 else
     unset HA_TOKEN
     unset HA_URL
-    echo "[mammamiradio] Home Assistant integration disabled by add-on option"
+    mm_log "Home Assistant integration disabled by add-on option"
 fi
 
 # ---- External media is unavailable in both current add-on channels ----
@@ -568,52 +575,52 @@ music_dir=$DATA_MUSIC
 if [ "$media_mounted" -eq 1 ]; then
     chosen="${MAMMAMIRADIO_MUSIC_FOLDER:-$DEFAULT_MUSIC_FOLDER}"
     if music_folder_invalid "$chosen"; then
-        echo "[mammamiradio] WARNING: music folder is not a folder inside Media. Using $DEFAULT_MUSIC_FOLDER."
+        mm_log "WARNING: music folder is not a folder inside Media. Using $DEFAULT_MUSIC_FOLDER."
         chosen=$DEFAULT_MUSIC_FOLDER
     fi
     chosen_path="$MEDIA_ROOT/$chosen"
     if [ -L "$chosen_path" ]; then
-        echo "[mammamiradio] WARNING: music folder $chosen is a link. Using $DATA_MUSIC and not following the link."
+        mm_log "WARNING: music folder $chosen is a link. Using $DATA_MUSIC and not following the link."
         music_dir=$DATA_MUSIC
     elif music_folder_invalid "$chosen"; then
-        echo "[mammamiradio] WARNING: music folder is not a folder inside Media. Using $DATA_MUSIC."
+        mm_log "WARNING: music folder is not a folder inside Media. Using $DATA_MUSIC."
         music_dir=$DATA_MUSIC
     else
         music_dir=$chosen_path
         if [ "$chosen" = "$DEFAULT_MUSIC_FOLDER" ] && [ ! -e "$chosen_path" ] && [ ! -L "$chosen_path" ]; then
             if ! mkdir "$chosen_path" 2>"$media_mkdir_err"; then
-                echo "[mammamiradio] WARNING: could not create $chosen_path ($(cat "$media_mkdir_err" 2>/dev/null || echo unknown error)). The station will still read that folder."
+                mm_log "WARNING: could not create $chosen_path ($(cat "$media_mkdir_err" 2>/dev/null || echo unknown error)). The station will still read that folder."
             fi
         fi
         if [ -d "$DATA_MUSIC" ]; then
             leftover=$(find "$DATA_MUSIC" -type f \( -iname '*.aac' -o -iname '*.flac' -o -iname '*.m4a' -o -iname '*.mp3' -o -iname '*.mp4' -o -iname '*.ogg' -o -iname '*.opus' -o -iname '*.wav' \) -size +0c -print 2>/dev/null | head -n 1 || true)
             if [ -n "$leftover" ]; then
-                echo "[mammamiradio] WARNING: $DATA_MUSIC still has audio. The station is reading $chosen_path. Those files stay where they are and will not play."
+                mm_log "WARNING: $DATA_MUSIC still has audio. The station is reading $chosen_path. Those files stay where they are and will not play."
             fi
         fi
     fi
 else
-    echo "[mammamiradio] Media is not mounted. Using $DATA_MUSIC."
+    mm_log "Media is not mounted. Using $DATA_MUSIC."
     music_dir=$DATA_MUSIC
 fi
 export MAMMAMIRADIO_MUSIC_DIR="$music_dir"
 
 if [ "$media_mounted" -eq 1 ]; then
     if ! mkdir -p "$MAMMAMIRADIO_CACHE_DIR" "$MAMMAMIRADIO_TMP_DIR" 2>"$data_mkdir_err"; then
-        echo "[mammamiradio] WARNING: $DATA_DIR is not writable ($(cat "$data_mkdir_err" 2>/dev/null || echo unknown error))"
-        echo "[mammamiradio] WARNING: Falling back cache and tmp to $FALLBACK_BASE (music stays $MAMMAMIRADIO_MUSIC_DIR)"
+        mm_log "WARNING: $DATA_DIR is not writable ($(cat "$data_mkdir_err" 2>/dev/null || echo unknown error))"
+        mm_log "WARNING: Falling back cache and tmp to $FALLBACK_BASE (music stays $MAMMAMIRADIO_MUSIC_DIR)"
         export MAMMAMIRADIO_CACHE_DIR="$FALLBACK_BASE/cache"
         export MAMMAMIRADIO_TMP_DIR="$FALLBACK_BASE/tmp"
         mkdir -p "$MAMMAMIRADIO_CACHE_DIR" "$MAMMAMIRADIO_TMP_DIR"
     elif [ "$MAMMAMIRADIO_MUSIC_DIR" = "$DATA_MUSIC" ]; then
         if ! mkdir -p "$DATA_MUSIC" 2>"$data_mkdir_err"; then
-            echo "[mammamiradio] WARNING: could not create $DATA_MUSIC ($(cat "$data_mkdir_err" 2>/dev/null || echo unknown error))"
+            mm_log "WARNING: could not create $DATA_MUSIC ($(cat "$data_mkdir_err" 2>/dev/null || echo unknown error))"
         fi
     fi
 else
     if ! mkdir -p "$MAMMAMIRADIO_CACHE_DIR" "$DATA_MUSIC" "$MAMMAMIRADIO_TMP_DIR" 2>"$data_mkdir_err"; then
-        echo "[mammamiradio] WARNING: $DATA_DIR is not writable ($(cat "$data_mkdir_err" 2>/dev/null || echo unknown error))"
-        echo "[mammamiradio] WARNING: Falling back to $FALLBACK_BASE (state will not persist across restarts)"
+        mm_log "WARNING: $DATA_DIR is not writable ($(cat "$data_mkdir_err" 2>/dev/null || echo unknown error))"
+        mm_log "WARNING: Falling back to $FALLBACK_BASE (state will not persist across restarts)"
         export MAMMAMIRADIO_CACHE_DIR="$FALLBACK_BASE/cache"
         export MAMMAMIRADIO_MUSIC_DIR="$FALLBACK_BASE/music"
         export MAMMAMIRADIO_TMP_DIR="$FALLBACK_BASE/tmp"
@@ -625,12 +632,12 @@ rm -f "$data_mkdir_err" "$media_mkdir_err" || true
 
 # ---- Validate critical files exist ----
 if [ ! -f /app/radio.toml ]; then
-    echo "[mammamiradio] ERROR: /app/radio.toml not found — image may be corrupt"
+    mm_log "ERROR: /app/radio.toml not found — image may be corrupt"
     exit 1
 fi
 
-echo "[mammamiradio] Station: ${STATION_NAME:-Mamma Mi Radio}"
-echo "[mammamiradio] Starting uvicorn on 0.0.0.0:8000..."
+mm_log "Station: ${STATION_NAME:-Mamma Mi Radio}"
+mm_log "Starting uvicorn on 0.0.0.0:8000..."
 
 cd /app
 exec python3 -m uvicorn mammamiradio.main:app \
