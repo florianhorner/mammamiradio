@@ -443,8 +443,8 @@ def test_listener_card_surfaces_use_card_tokens_not_magic_literals() -> None:
     )
     expected_declarations = {
         ".mmr-stage": {"border": "1px solid var(--card-line)"},
-        ".mmr-np-bar": {"background": "var(--card-strong)"},
-        ".btn-ghost": {"border": "1px solid var(--card-line)"},
+        ".mmr-np-bar": {"background": "var(--card-track)"},
+        ".btn-ghost": {"border": "1px solid var(--card-control-line)"},
         # Lamplight cards: the copper edge and --shadow-card carry the separation
         # from --bg (~1.1:1), so both are pinned with the lit background.
         ".mmr-schedule": {
@@ -716,3 +716,12 @@ def test_admin_section_labels_keep_quiet_hierarchy() -> None:
     panel_heading = _css_declarations(_css_block(_ADMIN_HTML_TEXT, ".mmr-panel-head h2"))
     assert panel_heading.get("line-height") == "1.22"
     assert panel_heading.get("padding-top") == "2px"
+
+
+def test_system_md_documents_every_card_token() -> None:
+    """The lamplight card tokens are documented in system.md's :root block."""
+    documented = set(_system_md_root_primitives())
+    defined = _css_root_declarations(TOKENS_CSS.read_text(encoding="utf-8"))
+    card = {n for n in defined if n.startswith(("--card", "--lamp", "--shadow-card", "--dial-glow"))}
+    assert card, "card tokens missing from tokens.css."
+    assert card <= documented, f"system.md :root is missing {sorted(card - documented)}."
