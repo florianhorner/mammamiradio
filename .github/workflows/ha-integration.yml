@@ -28,7 +28,7 @@ jobs:
     name: Hassfest (manifest validation)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       # The app ships a PWA web manifest.json (mammamiradio/web/static/) that a
       # whole-workspace hassfest scan discovers and misreads as an integration
       # (KeyError: codeowners). Run hassfest against an isolated workspace that
@@ -46,8 +46,8 @@ jobs:
     name: HACS validation
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: hacs/action@main
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: hacs/action@1ebf01c408f29afcb6406bd431bc98fd8cbb15aa # main as of 2026-12-16 (no current release tag)
         with:
           category: integration
 
@@ -55,8 +55,8 @@ jobs:
     name: Integration tests (HA harness)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.13"
       - name: Install the HA test harness

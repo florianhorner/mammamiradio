@@ -85,7 +85,8 @@ standalone external-media-/  (optional; absent from both add-ons)
 The playback loop may also broadcast one packaged boundary asset immediately before a segment. That asset is not a queue item and is excluded from programme accounting and keepsakes. Both `/status` and `/public-status` report `runtime_health.boundary_imaging` with `enabled`, completed `carts_aired`, and per-reason `skips`.
 
 The listener revalidates `/public-status` with a weak semantic ETag; live/idle/stopped tabs poll every 3/3.5 seconds when visible and 30/60 seconds when hidden.
-Matching validators return bodyless 304s while one monotonic anchor advances listener clocks; payload, anchor, and ETag share a generation guard.
+Matching validators return bodyless 304s while a monotonic clock advances playback progress and airtime. The payload, anchor and ETag share a generation guard.
+The validator uses only the public JSON and ignores playback progress, uptime and elapsed queue-empty seconds. Rounded Casa ages stay in the hash. The listener preserves them on a 304 and shows new values on the next 200. Internal event times, receipt IDs and access credentials contribute no separate revision.
 
 ## Startup flow
 
@@ -295,7 +296,7 @@ always remains best-effort and never blocks or delays audio.
 
 - `MUSIC`
   - plays the packaged starter derivatives directly (they are already normalized and hash-verified), or normalizes operator-owned local files before queueing; all twelve starter tracks complete before a starter repeat
-  - may accept a one-play Jamendo artifact only from the transient provider's lease boundary. A miss falls through immediately to local/starter music; the artifact is deleted after playback or cancellation and is never cache/rescue/handoff material
+  - may accept a one-play Jamendo artifact only from the transient provider's lease boundary. A miss falls through immediately to local/starter music; the artifact is deleted after playback or cancellation and is never cache/rescue/handoff material. A lease nobody takes within 30 minutes expires and the provider parks idle; the next `take_ready_segment` miss is the demand signal that prepares a new track
   - uses chart/classic/external candidates only in a standalone install with the effective `external-media` extra. Both add-ons omit the distribution, module, and executable
   - after eligible non-starter music lands, may launch a background prefetch that normalizes the predicted next track so it is ready before queue drain. A running prefetch is left to finish rather than cancelled and replaced — cancelling cannot stop its in-flight executor FFmpeg, which would keep holding the background admission slot (see [Egress FX pipeline](#egress-fx-pipeline-the-transmitter-applied-last)) while a replacement parks another thread behind it; the next music segment retries with a fresh candidate
 - `BANTER`
@@ -783,6 +784,29 @@ Playback has two truth boundaries:
    handoff, task failure, or silence alarm still clears it. A `now_streaming`
    row by itself must never be cited as proof that a listener heard audio.
 
+When the transition writer receives an explicit playback history, it uses
+the last song in that history for its credit. If the script model is unavailable,
+fails, or returns unusable copy, the writer supplies the title and the artist
+when known. Titles and artist names can contain punctuation. A title-only
+credit can still lead into the next segment. An empty playback history
+produces a neutral transition.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:c235ef6d0edeaf29ac1023ad8bbdb0a69704a0d4aa44378fd6a6732350ec991c -->
+
+Air Next credits a song only when it immediately precedes the host break in
+listener playback. Without an identifiable song there, the transition stays
+neutral. If the script model is unavailable, fails, or returns unusable copy,
+the host reads the song title and, when known, the artist. With no script model,
+this line can play before stock banter; if the voice cannot render it, the
+stock break stays neutral. The producer and playback loop recheck song context
+before queueing and airing generated speech, including when a song first
+becomes audible after an empty snapshot. If the context changes, the station
+discards the speech and retries only while the same operator request is current.
+Independent stock news does not depend on the preceding song.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
 Provider status follows the same truth split. The main provider row describes
 the last listener-audible route, while a newer unheard route is exposed
 separately as `latest_observation` so an operator can see a current
@@ -1259,8 +1283,8 @@ Cue text is sanitized via `_sanitize_prompt_data` on the read path before inject
 ## Optional Home Assistant context
 
 Home access requires the HA connection, an explicit Home-context choice, and
-installation authorization. The compatibility behavior below is part of the
-next update, not published 3.0.0.
+installation authorization. The compatibility behavior below is part of
+3.1.0, not published 3.0.0.
 
 - `home/compatibility.py` verifies existing private evidence outside audio startup.
   `home/profile.py` reads `cache/state/home_profile_v1.json` against the frozen
@@ -1781,6 +1805,7 @@ The rich path is richer, but the failure path still produces a stream.
 | `mammamiradio/core/first_listen.py` | Durable policy-free First Listen receipt and feature-era install-origin witnesses |
 | `mammamiradio/core/first_listen_show.py` | Packaged client-local mini-show eligibility and chunk iteration |
 | `mammamiradio/core/sync.py` | SQLite database initialization and schema migration |
+| `mammamiradio/core/logging_setup.py` | Shared log line format with date, time and offset for app and uvicorn lines |
 | `mammamiradio/media/starter.py` | Canonical starter-manifest loading, release readiness, attribution, and cycle construction |
 | `mammamiradio/playlist/playlist.py` | Local-or-starter base loading plus optional standalone external source compatibility |
 | `mammamiradio/playlist/downloader.py` | Local/starter resolution plus capability-gated standalone external handling |

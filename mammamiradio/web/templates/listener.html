@@ -225,7 +225,7 @@
       <div class="mmr-dedica-stamp" aria-hidden="true">
         <span class="stamp-border">
           <span class="stamp-inner">
-            <span class="stamp-top">POSTE · RADIOFONICHE</span>
+            <span class="stamp-top">Poste<br>Radio</span>
             <span class="stamp-mid">Lit. 50</span>
             <span class="stamp-bot">{% if brand.frequency %}{{ brand.frequency }}{% else %}—{% endif %}</span>
           </span>
@@ -237,7 +237,7 @@
       <label for="req-msg" class="sr-only">{{ copy.get('form_message_label', 'Message or song request') }}</label>
       <textarea id="req-msg" rows="4" placeholder="{{ copy.get('form_message_placeholder', 'Dear Radio, I’d like to dedicate a song to…') }}" autocomplete="off" aria-describedby="request-sent" required></textarea>
       <button type="submit">
-        <span aria-hidden="true" style="margin-right:8px">&#9993;</span>{{ copy.get('form_submit', 'Send with a kiss') }}
+        <span class="ic ic-mail" aria-hidden="true" style="margin-right:8px"></span>{{ copy.get('form_submit', 'Send with a kiss') }}
       </button>
       <div class="hint">{{ copy.form_airtime_hint }} · <em lang="it">con amore</em></div>
       <div class="form-sent" id="request-sent" style="display:none" role="status" aria-live="polite"></div>
@@ -262,7 +262,7 @@
 </main>
 
 <!-- TICKER -->
-<div class="mmr-ticker" aria-hidden="true">
+<div class="mmr-ticker" aria-hidden="true"><div class="window">
   <div class="track">
     <span lang="it">{{ brand.tagline or "La notte è italiana" }}</span><span class="dot">&#10022;</span>
     {% if brand.hosts %}<span lang="it">Stasera · {{ brand.hosts[-1].display_name }}</span><span class="dot">&#10022;</span>{% endif %}
@@ -280,7 +280,7 @@
     <span lang="it">Manda al DJ</span><span class="dot">&#10022;</span>
     {% if brand.frequency %}<span>{{ brand.frequency }} · {{ stream_bitrate_kbps }} kbps</span><span class="dot">&#10022;</span>{% endif %}
   </div>
-</div>
+</div></div>
 
 <!-- FOOTER -->
 <footer class="mmr-footer">

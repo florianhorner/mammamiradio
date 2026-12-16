@@ -199,7 +199,15 @@ Coverage must stay above the committed minimums. Two layers enforce this:
 
 CI enforcement: `.github/workflows/quality.yml` runs `scripts/coverage-ratchet.py`:
 
-- On PRs: `check` mode — fails if any module dropped below its floor.
+- On PRs: the suite runs as four parallel `test-shard` jobs (`shard` mode;
+  `tests/ci_shard.py` splits it by test file, weighted by
+  `tests/ci-shard-weights.json`). The `tests` job then checks that the shards
+  ran every collected test file exactly once and runs `check` mode on their
+  merged coverage data — it fails if any module dropped below its floor.
+  Locally, `pytest tests/` and `make coverage-check` still run the whole suite
+  unsharded. When shards drift out of balance, refresh the weights from the
+  shards' `pytest-results` artifacts:
+  `python -m tests.ci_shard weights shard1.xml shard2.xml shard3.xml shard4.xml`.
 - On `main`, in `florianhorner/mammamiradio` only: `update` mode recomputes the
   floors and pushes them. If the push is
   rejected (protected branch), it opens a `coverage-ratchet-stale` issue with the
@@ -207,7 +215,7 @@ CI enforcement: `.github/workflows/quality.yml` runs `scripts/coverage-ratchet.p
   with `Fixes #<issue number>`. The issue stays open until then, because a later
   run cannot prove the earlier increase landed. A failed computation opens a
   separate `coverage-ratchet-broken` issue that closes when computation recovers.
-- The `tests` job checks out full git history and every tag (`fetch-depth: 0`).
+- Each `test-shard` job checks out full git history and every tag (`fetch-depth: 0`).
   The imaging pack provenance test reads generator inputs at the revision pinned
   in the manifest, which a shallow clone cannot prove and which may be reachable
   only through a `provenance/audio-pack-*` tag. If the validator reports
@@ -327,7 +335,8 @@ state. The starter shuffle bag derives its cycle identity from the manifest
 digest, plays all twelve before repeating, and starts a fresh complete cycle
 when a new catalog is loaded; do not add or edit separate cycle-reset state.
 
-A bundled-media change also updates the Unreleased sections in both changelogs.
+A bundled-media change also updates the root changelog's Unreleased section; the
+add-on changelog receives the note in the release cut.
 Version files change only in an explicitly authorized release.
 
 ### Auditioning a new ad voice

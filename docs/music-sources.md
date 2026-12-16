@@ -60,7 +60,7 @@ not fabricate or infer those human decisions.
 
 ## Physical device evidence (opt-in)
 
-This gate is **off by default**. It has never been recorded, and 3.0.0 ships
+This gate is **off by default**. It has never been recorded; 3.0.0 shipped
 without it by an explicit decision. Arm it with `MMR_REQUIRE_HA_RECEIPTS=1` on
 `scripts/pre-release-check.sh` and on the tag workflows; unset, each reports the
 waiver rather than a pass.
@@ -217,6 +217,7 @@ copyright status.
 | --- | --- | --- |
 | `idle` | disabled | Jamendo is off; starter and local music continue. |
 | `blocked` | needs configuration | Confirm non-commercial use; if included access is unavailable, add an operator client ID. |
+| `idle` (Jamendo on standby) | idle, parked after an unused track expired | Nothing is downloading. The next music slot that may carry Jamendo (after two base tracks, or at once when starter and local music are empty) prepares a new track, and **Check again** wakes it early. Base music continues; with no base music, that slot airs recovery banter while the track is prepared. No action needed. |
 | `working` | idle, discovering, fetching, normalizing, queued, playing, or consumed | One single-use track is being prepared; base music continues. |
 | `ready` | ready | One track is prepared for one play, then deleted. |
 | `degraded` | transient provider failure | Base music continues; use **Check again** when useful. |
