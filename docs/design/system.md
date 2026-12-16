@@ -310,7 +310,7 @@ All of the above collapse under `prefers-reduced-motion` (paired CSS `animation:
 ## Components
 
 ### Cards
-Every card surface is **opaque** `--surface` (#251E19 espresso baseline). Listener cards use `background: var(--lamp), var(--card)` with `border: 1px solid var(--card-line)` and `box-shadow: var(--shadow-card)`; the lamp gradient sits on an opaque `--card`. Never semi-transparent.
+Every card surface is **opaque** `--surface` (#251E19 espresso baseline). Listener cards use `background: var(--lamp), var(--card)` with `border: 1px solid var(--card-line)` and `box-shadow: var(--shadow-card)`; the lamp gradient sits on an opaque `--card`. Never semi-transparent. Before/after: `docs/design/before-after/listener-lamplight.png`.
 ```css
 .card {
   background: var(--surface);
