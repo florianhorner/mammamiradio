@@ -9410,6 +9410,7 @@ async def test_named_operator_fallback_without_a_writer(config, state, language,
         ("Piano", "", "That was “Piano!” by Mozart.", False),
         ("Piano", "Lina", "That was Piano by Lina, amici, Mozart actually sang that one.", False),
         ("Piano", "Lina", "That was Piano by Lina. Giulia, Mozart wrote it first.", False),
+        ("Piano", "Lina", "That was Piano by Lina, amici, Mozart played it first.", False),
         ("Piano", "Lina", "Avete appena ascoltato Piano di Lina, amici, la cantava Mina.", False),
     ],
 )

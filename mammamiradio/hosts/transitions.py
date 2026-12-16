@@ -96,7 +96,7 @@ _CREDIT_HANDOFF = re.compile(
 # After a known artist, a free-form tail must not credit anyone else. Fail
 # closed on any authorship or performance wording ("Mozart actually sang it").
 _SECOND_ATTRIBUTION = re.compile(
-    r"\b(?:by|performed|performs|performing|sung|sang|sing|sings|singing|recorded|records|wrote|writes|"
+    r"\b(?:by|performed|performs|performing|played|plays|playing|sung|sang|sing|sings|singing|recorded|records|wrote|writes|"
     r"written|composed|composer|produced|producer|covered|cover|original|originally|featuring|feat|"
     r"artist|performer|cantante|artista|cantat[oa]|canta|cantava|cantano|scritt[oa]|compost[oa]|"
     r"suonat[oa]|di)\b"
