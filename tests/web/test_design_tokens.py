@@ -601,6 +601,10 @@ def test_system_md_layout_names_radius_tokens_without_values() -> None:
     lines = [line for line in SYSTEM_MD.read_text(encoding="utf-8").splitlines() if "**Border radius:**" in line]
     assert len(lines) == 1, "system.md must keep exactly one **Border radius:** rule."
     assert not re.search(r"\d", lines[0]), f"name the --radius-* tokens, not values: {lines[0]}"
+    named = re.findall(r"`(--radius-[a-z]+)`", lines[0])
+    assert named == ["--radius-sm", "--radius-md", "--radius-lg", "--radius-xl", "--radius-full"], (
+        f"the radius rule must name all five --radius-* tokens in order, got {named}"
+    )
 
 
 def test_tricolor_stripes_use_flag_tokens() -> None:
