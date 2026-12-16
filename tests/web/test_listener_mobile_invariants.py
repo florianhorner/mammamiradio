@@ -557,26 +557,32 @@ def test_listener_station_identity_prefers_and_repairs_from_server_payload() -> 
     assert "syncStationName(status)" in fetch, "every successful status update must overwrite stale cache data."
 
 
-def test_listener_schedule_type_pills_do_not_override_timing_state() -> None:
+def test_listener_schedule_kind_is_icon_and_word_in_segment_colour() -> None:
+    """Palinsesto shows the segment kind as icon + word in its segment colour.
+
+    No pill and no coloured rim: the current row's gold edge (li.now) carries
+    timing, so the kind never paints a background of its own.
+    """
     text = _read_listener_css()
-    pill_body = "\n".join(_rule_bodies_for_selector(text, ".mmr-schedule .pill"))
-    assert "box-shadow" in pill_body and "--pill-type" in pill_body
-
-    for selector in (
-        ".mmr-schedule .pill.pill-music",
-        ".mmr-schedule .pill.pill-banter",
-        ".mmr-schedule .pill.pill-ad",
-        ".mmr-schedule .pill.pill-news",
-        ".mmr-schedule .pill.pill-idle",
-    ):
+    expected = {
+        ".mmr-schedule .kind.music": "var(--seg-music-text)",
+        ".mmr-schedule .kind.banter": "var(--seg-banter)",
+        ".mmr-schedule .kind.ad": "var(--seg-ad)",
+        ".mmr-schedule .kind.news": "var(--news)",
+        ".mmr-schedule .kind.idle": "var(--muted)",
+    }
+    for selector, colour in expected.items():
         body = "\n".join(_rule_bodies_for_selector(text, selector))
-        assert "--pill-type" in body, f"{selector} must expose type as an accent token."
-        assert not re.search(r"(?<!-)color\s*:", body), f"{selector} must not override current/next text color."
-        assert "background" not in body, f"{selector} must not override current/next background."
+        assert f"color: {colour}" in body, f"{selector} must use {colour}."
+        assert "background" not in body, f"{selector} must not paint a background."
+    assert not _rule_bodies_for_selector(text, ".mmr-schedule .pill"), "schedule pills were replaced by .kind."
+    now_body = "\n".join(_rule_bodies_for_selector(text, ".mmr-schedule li.now"))
+    assert "border-left" in now_body, "li.now keeps the gold edge that marks the current segment."
 
-    for selector in (".mmr-schedule .pill.pill-current", ".mmr-schedule .pill.pill-next"):
-        body = "\n".join(_rule_bodies_for_selector(text, selector))
-        assert "color:" in body and "background:" in body, f"{selector} owns timing emphasis."
+    js = LISTENER_JS.read_text(encoding="utf-8")
+    kind = js[js.index("function segmentKind(") : js.index("function", js.index("function segmentKind(") + 1)]
+    for pair in ("['music', 'ic-music']", "['banter', 'ic-mic']", "['ad', 'ic-megaphone']", "['news', 'ic-newspaper']"):
+        assert pair in kind, f"segmentKind must map {pair}."
 
 
 def test_listener_now_playing_allows_two_line_clamp() -> None:

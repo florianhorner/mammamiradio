@@ -445,9 +445,23 @@ def test_listener_card_surfaces_use_card_tokens_not_magic_literals() -> None:
         ".mmr-stage": {"border": "1px solid var(--card-line)"},
         ".mmr-np-bar": {"background": "var(--card-strong)"},
         ".btn-ghost": {"border": "1px solid var(--card-line)"},
-        ".mmr-schedule": {"background": "var(--card)", "border": "1px solid var(--card-line)"},
-        ".mmr-dedica": {"background": "var(--card-strong)", "border": "1px solid var(--card-line)"},
-        ".mmr-about-card": {"background": "var(--card-strong)", "border": "1px solid var(--card-line)"},
+        # Lamplight cards: the copper edge and --shadow-card carry the separation
+        # from --bg (~1.1:1), so both are pinned with the lit background.
+        ".mmr-schedule": {
+            "background": "var(--lamp), var(--card)",
+            "border": "1px solid var(--card-line)",
+            "box-shadow": "var(--shadow-card)",
+        },
+        ".mmr-dedica": {
+            "background": "var(--lamp), var(--card)",
+            "border": "1px solid var(--card-line)",
+            "box-shadow": "var(--shadow-card)",
+        },
+        ".mmr-about-card": {
+            "background": "var(--lamp), var(--card)",
+            "border": "1px solid var(--card-line)",
+            "box-shadow": "var(--shadow-card)",
+        },
     }
     listener_css = LISTENER_CSS.read_text(encoding="utf-8")
     for selector, declarations in expected_declarations.items():
