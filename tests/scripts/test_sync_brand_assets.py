@@ -36,6 +36,7 @@ def test_check_names_a_stale_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert "logo.svg changed since the PNGs were rendered" in found
     assert any("ha-addon/mammamiradio/icon.png" in line for line in found)
     assert any("icon-maskable.svg" in line for line in found)
+    assert "ha-addon/mammamiradio/icon.png is not a 256x256 PNG" in found
     assert brand.main(["--check"]) == 1
 
 
@@ -46,3 +47,10 @@ def test_app_icons_follow_the_small_mark() -> None:
     assert 'rx="12"' not in mask.split("\n")[1], "the maskable background is a full square."
     assert "scale(.74)" in mask, "the radio sits inside the launcher safe zone."
     assert (brand.ROOT / brand.MASKABLE).read_bytes() == brand.maskable_svg()
+
+
+def test_rendered_pngs_have_their_store_size() -> None:
+    """The lock pins bytes; the size check says which render is the wrong size."""
+    for rel, size in brand.PNG_RENDERS.items():
+        assert brand.png_size(brand.ROOT / rel) == (size, size), rel
+    assert brand.png_size(brand.LOGO) is None

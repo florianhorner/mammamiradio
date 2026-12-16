@@ -143,7 +143,7 @@ These elements have regressed in past refactors. Verify they survive any HTML ed
 - **Gold "Mi" accent** (`listener.html`, `admin.html`): `<span class="mi">` in h1, styled `color: var(--sun)`. Brand signature from the hero banner.
 - **Italian tricolor stripe** (`admin.html` uses `.tricolor-stripe`; `listener.html` uses `.tricolor-band`): present below h1, matching the hero banner.
 - **Station name in copy** (`docs/design/system.md`): write **Mamma Mi Radio** in prose; use `mammamiradio` only in URLs, paths, package names, environment variables, entity IDs, and container names. `tests/web/test_ui_copy.py::test_station_brand_name_is_never_misspelled` scans tracked text files, changelogs included. Describe the typo without repeating it.
-- **Admin espresso surface** (`mammamiradio/web/static/tokens.css`): `--surface` / `--surface-strong` / `--line-strong` must remain at the Pi-baseline values (`#251E19` / `#362B25` / `0.16`) so admin reads as espresso warm-brown, not washed-out taupe. Cards on both pages use the dedicated `--card` / `--card-strong` / `--card-line` tokens ("lamplight", admin with `--lamp-soft`, see `docs/design/system.md`); never raise the `--surface*` tokens for card contrast.
+- **Admin espresso surface** (`mammamiradio/web/static/tokens.css`): `--surface` / `--surface-strong` / `--line-strong` must remain at the Pi-baseline values (`#251E19` / `#362B25` / `0.16`) so admin reads as espresso warm-brown, not washed-out taupe. Cards on both pages use the dedicated "lamplight" tokens `--card` / `--card-line` (admin with `--lamp-soft`, see `docs/design/system.md`; `--card-strong` is a spare lighter step no surface uses yet); never raise the `--surface*` tokens for card contrast.
 
 ## Doc sync
 

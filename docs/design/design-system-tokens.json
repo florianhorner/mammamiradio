@@ -61,7 +61,7 @@
         "value": {
           "dark": "#33231A"
         },
-        "usage": "A step lighter than card, for the now-playing bar. Text on it: cream, cream-dk, text-secondary, sun, sun2. Not muted (4.3:1)."
+        "usage": "A step lighter than card. No app surface uses it since the lamplight cards. Text on it: cream, cream-dk, text-secondary, sun, sun2. Not muted (4.3:1)."
       },
       {
         "name": "card-line",
@@ -153,6 +153,13 @@
           "dark": "#A8927F"
         },
         "usage": "muted inside lit admin cards: plain muted drops to 3.9:1 under the lamp, this holds 4.6:1."
+      },
+      {
+        "name": "news-on-card",
+        "value": {
+          "dark": "#E67A45"
+        },
+        "usage": "news inside lit admin cards: plain news drops to 4.3:1 under the lamp, this holds 4.7:1."
       },
       {
         "name": "lancia",
