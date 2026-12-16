@@ -767,19 +767,22 @@ All semantic states must pair a color with a **shape**: checkmark (✓), triangl
 |-------|------|
 | Admin | `mammamiradio/web/templates/admin.html` |
 | Listener | `mammamiradio/web/templates/listener.html` |
-| Logo SVG | `mammamiradio/assets/logo.svg` (canonical vector source, variant G: classic radio with Italian flag stripe and sound waves) |
-| Favicon | `mammamiradio/web/static/favicon.svg` (byte-for-byte copy of the logo, enforced by `tests/web/test_route_smoke.py`; browser fallback route `/favicon.ico`) |
+| Logo SVG | `mammamiradio/assets/logo.svg` (canonical vector source: the classic radio, flag stripe in `--flag-*` colours, sound waves). The one brand mark; there is no separate disc icon |
+| App icons | `mammamiradio/web/static/icon-192.svg` / `icon-512.svg` (small radio: cabinet, flag, speaker, knob, antenna; used below 64px in the listener nav, footer and cover fallback) and `icon-maskable.svg` (the small radio inside the launcher safe zone) |
+| Favicon | `mammamiradio/web/static/favicon.svg` (byte-for-byte copy of the small radio `icon-192.svg`, enforced by `tests/web/test_route_smoke.py`; the full logo turns to mud at 16px; browser fallback route `/favicon.ico`) |
 | Hero banner / social card | `docs/banner.png` and `docs/social-card.png` (matching 1280×640 README hero and social preview) |
 | Hero composite template | `docs/hero-composite.html` (regeneration instructions in its comment header) |
 | HA add-on icon | `ha-addon/mammamiradio/icon.png` (256px) |
 | HA logo | `ha-addon/mammamiradio/logo.png` (512px) |
 
-To regenerate HA add-on PNGs from SVG:
+To refresh every copy of the mark (static favicon, explainer copies, HA add-on and integration PNGs) after changing `logo.svg` or `icon-192.svg`:
 
 ```bash
-cairosvg mammamiradio/assets/logo.svg -o ha-addon/mammamiradio/icon.png -W 256 -H 256
-cairosvg mammamiradio/assets/logo.svg -o ha-addon/mammamiradio/logo.png -W 512 -H 512
+python scripts/sync_brand_assets.py          # needs cairosvg
+python scripts/sync_brand_assets.py --check  # what the test runs; no cairosvg needed
 ```
+
+The script records the logo and PNG hashes in `docs/design/brand-assets-hashes.json`, so a logo change without fresh PNGs fails the test. Each PNG is rendered with `--output-width`/`--output-height` (256px icons, 512px logos); `-W`/`-H` only set the parent container.
 
 The hero banner and social card composite a warm Home Assistant-native room background with Playfair italic typography and the "La Casa Ti Ascolta" overlay. The temporary background image (`banner-bg.png`) is generated externally and not committed to git.
 
