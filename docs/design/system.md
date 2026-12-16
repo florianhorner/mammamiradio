@@ -51,6 +51,14 @@ Restrained — golden accent + warm neutrals. Color is rare and meaningful. The 
 > truth (flag and illustration tokens live in their own sections below). If they
 > differ, the file wins. `tests/web/test_design_tokens.py` fails if a token
 > documented here is absent from `tokens.css`.
+>
+> In layout rules such as **Border radius**, name the token, never its value
+> (tested for the radius line).
+>
+> New looks are drafted in the Claude design system, and `design-system-tokens.json`
+> is a copy of its tokens. A draft value is binding only once `tokens.css` carries
+> it: change both files in the same PR. The same test fails when they differ;
+> intended differences are listed there with a reason.
 
 ```css
 :root {
@@ -150,7 +158,7 @@ This IS dark mode. There is no light mode. Both listener and admin pages use thi
 - **Approach:** Grid-disciplined — single column (listener), multi-column (admin)
 - **Grid:** Listener: single column, 640px max. Admin: 2-3 column grid, same max-width
 - **Max content width:** 640px (listener), 960px (admin)
-- **Border radius:** sm:4px, md:6px, lg:8px, xl:12px, full:9999px (badges, play button)
+- **Border radius:** `--radius-sm`, `--radius-md`, `--radius-lg`, `--radius-xl`, `--radius-full` (badges, play button). Values live in `tokens.css` only.
 - **Unified shell:** Listener and admin share the same chrome, palette, and component library. The difference is information density, not visual language. Walking from listener to admin should feel like walking from the lounge to the control room.
 
 ## Motion
@@ -784,3 +792,4 @@ The hero banner and social card composite a warm Home Assistant-native room back
 | 2026-07-09 | Reversed "Track title change: no animation" — now rolls up on a real change | Part of the Teatro del Movimento motion pass. The static-presence rationale (Playfair at 22px) held for a page that otherwise never moved; once the rest of the listener page gained motion (page entrance, play-button pulse, dedica send), a silent title swap read as a missed beat rather than restraint. New `--transition-track` token (600ms, deliberately longer than `--transition-slow`) gives the swap read-time; `renderNowPlayingStrip()` diffs against the last rendered key so an unchanged 3s poll re-render never replays it. |
 | 2026-07-10 | Two Teatro del Movimento durations intentionally exceed the documented long(400ms) ceiling | `tt-wake` (page entrance, 700ms) and the dedica `tt-stamp-press`→`tt-card-lift` sequence (~1.72s total) are both one-shot, non-looping choreography — not hover/focus transitions, which is what the 400ms ceiling is calibrated for. A page waking up or a physical object being stamped and mailed reads as unhurried at this length; compressing either into 400ms would feel clipped, not restrained. Both still collapse instantly under `prefers-reduced-motion`. |
 | 2026-09-06 | The admin live deck's sticky backdrop is state-driven, and deviates from the sticky-nav treatment in two named ways | The deck sits where the Sun Glow atmosphere is warmest, so the flat `var(--bg)` fill it used to paint permanently stamped a hard-edged rectangle over the glow and grain, measured as a 17/255 step at its bottom edge. It is now transparent at rest and opaque only while pinned. Two deviations from the listener sticky-nav spec, both measured: (1) no `backdrop-filter: blur(12px)`, because behind the admin deck it is espresso on espresso, and blurred vs flat differed by 6/255, which does not pay for a compositing layer on a 271px element that repaints every scroll frame; the blur keeps earning its place on the listener page, where artwork and the brighter `--card*` surfaces pass underneath. (2) no 1px `--line` bottom border, because the tab bar already ends in its own `--line-strong` rule 16px above the deck's edge, so the hairline rendered as a railroad track; the pinned cue is `box-shadow: 0 6px 16px -12px rgba(0,0,0,.85)` instead, which reads as elevation without a competing line. The fill is excluded from the `transition`: the tab bar has no background of its own, so a cross-faded fill would let the page scroll through the tab row for the length of the fade. That narrows the bleed to each pin crossing instead of removing it. |
+| 2026-12-16 | `docs/design/design-system-tokens.json` snapshots the Claude design system's tokens; a test compares it with `tokens.css` | The spec's radius line had drifted to 4/6/8/12px while `tokens.css` said 6/8/12/16px, and the design system is now where new looks are drafted. The snapshot makes drift a failing test: names and values must match `tokens.css`, design-only tokens are listed with a reason, and those the app writes inline are checked in the file that holds them. `tokens.css` stays authoritative. |
