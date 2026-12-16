@@ -24,7 +24,7 @@ def test_check_names_a_stale_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     small = root / "small.svg"
     logo.write_bytes(b"new logo")
     small.write_bytes(b"old")
-    lock = root / "lock.json"
+    lock = root / "hashes.json"
     lock.write_text(json.dumps({"logo_sha256": "stale", "png_sha256": {}}), encoding="utf-8")
     copies = {rel: (logo if src == brand.LOGO else small) for rel, src in brand.SVG_COPIES.items()}
     monkeypatch.setattr(brand, "ROOT", root)

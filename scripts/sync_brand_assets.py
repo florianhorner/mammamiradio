@@ -9,7 +9,7 @@ the Home Assistant PNGs, rendered from the logo with cairosvg.
     python scripts/sync_brand_assets.py --check  # fail if anything is out of step
 
 ``--check`` needs no cairosvg: it compares the PNGs with the hashes recorded in
-``docs/design/brand-assets.lock.json`` when they were last rendered from the
+``docs/design/brand-assets-hashes.json`` when they were last rendered from the
 current logo.
 """
 
@@ -25,7 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LOGO = ROOT / "mammamiradio" / "assets" / "logo.svg"
 SMALL = ROOT / "mammamiradio" / "web" / "static" / "icon-192.svg"
-LOCK = ROOT / "docs" / "design" / "brand-assets.lock.json"
+LOCK = ROOT / "docs" / "design" / "brand-assets-hashes.json"
 
 SVG_COPIES: dict[str, Path] = {
     "mammamiradio/web/static/favicon.svg": SMALL,

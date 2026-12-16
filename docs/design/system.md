@@ -765,7 +765,7 @@ python scripts/sync_brand_assets.py          # needs cairosvg
 python scripts/sync_brand_assets.py --check  # what the test runs; no cairosvg needed
 ```
 
-The script records the logo and PNG hashes in `docs/design/brand-assets.lock.json`, so a logo change without fresh PNGs fails the test. Each PNG is rendered with `--output-width`/`--output-height` (256px icons, 512px logos); `-W`/`-H` only set the parent container.
+The script records the logo and PNG hashes in `docs/design/brand-assets-hashes.json`, so a logo change without fresh PNGs fails the test. Each PNG is rendered with `--output-width`/`--output-height` (256px icons, 512px logos); `-W`/`-H` only set the parent container.
 
 The hero banner and social card composite a warm Home Assistant-native room background with Playfair italic typography and the "La Casa Ti Ascolta" overlay. The temporary background image (`banner-bg.png`) is generated externally and not committed to git.
 
