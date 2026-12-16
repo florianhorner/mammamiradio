@@ -54,7 +54,7 @@
         "value": {
           "dark": "#2A1C15"
         },
-        "usage": "The one card ground, for listener and admin: warm, dark, lit by lamp or lamp-soft. In the repository card is listener-only today; using it in the admin needs the rule \"admin keeps surface\" changed there first. Text on it: cream, cream-dk, text-secondary, sun, sun2. muted only away from the lit corner (4.7:1 at rest, 3:1 in the full light)."
+        "usage": "The one card ground, for listener and admin: warm, dark, lit by lamp or lamp-soft. Text on it: cream, cream-dk, text-secondary, sun, sun2. muted only away from the lit corner (4.7:1 at rest, 3:1 in the full light)."
       },
       {
         "name": "card-strong",

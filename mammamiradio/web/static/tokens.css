@@ -15,19 +15,19 @@
   /* ── Espresso foundation ── */
   --bg:              #14110F;
   --bg-elevated:     #1C1714;
-  /* Espresso warm-brown surfaces for admin (the dominant consumer). Do NOT
-   * raise these tokens to fix listener contrast; that washes admin out to
-   * taupe (this has regressed before). Listener cards use the dedicated
-   * --card* tokens below instead. */
+  /* Espresso warm-brown surfaces: admin ground for what sits inside or beside
+   * a card (tiles, toggle rows, icon buttons). Do NOT raise these tokens to fix
+   * contrast; that washes admin out to taupe (this has regressed before).
+   * Cards on both pages use the dedicated --card* tokens below instead. */
   --surface:         #251E19;
   --surface-hover:   #2E2520;
   --surface-strong:  #362B25;
 
-  /* ── Listener card surfaces: "lamplight" ──
-   * A warm, dark card lit from the top-left by --lamp. It sits only ~1.1:1
-   * against --bg, so the copper --card-line edge and --shadow-card carry the
-   * separation: never drop them. Listener-only — admin keeps --surface*. */
-  --card:            #2A1C15;   /* schedule, dedica, about-card */
+  /* ── Card surfaces: "lamplight", one card for listener and admin ──
+   * A warm, dark card lit from the top-left by --lamp (listener) or --lamp-soft
+   * (admin panels, small text). It sits only ~1.1:1 against --bg, so the copper
+   * --card-line edge and --shadow-card carry the separation: never drop them. */
+  --card:            #2A1C15;   /* listener cards, admin .a-panel / .a-station-card */
   --card-strong:     #33231A;   /* now-playing bar */
   --card-line:       rgba(180, 120, 80, 0.42);  /* copper card edge */
   --shadow-card:     inset 0 1px 0 rgba(255, 214, 140, 0.22), 0 16px 34px -18px rgba(0, 0, 0, 0.95);
