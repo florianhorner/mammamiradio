@@ -11,6 +11,7 @@ from typing import Literal
 import pytest
 
 from mammamiradio.core.models import (
+    AIR_NEXT_PREDECESSOR_EPOCH_KEY,
     LISTENER_REQUEST_DEDICATION_QUEUE_ID_KEY,
     LISTENER_REQUEST_HANDOFF_ADMITTED_KEY,
     LISTENER_REQUEST_HANDOFF_EXCLUSIVE_KEY,
@@ -308,6 +309,7 @@ def test_public_segment_metadata_redacts_transition_track_ref():
     metadata = {
         "source": "banter",
         "transition_track_ref": "youtube|abc123",
+        AIR_NEXT_PREDECESSOR_EPOCH_KEY: 13,
         PACKAGED_BANTER_PREDECESSOR_STARTER_ID_KEY: "starter-test-id",
     }
 
@@ -735,7 +737,7 @@ def test_jamendo_readiness_follows_enablement_not_a_bundled_client_id():
     assert status_payload._source_readiness_status(on, StationState())["sources"]["jamendo"]["configured"] is True
 
 
-def test_public_status_etag_is_deterministic_and_ignores_every_listener_advanced_clock():
+def test_public_status_etag_ignores_ticking_seconds_and_keeps_public_facts():
     payload = {
         "now_streaming": {"type": "music", "label": "A — B"},
         "current_progress_sec": 12.3,
@@ -753,15 +755,16 @@ def test_public_status_etag_is_deterministic_and_ignores_every_listener_advanced
     other["current_progress_sec"] = 45.6
     other["uptime_sec"] = 500
     other["runtime_health"]["queue_empty_elapsed_s"] = 90.1
-    other["ha_moments"]["last_event_ago_min"] = 2
-    other["ha_moments"]["recent"][0]["ago_min"] = 2
     assert status_payload.public_status_etag(payload) == status_payload.public_status_etag(other)
     assert payload == original, "ETag normalization mutated the response payload"
-    semantic_change = copy.deepcopy(payload)
-    semantic_change["ha_moments"]["recent"][0]["status"] = "airing"
-    assert status_payload.public_status_etag(payload) != status_payload.public_status_etag(semantic_change)
-    etag = status_payload.public_status_etag({"station": "Radio Città"}, revision=("event", ("moment",)))
-    assert etag == 'W/"d03ca683a9ddee8a"'
+    for update in (
+        {"now_streaming": {**payload["now_streaming"], "started": 123}},
+        {"current_duration_sec": 90},
+        {"runtime_health": {"queue_empty": False}},
+        {"upcoming": [{"label": "Next"}]},
+    ):
+        assert status_payload.public_status_etag(payload) != status_payload.public_status_etag({**payload, **update})
+    assert status_payload.public_status_etag({"station": "Radio Città"}) == 'W/"ca13956fc8ee0411"'
 
 
 @pytest.mark.parametrize("recent", [None, "invalid", [None, "invalid", {"ago_min": 3}]])

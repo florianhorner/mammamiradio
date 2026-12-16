@@ -379,3 +379,82 @@ def test_xdist_args_defaults_to_serial_when_unset(monkeypatch) -> None:
     module = _load_coverage_ratcheter()
     monkeypatch.delenv("COVERAGE_RATCHET_XDIST", raising=False)
     assert module.xdist_args() == []
+
+
+def test_combine_shards_fails_without_data_and_ignores_the_floors_file(tmp_path, monkeypatch) -> None:
+    module = _load_coverage_ratcheter()
+    (tmp_path / ".coverage-floors.json").write_text("{}")
+    calls: list[tuple] = []
+
+    def run(*args, **kwargs):
+        calls.append(args)
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+
+    result = module.combine_shards(tmp_path, tmp_path / "report.json")
+
+    assert result.returncode == 1
+    assert calls == []
+
+
+def test_combine_shards_merges_only_coverage_data_files(tmp_path, monkeypatch) -> None:
+    module = _load_coverage_ratcheter()
+    (tmp_path / "coverage-shard-1").mkdir()
+    (tmp_path / "coverage-shard-1" / ".coverage.shard-1").write_text("")
+    (tmp_path / "coverage-shard-1" / "shard-manifest.json").write_text("{}")
+    (tmp_path / ".coverage-floors.json").write_text("{}")
+    commands: list[list[str]] = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+    monkeypatch.setattr(module, "_run_streaming", lambda command: subprocess.CompletedProcess(command, 0, "", ""))
+
+    assert module.combine_shards(tmp_path, tmp_path / "report.json").returncode == 0
+    combine = commands[0]
+    assert combine[:5] == [sys.executable, "-m", "coverage", "combine", "--keep"]
+    assert combine[5:] == [str(tmp_path / "coverage-shard-1" / ".coverage.shard-1")]
+
+
+def test_combine_shards_stops_on_a_failed_combine(tmp_path, monkeypatch) -> None:
+    module = _load_coverage_ratcheter()
+    (tmp_path / ".coverage.shard-1").write_text("")
+    monkeypatch.setattr(
+        module.subprocess, "run", lambda command, **kwargs: subprocess.CompletedProcess(command, 1, "", "")
+    )
+    streamed = []
+    monkeypatch.setattr(module, "_run_streaming", lambda command: streamed.append(command))
+
+    assert module.combine_shards(tmp_path, tmp_path / "report.json").returncode == 1
+    assert streamed == []
+
+
+def test_run_coverage_fails_when_merged_shards_fail(tmp_path, monkeypatch) -> None:
+    module = _load_coverage_ratcheter()
+    monkeypatch.setattr(module, "COMBINE_DIR", tmp_path)
+    monkeypatch.setattr(
+        module, "combine_shards", lambda directory, report: subprocess.CompletedProcess([], 2, "TOTAL 91%", "")
+    )
+    with pytest.raises(SystemExit) as exc:
+        module.run_coverage()
+    assert exc.value.code == 2
+
+
+def test_shard_mode_requires_a_shard_and_skips_the_aggregate_floor(monkeypatch) -> None:
+    module = _load_coverage_ratcheter()
+    monkeypatch.delenv("CI_TEST_SHARD", raising=False)
+    assert module.cmd_shard() == 1
+
+    monkeypatch.setenv("CI_TEST_SHARD", "2/4")
+    seen: list[list[str]] = []
+
+    def stream(command):
+        seen.append(command)
+        return subprocess.CompletedProcess(command, 3, "", "")
+
+    monkeypatch.setattr(module, "_run_streaming", stream)
+    assert module.cmd_shard() == 3
+    assert "--cov-fail-under=0" in seen[0]
+    assert "--cov-report=" in seen[0]
