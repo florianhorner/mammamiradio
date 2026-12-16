@@ -36,3 +36,12 @@ def test_check_names_a_stale_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert "logo.svg changed since the PNGs were rendered" in found
     assert any("ha-addon/mammamiradio/icon.png" in line for line in found)
     assert brand.main(["--check"]) == 1
+
+
+def test_app_icons_follow_the_small_mark() -> None:
+    """icon-512 is a copy and the maskable icon is derived, so a small-mark edit reaches both."""
+    assert brand.SVG_COPIES["mammamiradio/web/static/icon-512.svg"] == brand.SMALL
+    mask = brand.maskable_svg().decode("utf-8")
+    assert 'rx="12"' not in mask.split("\n")[1], "the maskable background is a full square."
+    assert "scale(.74)" in mask, "the radio sits inside the launcher safe zone."
+    assert (brand.ROOT / brand.MASKABLE).read_bytes() == brand.maskable_svg()

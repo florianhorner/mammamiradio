@@ -2,7 +2,7 @@
 
 Sources: ``mammamiradio/assets/logo.svg`` (the radio with sound waves) and
 ``mammamiradio/web/static/icon-192.svg`` (the small radio, used below 64px and
-as the favicon). Copies: the static favicon, the explainer site's copies, and
+as the favicon). Copies: the static favicon, the 512 and maskable app icons, the explainer site's copies, and
 the Home Assistant PNGs, rendered from the logo with cairosvg.
 
     python scripts/sync_brand_assets.py          # copy, render, refresh the lock
@@ -29,10 +29,18 @@ LOCK = ROOT / "docs" / "design" / "brand-assets-hashes.json"
 
 SVG_COPIES: dict[str, Path] = {
     "mammamiradio/web/static/favicon.svg": SMALL,
+    "mammamiradio/web/static/icon-512.svg": SMALL,
     "docs/explainer/public/favicon.svg": SMALL,
     "docs/explainer/public/icon-192.svg": SMALL,
     "docs/explainer/public/logo.svg": LOGO,
 }
+MASKABLE = "mammamiradio/web/static/icon-maskable.svg"
+# The maskable icon is the small mark with a square background and the radio
+# scaled into the launcher safe zone (the inner 80% circle).
+_MASK_EDITS = (
+    ('<rect width="64" height="64" rx="12" fill="#2a2320"/>', '<rect width="64" height="64" fill="#2a2320"/>'),
+    ("  <g>\n", '  <g transform="translate(32 32) scale(.74) translate(-32 -31.5)">\n'),
+)
 PNG_RENDERS: dict[str, int] = {
     "ha-addon/mammamiradio/icon.png": 256,
     "ha-addon/mammamiradio/logo.png": 512,
@@ -40,6 +48,16 @@ PNG_RENDERS: dict[str, int] = {
     "ha-addon/mammamiradio-edge/logo.png": 512,
     "custom_components/mammamiradio/brand/icon.png": 256,
 }
+
+
+def maskable_svg() -> bytes:
+    """The maskable icon derived from the small mark."""
+    text = SMALL.read_text(encoding="utf-8")
+    for old, new in _MASK_EDITS:
+        if text.count(old) != 1:
+            raise ValueError(f"icon-192.svg no longer has exactly one {old.strip()!r}; update _MASK_EDITS")
+        text = text.replace(old, new)
+    return text.encode("utf-8")
 
 
 def _sha(path: Path) -> str:
@@ -53,6 +71,8 @@ def problems() -> list[str]:
         for rel, source in SVG_COPIES.items()
         if (ROOT / rel).read_bytes() != source.read_bytes()
     ]
+    if (ROOT / MASKABLE).read_bytes() != maskable_svg():
+        out.append(f"{MASKABLE} differs from the small mark in its safe zone")
     lock = json.loads(LOCK.read_text(encoding="utf-8"))
     if lock.get("logo_sha256") != _sha(LOGO):
         out.append("logo.svg changed since the PNGs were rendered")
@@ -67,6 +87,7 @@ def sync() -> None:
 
     for rel, source in SVG_COPIES.items():
         shutil.copyfile(source, ROOT / rel)
+    (ROOT / MASKABLE).write_bytes(maskable_svg())
     for rel, size in PNG_RENDERS.items():
         cairosvg.svg2png(url=str(LOGO), write_to=str(ROOT / rel), output_width=size, output_height=size)
     lock = {
