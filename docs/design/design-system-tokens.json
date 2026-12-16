@@ -148,6 +148,13 @@
         "usage": "Tertiary text, labels, timestamps, and the idle status. Text on bg, bg-elevated and surface; below 4.5:1 on surface-hover (4.3) and surface-strong (3.9)."
       },
       {
+        "name": "muted-on-card",
+        "value": {
+          "dark": "#A8927F"
+        },
+        "usage": "muted inside lit admin cards: plain muted drops to 3.9:1 under the lamp, this holds 4.6:1."
+      },
+      {
         "name": "lancia",
         "value": {
           "dark": "#A02018"

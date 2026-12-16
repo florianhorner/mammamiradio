@@ -84,6 +84,7 @@
   --warning:         #D97706;
   --news:            #e07038;
   --muted:           #9B8574;
+  --muted-on-card:   #A8927F;  /* --muted inside lit admin cards, 4.6:1 at the lamp */
 
   /* ── Segment-type color: ad ──
    * Ads use the warm amber accent, deliberately distinct from --warning

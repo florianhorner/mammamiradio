@@ -87,6 +87,7 @@ Restrained — golden accent + warm neutrals. Color is rare and meaningful. The 
   --cream-dk:      #EADDC4;   /* secondary text */
   --text-secondary:#CBB9A6;   /* metadata, artists */
   --muted:         #9B8574;   /* tertiary, labels, timestamps */
+  --muted-on-card: #A8927F;   /* --muted inside lit admin cards (4.6:1 at the lamp) */
 
   /* Brand accents — the sunset lives here */
   --sun:           #F4D048;   /* brightest gold — live dot, play button */
