@@ -750,7 +750,8 @@ All semantic states must pair a color with a **shape**: checkmark (✓), triangl
 |-------|------|
 | Admin | `mammamiradio/web/templates/admin.html` |
 | Listener | `mammamiradio/web/templates/listener.html` |
-| Logo SVG | `mammamiradio/assets/logo.svg` (canonical vector source, variant G: classic radio with Italian flag stripe and sound waves) |
+| Logo SVG | `mammamiradio/assets/logo.svg` (canonical vector source: the classic radio, flag stripe in `--flag-*` colours, sound waves). The one brand mark; there is no separate disc icon |
+| App icons | `mammamiradio/web/static/icon-192.svg` / `icon-512.svg` (small radio: cabinet, flag, speaker, knob, antenna; used below 64px in the listener nav, footer and cover fallback) and `icon-maskable.svg` (the small radio inside the launcher safe zone) |
 | Favicon | `mammamiradio/web/static/favicon.svg` (byte-for-byte copy of the logo, enforced by `tests/web/test_route_smoke.py`; browser fallback route `/favicon.ico`) |
 | Hero banner / social card | `docs/banner.png` and `docs/social-card.png` (matching 1280×640 README hero and social preview) |
 | Hero composite template | `docs/hero-composite.html` (regeneration instructions in its comment header) |
@@ -760,9 +761,11 @@ All semantic states must pair a color with a **shape**: checkmark (✓), triangl
 To regenerate HA add-on PNGs from SVG:
 
 ```bash
-cairosvg mammamiradio/assets/logo.svg -o ha-addon/mammamiradio/icon.png -W 256 -H 256
-cairosvg mammamiradio/assets/logo.svg -o ha-addon/mammamiradio/logo.png -W 512 -H 512
+cairosvg mammamiradio/assets/logo.svg -o ha-addon/mammamiradio/icon.png --output-width 256 --output-height 256
+cairosvg mammamiradio/assets/logo.svg -o ha-addon/mammamiradio/logo.png --output-width 512 --output-height 512
 ```
+
+The same commands write `ha-addon/mammamiradio-edge/icon.png` / `logo.png` and `custom_components/mammamiradio/brand/icon.png` (256px). `-W`/`-H` only set the parent container and leave a 512px SVG at 512px.
 
 The hero banner and social card composite a warm Home Assistant-native room background with Playfair italic typography and the "La Casa Ti Ascolta" overlay. The temporary background image (`banner-bg.png`) is generated externally and not committed to git.
 
