@@ -123,6 +123,13 @@ def _run_parser(
         return result.returncode, result.stdout, result.stderr
 
 
+def _extract_log_helper() -> str:
+    """The timestamped log function every extracted run.sh block depends on."""
+    src = RUN_SH.read_text(encoding="utf-8")
+    start = src.index("mm_log() {")
+    return src[start : src.index("\n}\n", start) + 3]
+
+
 def _run_parser_shell_eval(options: dict, provider_env_text: str | None = None) -> tuple[int, str, str]:
     """Run the parser through shell eval so precedence and warning redirects are exercised."""
     with tempfile.TemporaryDirectory() as tmp_dir:
@@ -134,6 +141,7 @@ def _run_parser_shell_eval(options: dict, provider_env_text: str | None = None) 
         snippet = _extract_python_snippet(tmp_path, provider_path)
         shell = "\n".join(
             [
+                _extract_log_helper(),
                 f"OPTS_EXPORT=$({shlex.quote(sys.executable)} -c {shlex.quote(snippet)}) || exit $?",
                 'eval "$OPTS_EXPORT"',
                 'printf "ANTHROPIC_API_KEY=%s\\n" "${ANTHROPIC_API_KEY:-}"',
@@ -231,6 +239,7 @@ def _run_music_block(
     script = "\n".join(
         [
             "set -e",
+            _extract_log_helper(),
             _extract_music_block(),
             'printf "MUSIC=%s\\n" "$MAMMAMIRADIO_MUSIC_DIR"',
             'printf "CACHE=%s\\n" "$MAMMAMIRADIO_CACHE_DIR"',
@@ -683,6 +692,65 @@ def test_parser_shell_eval_keeps_secrets_env_precedence():
     assert "OPENAI_API_KEY=sk-oai-option\n" in stdout
 
 
+def test_startup_log_lines_carry_date_time_and_offset():
+    result = subprocess.run(
+        ["/bin/sh", "-c", _extract_log_helper() + 'mm_log "hello  world" >&2'],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout == ""
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[+-]\d{4} \[run\.sh\] hello  world\n", result.stderr)
+
+
+def test_log_helper_is_defined_before_use_and_no_line_bypasses_it():
+    src = RUN_SH.read_text(encoding="utf-8")
+    assert src.index("mm_log() {") < src.index('mm_log "')
+    assert 'echo "[mammamiradio]' not in src
+    assert 'cat "$OPTS_LOG"' not in src
+
+
+def test_options_parse_failure_is_stamped_and_does_not_abort(tmp_path):
+    src = RUN_SH.read_text(encoding="utf-8")
+    start = src.index('        mm_log "WARNING: Failed to parse add-on config')
+    branch = src[start : src.index("    else\n", start)]
+    log = tmp_path / "opts.log"
+    log.write_text("Traceback (most recent call last):\n  boom", encoding="utf-8")
+    script = "set -e\n" + _extract_log_helper() + branch + "echo survived\n"
+    result = subprocess.run(
+        ["/bin/sh", "-c", script],
+        env={**os.environ, "OPTS_LOG": str(log)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    lines = result.stdout.splitlines()
+    assert lines[-1] == "survived"
+    assert len(lines) == 4
+    assert all(re.match(r"\d{4}-\d{2}-\d{2} .* \[run\.sh\] ", line) for line in lines[:-1])
+    assert lines[2].endswith("[run.sh]   boom")
+
+
+@pytest.mark.parametrize("shell", ["/bin/sh", "/bin/dash"])
+def test_options_parse_failure_survives_an_unreadable_error_log(tmp_path, shell):
+    # dash and ash exit on a failed redirect under set -e; bash does not.
+    if not Path(shell).exists():
+        pytest.skip(f"{shell} not installed")
+    src = RUN_SH.read_text(encoding="utf-8")
+    start = src.index('        mm_log "WARNING: Failed to parse add-on config')
+    branch = src[start : src.index("    else\n", start)]
+    script = "set -e\n" + _extract_log_helper() + branch + "echo survived\n"
+    result = subprocess.run(
+        [shell, "-c", script],
+        env={**os.environ, "OPTS_LOG": str(tmp_path / "missing.log")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1] == "survived"
+
+
 def test_parser_malformed_secrets_env_warning_does_not_leak_secret_values():
     rc, stdout, stderr = _run_parser_shell_eval(
         {"anthropic_api_key": "legacy-safe-value"},
@@ -898,8 +966,8 @@ def test_parser_migrates_legacy_jamendo_id_before_removing_option():
         notice = (
             "Jamendo client ID imported from an earlier version. Review and enable it only for non-commercial API use."
         )
-        warning_lines = [line for line in stdout.splitlines() if "[mammamiradio] WARNING:" in line]
-        expected_warning = "echo " + shlex.quote("[mammamiradio] WARNING: " + notice) + " >&2"
+        warning_lines = [line for line in stdout.splitlines() if "WARNING:" in line]
+        expected_warning = "mm_log " + shlex.quote("WARNING: " + notice) + " >&2"
         assert warning_lines.count(expected_warning) == 1
         assert all("legacy-client" not in line for line in warning_lines)
 

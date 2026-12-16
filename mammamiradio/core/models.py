@@ -55,6 +55,7 @@ AIR_NEXT_PREDECESSOR_EPOCH_KEY = "air_next_predecessor_epoch"
 
 
 PartyMode = Literal["festival"]
+TrackSource = Literal["youtube", "jamendo", "local", "demo", "classic", "starter"]
 
 # Record Hunt ("Find records") selection lift. The multiplier applied to heading-matched
 # tracks in select_next_track() is adaptive: sized from the live pool so the hunt set
@@ -293,6 +294,12 @@ def safe_media_attribution_dict(value: MediaAttribution | Mapping | None) -> dic
     }
 
 
+def known_track_artist(artist: str, source: str) -> str:
+    """Local library tags used 'Unknown' as a sentinel for an absent artist."""
+    name = artist.strip()
+    return "" if source == "local" and name.casefold() == "unknown" else name
+
+
 @dataclass
 class Track:
     """A playable track sourced from charts, cache, or local files."""
@@ -310,7 +317,7 @@ class Track:
     explicit: bool = False
     popularity: int = 0
     year: int = 0
-    source: Literal["youtube", "jamendo", "local", "demo", "classic", "starter"] = "youtube"
+    source: TrackSource = "youtube"
     heading_id: str = ""
     provider_track_id: str = ""
     attribution: MediaAttribution | None = None
@@ -3102,11 +3109,16 @@ class StationState:
             return None
         title_only = str(metadata.get("title_only") or "").strip()
         title = title_only or str(metadata.get("title") or "")
-        artist = str(metadata.get("artist") or "").strip()
-        if not title_only and " – " in title:
-            prefix, remainder = title.split(" – ", 1)
-            if not artist or prefix.strip() == artist:
-                artist, title = prefix.strip(), remainder
+        source: TrackSource = metadata.get("source_kind") or metadata.get(SEGMENT_PLAYLIST_SOURCE_KIND_KEY) or "youtube"
+        artist = known_track_artist(str(metadata.get("artist") or ""), source)
+        if not title_only:
+            # Older local library labels used a placeholder before the title.
+            if source == "local" and not artist and (prefix := re.match(r"\s*unknown\s+[—–-]\s+", title, re.I)):
+                title = title[prefix.end() :]
+            elif " – " in title:
+                label_artist, remainder = title.split(" – ", 1)
+                if not artist or label_artist.strip() == artist:
+                    artist, title = label_artist.strip(), remainder
         title = title.strip()
         duration_ms = metadata.get("duration_ms")
         if not isinstance(duration_ms, int):
@@ -3121,7 +3133,7 @@ class StationState:
             youtube_id=str(metadata.get("youtube_id") or ""),
             provider_track_id=str(metadata.get("provider_track_id") or ""),
             album_art=str(metadata.get("album_art") or ""),
-            source=metadata.get("source_kind") or metadata.get(SEGMENT_PLAYLIST_SOURCE_KIND_KEY) or "youtube",
+            source=source,
         )
 
     def on_stream_segment(self, segment: Segment) -> None:

@@ -557,26 +557,32 @@ def test_listener_station_identity_prefers_and_repairs_from_server_payload() -> 
     assert "syncStationName(status)" in fetch, "every successful status update must overwrite stale cache data."
 
 
-def test_listener_schedule_type_pills_do_not_override_timing_state() -> None:
+def test_listener_schedule_kind_is_icon_and_word_in_segment_colour() -> None:
+    """Palinsesto shows the segment kind as icon + word in its segment colour.
+
+    No pill and no coloured rim: the current row's gold edge (li.now) carries
+    timing, so the kind never paints a background of its own.
+    """
     text = _read_listener_css()
-    pill_body = "\n".join(_rule_bodies_for_selector(text, ".mmr-schedule .pill"))
-    assert "box-shadow" in pill_body and "--pill-type" in pill_body
-
-    for selector in (
-        ".mmr-schedule .pill.pill-music",
-        ".mmr-schedule .pill.pill-banter",
-        ".mmr-schedule .pill.pill-ad",
-        ".mmr-schedule .pill.pill-news",
-        ".mmr-schedule .pill.pill-idle",
-    ):
+    expected = {
+        ".mmr-schedule .kind.music": "var(--seg-music-text)",
+        ".mmr-schedule .kind.banter": "var(--seg-banter)",
+        ".mmr-schedule .kind.ad": "var(--seg-ad)",
+        ".mmr-schedule .kind.news": "var(--news)",
+        ".mmr-schedule .kind.idle": "var(--muted)",
+    }
+    for selector, colour in expected.items():
         body = "\n".join(_rule_bodies_for_selector(text, selector))
-        assert "--pill-type" in body, f"{selector} must expose type as an accent token."
-        assert not re.search(r"(?<!-)color\s*:", body), f"{selector} must not override current/next text color."
-        assert "background" not in body, f"{selector} must not override current/next background."
+        assert f"color: {colour}" in body, f"{selector} must use {colour}."
+        assert "background" not in body, f"{selector} must not paint a background."
+    assert not _rule_bodies_for_selector(text, ".mmr-schedule .pill"), "schedule pills were replaced by .kind."
+    now_body = "\n".join(_rule_bodies_for_selector(text, ".mmr-schedule li.now"))
+    assert "border-left" in now_body, "li.now keeps the gold edge that marks the current segment."
 
-    for selector in (".mmr-schedule .pill.pill-current", ".mmr-schedule .pill.pill-next"):
-        body = "\n".join(_rule_bodies_for_selector(text, selector))
-        assert "color:" in body and "background:" in body, f"{selector} owns timing emphasis."
+    js = LISTENER_JS.read_text(encoding="utf-8")
+    kind = js[js.index("function segmentKind(") : js.index("function", js.index("function segmentKind(") + 1)]
+    for pair in ("['music', 'ic-music']", "['banter', 'ic-mic']", "['ad', 'ic-megaphone']", "['news', 'ic-newspaper']"):
+        assert pair in kind, f"segmentKind must map {pair}."
 
 
 def test_listener_now_playing_allows_two_line_clamp() -> None:
@@ -839,3 +845,75 @@ def test_base_css_contains_page_level_horizontal_overflow() -> None:
         "base.css must set `overflow-x: clip` (or hidden) on html/body so no "
         "element can create page-wide horizontal scroll on mobile."
     )
+
+
+def _decl(body: str, prop: str) -> str | None:
+    match = re.search(rf"(?<![\w-]){re.escape(prop)}\s*:\s*([^;]+);", body)
+    return match.group(1).strip() if match else None
+
+
+def test_listener_ticker_loops_without_a_seam() -> None:
+    """Three equal copies, a trailing pad equal to the gap, and a one-third shift.
+
+    The gap only sits between items, so without the trailing pad each loop jumped
+    by one gap. The edge fade lives on .window so it does not move with the track.
+    """
+    text = _read_listener_css()
+    track = "\n".join(_rule_bodies_for_selector(text, ".mmr-ticker .track"))
+    assert _decl(track, "gap") == _decl(track, "padding-right") == "40px"
+    assert "translateX(-33.3333%)" in text
+    window = "\n".join(_rule_bodies_for_selector(text, ".mmr-ticker .window"))
+    assert "mask-image" in window, "the edge fade belongs to the still .window."
+    ticker = "\n".join(_rule_bodies_for_selector(text, ".mmr-ticker"))
+    assert "mask-image" not in ticker and "mask-image" not in track
+    html = LISTENER_HTML.read_text(encoding="utf-8")
+    track_html = html[html.index('<div class="track">') : html.index("</div>", html.index('<div class="track">'))]
+    assert track_html.count("Dediche aperte") == 3, "the track holds three equal copies for the one-third shift."
+
+
+def test_listener_stamp_label_fits_on_two_lines() -> None:
+    html = LISTENER_HTML.read_text(encoding="utf-8")
+    assert '<span class="stamp-top">Poste<br>Radio</span>' in html
+    body = "\n".join(_rule_bodies_for_selector(_read_listener_css(), ".mmr-dedica-stamp .stamp-top"))
+    assert _decl(body, "font-size") == "9px" and _decl(body, "white-space") == "nowrap"
+
+
+def test_listener_every_icon_class_in_use_is_defined() -> None:
+    """Each ic-* name the page or script uses has a mask icon; an unknown name renders as a blank square."""
+    css = _read_listener_css()
+    used = set(re.findall(r"\bic-[a-z]+", LISTENER_HTML.read_text(encoding="utf-8")))
+    used |= set(re.findall(r"\bic-[a-z]+", LISTENER_JS.read_text(encoding="utf-8")))
+    assert {"ic-music", "ic-mic", "ic-megaphone", "ic-newspaper", "ic-mail"} <= used
+    for name in used:
+        body = "\n".join(_rule_bodies_for_selector(css, f".{name}"))
+        assert "--ic: url(" in body, f".{name} is used but has no icon."
+    base = "\n".join(_rule_bodies_for_selector(css, ".ic"))
+    assert "background: currentColor" in base and "var(--ic, none)" in base
+
+
+def test_listener_dial_glows_on_air_and_stays_readable_when_paused() -> None:
+    css = _read_listener_css()
+    on_air = "\n".join(_rule_bodies_for_selector(css, ".mmr-radio.is-playing .mmr-display"))
+    assert "var(--dial-glow)" in on_air
+    paused_mhz = "\n".join(_rule_bodies_for_selector(css, ".mmr-radio:not(.is-playing) .mmr-display-mhz"))
+    paused_unit = "\n".join(_rule_bodies_for_selector(css, ".mmr-radio:not(.is-playing) .mmr-display-unit"))
+    assert float(_decl(paused_mhz, "opacity") or 0) >= 0.7, "paused frequency must stay legible."
+    assert float(_decl(paused_unit, "opacity") or 0) >= 0.7, "paused FM label must stay legible."
+
+
+def test_listener_controls_stay_visible_on_lamplight_cards() -> None:
+    """The copper card edge must not be reused where it is the only contrast."""
+    css = _read_listener_css()
+    bar = "\n".join(_rule_bodies_for_selector(css, ".mmr-np-bar"))
+    assert _decl(bar, "background") == "var(--card-track)", "progress track vanishes on --card-strong."
+    ghost = "\n".join(_rule_bodies_for_selector(css, ".btn-ghost"))
+    assert _decl(ghost, "border") == "1px solid var(--card-control-line)", "ghost buttons need their own cream edge."
+
+
+def test_listener_schedule_kind_shrinks_on_small_phones() -> None:
+    css = _read_listener_css()
+    small = [block for width, block in _MEDIA_BLOCK_RE.findall(css) if int(width) == 400]
+    assert small, "a 400px breakpoint keeps icon + word inside the schedule row."
+    kind = "\n".join(_rule_bodies_for_selector(small[0], ".mmr-schedule .kind"))
+    icon = "\n".join(_rule_bodies_for_selector(small[0], ".mmr-schedule .kind .ic"))
+    assert _decl(kind, "gap") == "5px" and _decl(icon, "font-size") == "14px"

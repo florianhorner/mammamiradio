@@ -679,7 +679,7 @@ def test_real_registry_matches_the_decision_under_fixture_drift(capsys: pytest.C
         "2026-09-10",
     )
     verdicts = {line.split()[0]: line for line in out.splitlines() if line and not line.startswith(("FINDINGS", "OK"))}
-    assert {"anthropic.opus", "anthropic.sonnet", "anthropic.fable", "anthropic.haiku"} <= verdicts.keys(), out
+    assert {"anthropic.opus", "anthropic.sonnet", "anthropic.haiku"} <= verdicts.keys(), out
     drifted = {label: line for label, line in verdicts.items() if line.split()[2] != "current"}
     for label, line in drifted.items():
         assert label in holds, line

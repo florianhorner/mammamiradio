@@ -153,8 +153,8 @@ body[data-stopped="true"] .mmr-radio.is-playing .mmr-speaker .ring { animation: 
 
 /* Stage */
 /* The card surfaces below use the dedicated --card / --card-strong / --card-line
- * tokens (brighter than admin's --surface* for visibility on the dark listener
- * page bg). Do NOT swap them for --surface / --line-strong — those are kept
+ * tokens ("lamplight": dark card, warm --lamp, copper edge). Do NOT swap them
+ * for --surface / --line-strong — those are kept
  * calm for admin's espresso surface. See CLAUDE.md
  * "Protected UI elements / Admin espresso surface". */
 .mmr-stage {
@@ -240,7 +240,7 @@ body[data-stopped="true"] .mmr-radio.is-playing .mmr-speaker .ring { animation: 
 .tt-track-roll { animation: var(--transition-track) tt-roll-up both; }
 .mmr-np-progress { display: flex; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 10px; color: var(--text-secondary); flex-shrink: 0; }
 .mmr-np-progress-inner { display: flex; align-items: center; gap: 6px; }
-.mmr-np-bar { width: 80px; height: 2px; background: var(--card-strong); border-radius: 1px; overflow: hidden; }
+.mmr-np-bar { width: 80px; height: 2px; background: var(--card-track); border-radius: 1px; overflow: hidden; }
 .mmr-np-fill { height: 100%; background: var(--seg-music); border-radius: 1px; transition: width 1s linear; width: 0; }
 .mmr-stage-seam { display: flex; height: 2px; grid-column: 1 / -1; grid-row: 2; }
 .mmr-stage-seam .seg { flex: 1; opacity: 0.7; }
@@ -256,7 +256,8 @@ body[data-stopped="true"] .mmr-radio.is-playing .mmr-speaker .ring { animation: 
 .mmr-cta-row { display: flex; gap: 10px; }
 .btn-primary { font-family: var(--font-body); font-size: 13px; font-weight: 600; letter-spacing: 0.02em; padding: 13px 20px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--radius-md); border: none; background: var(--brand-primary, var(--sun2)); color: var(--ink); cursor: pointer; box-shadow: 0 4px 20px rgba(236,204,48,0.35); transition: transform 180ms, background 180ms; }
 .btn-primary:hover { background: var(--brand-primary, var(--sun)); transform: translateY(-1px); }
-.btn-ghost { font-family: var(--font-body); font-size: 13px; font-weight: 600; padding: 13px 20px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--radius-md); background: transparent; color: var(--cream); border: 1px solid var(--card-line); cursor: pointer; transition: border-color 180ms, color 180ms; }
+/* Ghost buttons sit on the copper-edged cards, so their own border is cream, not --card-line. */
+.btn-ghost { font-family: var(--font-body); font-size: 13px; font-weight: 600; padding: 13px 20px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--radius-md); background: transparent; color: var(--cream); border: 1px solid var(--card-control-line); cursor: pointer; transition: border-color 180ms, color 180ms; }
 .btn-ghost:hover { border-color: var(--cream); }
 
 /* Stats */
@@ -386,6 +387,17 @@ body[data-stopped="true"] .mmr-radio.is-playing .mmr-speaker .ring { animation: 
 .mmr-display-strip { display: block; width: 100%; border-radius: 1.5px; }
 .mmr-display-strip.strip-sage { height: 4px; background: var(--sage); opacity: 0.7; }
 .mmr-display-strip.strip-coral { height: 2.5px; background: var(--terracotta-lt); opacity: 0.5; width: 66%; }
+
+/* Dial: glows warm only while on air; paused it goes dark over 600ms.
+   The glow is a second signal next to the "In Onda" pill, never the only one. */
+.mmr-display { transition: background 600ms ease-out, box-shadow 600ms ease-out; }
+.mmr-display-mhz, .mmr-display-unit, .mmr-display-strip, .mmr-waves { transition: opacity 600ms ease-out, color 600ms ease-out; }
+.mmr-radio:not(.is-playing) .mmr-display-mhz { opacity: 0.72; text-shadow: none; }
+.mmr-radio:not(.is-playing) .mmr-display-unit { opacity: 0.75; }
+.mmr-radio:not(.is-playing) .mmr-display-strip { opacity: 0.28; }
+.mmr-radio:not(.is-playing) .mmr-waves { opacity: 0; }
+.mmr-radio.is-playing .mmr-display { background: #3b2913; box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.5), var(--dial-glow); }
+.mmr-radio.is-playing .mmr-display-mhz { color: #ffe2a3; text-shadow: 0 0 10px rgba(232, 160, 48, 0.7); }
 .mmr-waves { position: absolute; top: 42%; right: -4%; width: 18%; height: 52%; fill: none; stroke: #F5EFE6; stroke-width: 4; stroke-linecap: round; pointer-events: none; z-index: 1; }
 .mmr-waves path:nth-child(1) { opacity: 0.75; }
 .mmr-waves path:nth-child(2) { opacity: 0.45; stroke-width: 3.5; }
@@ -418,7 +430,7 @@ body[data-stopped="true"] .mmr-radio.is-playing .mmr-speaker .ring { animation: 
 #req-msg {
   scroll-margin-top: 96px;
 }
-.mmr-schedule { list-style: none; padding: 0; margin: 0; background: var(--card); border: 1px solid var(--card-line); border-radius: var(--radius-lg); overflow: hidden; scroll-margin-top: 96px; box-shadow: inset 0 1px 0 rgba(245,237,216,0.04), 0 2px 10px rgba(0,0,0,0.3); }
+.mmr-schedule { list-style: none; padding: 0; margin: 0; background: var(--lamp), var(--card); border: 1px solid var(--card-line); border-radius: var(--radius-lg); overflow: hidden; scroll-margin-top: 96px; box-shadow: var(--shadow-card); }
 .mmr-schedule li { display: grid; grid-template-columns: 80px 1fr auto; gap: 16px; align-items: center; padding: 14px 18px; border-bottom: 1px solid rgba(245,237,216,0.05); transition: background 180ms; }
 .mmr-schedule li:last-child { border-bottom: none; }
 .mmr-schedule li:hover { background: rgba(245,237,216,0.03); }
@@ -430,19 +442,29 @@ body[data-stopped="true"] .mmr-radio.is-playing .mmr-speaker .ring { animation: 
 .mmr-schedule .m .title { font-family: var(--font-display); font-style: italic; font-weight: 600; font-size: 17px; color: var(--cream); }
 .mmr-schedule li.status .m .title { font-family: var(--font-body); font-style: normal; font-size: 14px; line-height: 1.5; color: var(--cream-dk); }
 .mmr-schedule .m .sub { font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
-.mmr-schedule .pill { display: inline-flex; align-items: center; gap: 5px; font-size: 9px; font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; padding: 4px 10px 4px 12px; border-radius: 999px; border: 1px solid rgba(245,237,216,0.12); color: var(--cream-dk); background: rgba(245,237,216,0.04); box-shadow: inset 3px 0 0 var(--pill-type, var(--muted)); }
-.mmr-schedule .pill.pill-current { border-color: rgba(236,204,48,0.45); background: rgba(236,204,48,0.12); color: var(--sun2); }
-.mmr-schedule .pill.pill-next { border-color: rgba(245,237,216,0.16); background: rgba(245,237,216,0.05); color: var(--cream-dk); }
-.mmr-schedule .pill.pill-music { --pill-type: var(--seg-music-text); }
-.mmr-schedule .pill.pill-banter { --pill-type: var(--seg-banter); }
-.mmr-schedule .pill.pill-ad { --pill-type: var(--seg-ad); }
-.mmr-schedule .pill.pill-news { --pill-type: var(--news); }
-.mmr-schedule .pill.pill-idle { --pill-type: var(--muted); }
+/* Segment kind: icon and word in the segment colour, no pill (design system
+   "Palinsesto"). The current row's gold edge on li.now carries timing. */
+.mmr-schedule .kind { display: inline-flex; align-items: center; gap: 8px; font-size: 10px; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; white-space: nowrap; }
+.mmr-schedule .kind .ic { font-size: 18px; }
+.mmr-schedule .kind.music { color: var(--seg-music-text); }
+.mmr-schedule .kind.banter { color: var(--seg-banter); }
+.mmr-schedule .kind.ad { color: var(--seg-ad); }
+.mmr-schedule .kind.news { color: var(--news); }
+.mmr-schedule .kind.idle { color: var(--muted); }
+
+/* Icons: Lucide line icons drawn as a mask, so they take the text colour
+   and size around them. Markup: <span class="ic ic-mic" aria-hidden="true">. */
+.ic { display: inline-block; width: 1em; height: 1em; flex-shrink: 0; vertical-align: -0.12em; background: currentColor; -webkit-mask: var(--ic, none) center / contain no-repeat; mask: var(--ic, none) center / contain no-repeat; }
+.ic-music { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 18V5l12-2v13' /%3E %3Ccircle cx='6' cy='18' r='3' /%3E %3Ccircle cx='18' cy='16' r='3' /%3E%3C/svg%3E"); }
+.ic-mic { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z'/%3E%3Cpath d='M19 10v2a7 7 0 0 1-14 0v-2'/%3E%3Cline x1='12' y1='19' x2='12' y2='22'/%3E%3Cline x1='8' y1='22' x2='16' y2='22'/%3E%3C/svg%3E"); }
+.ic-megaphone { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 11 18-5v12L3 13'/%3E%3Cpath d='M11.6 16.8a3 3 0 1 1-5.8-1.6'/%3E%3C/svg%3E"); }
+.ic-newspaper { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2' /%3E %3Cpath d='M18 14h-8' /%3E %3Cpath d='M15 18h-5' /%3E %3Cpath d='M10 6h8v4h-8V6Z' /%3E%3C/svg%3E"); }
+.ic-mail { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='20' height='16' x='2' y='4' rx='2'/%3E%3Cpath d='m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7'/%3E%3C/svg%3E"); }
 
 /* Dediche */
 .mmr-dediche-grid { display: grid; grid-template-columns: 1.3fr 1fr; gap: 22px; align-items: stretch; }
 .mmr-dediche-list { display: flex; flex-direction: column; gap: 10px; min-height: 100%; }
-.mmr-dedica { background: var(--card-strong); border: 1px solid var(--card-line); border-radius: 12px; padding: 14px 16px; flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; box-shadow: inset 0 1px 0 rgba(245,237,216,0.04), 0 2px 10px rgba(0,0,0,0.3); }
+.mmr-dedica { background: var(--lamp), var(--card); border: 1px solid var(--card-line); border-radius: 12px; padding: 14px 16px; flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; box-shadow: var(--shadow-card); }
 .mmr-dedica .eyebrow { font-size: 9px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: var(--brand-primary, var(--sun2)); margin-bottom: 8px; display: block; font-family: var(--font-body); }
 .mmr-dedica .quote { font-family: var(--font-display); font-style: italic; font-weight: 500; font-size: 17px; color: var(--cream); line-height: 1.3; }
 .mmr-dedica .sig { font-size: 12px; color: var(--text-secondary); margin-top: 6px; }
@@ -459,8 +481,8 @@ body[data-stopped="true"] .mmr-radio.is-playing .mmr-speaker .ring { animation: 
 .mmr-dedica-form::after { bottom: 0; }
 .mmr-dedica-stamp { position: absolute; top: 20px; right: 22px; width: 64px; height: 76px; transform: rotate(6deg); pointer-events: none; z-index: 3; filter: drop-shadow(0 2px 3px rgba(26,20,16,0.2)); }
 .mmr-dedica-stamp .stamp-border { display: block; width: 100%; height: 100%; background: var(--cream); -webkit-mask: radial-gradient(circle at 50% 0, transparent 2.8px, #000 3.2px) top/8px 6px repeat-x, radial-gradient(circle at 50% 100%, transparent 2.8px, #000 3.2px) bottom/8px 6px repeat-x, radial-gradient(circle at 0 50%, transparent 2.8px, #000 3.2px) left/6px 8px repeat-y, radial-gradient(circle at 100% 50%, transparent 2.8px, #000 3.2px) right/6px 8px repeat-y, linear-gradient(#000, #000); -webkit-mask-composite: source-over; mask: radial-gradient(circle at 50% 0, transparent 2.8px, #000 3.2px) top/8px 6px repeat-x, radial-gradient(circle at 50% 100%, transparent 2.8px, #000 3.2px) bottom/8px 6px repeat-x, radial-gradient(circle at 0 50%, transparent 2.8px, #000 3.2px) left/6px 8px repeat-y, radial-gradient(circle at 100% 50%, transparent 2.8px, #000 3.2px) right/6px 8px repeat-y, linear-gradient(#000, #000); padding: 6px; box-sizing: border-box; }
-.mmr-dedica-stamp .stamp-inner { display: flex; flex-direction: column; align-items: center; justify-content: space-between; width: 100%; height: 100%; border: 1.5px solid var(--lancia); background: var(--cream); padding: 4px 2px; box-sizing: border-box; text-align: center; color: var(--lancia); overflow: hidden; }
-.mmr-dedica-stamp .stamp-top, .mmr-dedica-stamp .stamp-bot { font-family: var(--font-body); font-size: 5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; line-height: 1; white-space: nowrap; }
+.mmr-dedica-stamp .stamp-inner { display: flex; flex-direction: column; align-items: center; justify-content: space-between; width: 100%; height: 100%; border: 1.5px solid var(--lancia); background: var(--cream); padding: 4px 0; box-sizing: border-box; text-align: center; color: var(--lancia); overflow: hidden; }
+.mmr-dedica-stamp .stamp-top, .mmr-dedica-stamp .stamp-bot { font-family: var(--font-body); font-size: 9px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; line-height: 1.1; white-space: nowrap; }
 .mmr-dedica-stamp .stamp-mid { font-family: var(--font-display); font-style: italic; font-size: 12px; font-weight: 700; color: var(--ink); line-height: 1; }
 .mmr-dedica-form .eyebrow { position: relative; z-index: 2; font-size: 10px; font-weight: 700; letter-spacing: 0.22em; text-transform: uppercase; color: var(--lancia); margin: 8px 0 12px; padding-right: 80px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-family: var(--font-body); }
 .mmr-dedica-postmark { font-family: var(--font-display); font-style: italic; font-weight: 500; font-size: 11px; letter-spacing: 0.02em; text-transform: none; color: rgba(26,20,16,0.5); border: 1px dashed rgba(26,20,16,0.35); border-radius: 999px; padding: 2px 10px; transform: rotate(-3deg); background: rgba(245,237,216,0.5); }
@@ -507,16 +529,20 @@ body[data-stopped="true"] .mmr-radio.is-playing .mmr-speaker .ring { animation: 
 
 /* About */
 .mmr-about-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
-.mmr-about-card { background: var(--card-strong); border: 1px solid var(--card-line); border-radius: 12px; padding: 20px 22px; box-shadow: inset 0 1px 0 rgba(245,237,216,0.04), 0 2px 10px rgba(0, 0, 0, 0.3); transition: border-color 180ms, transform 180ms, box-shadow 180ms; }
-.mmr-about-card:hover { border-color: rgba(244, 208, 72, 0.4); transform: translateY(-2px); box-shadow: inset 0 1px 0 rgba(245,237,216,0.04), 0 6px 18px rgba(0, 0, 0, 0.5); }
+.mmr-about-card { background: var(--lamp), var(--card); border: 1px solid var(--card-line); border-radius: 12px; padding: 20px 22px; box-shadow: var(--shadow-card); transition: border-color 180ms, transform 180ms, box-shadow 180ms; }
+.mmr-about-card:hover { border-color: rgba(244, 208, 72, 0.4); transform: translateY(-2px); box-shadow: var(--shadow-card), 0 6px 18px rgba(0, 0, 0, 0.5); }
 .mmr-about-card .eyebrow { font-family: var(--font-body); font-size: 10px; font-weight: 700; letter-spacing: 0.22em; text-transform: uppercase; color: var(--brand-primary, var(--sun2)); margin-bottom: 12px; display: block; }
 .mmr-about-card p { font-size: 14px; line-height: 1.6; color: var(--cream-dk); margin: 0; }
 
 /* Ticker */
-.mmr-ticker { background: var(--cream); border-top: 1px solid rgba(26,20,16,0.08); padding: 18px 0; overflow: hidden; position: relative; margin: 48px 0 0; mask-image: linear-gradient(90deg, transparent, black 6%, black 94%, transparent); }
-.mmr-ticker .track { display: flex; gap: 40px; white-space: nowrap; font-family: var(--font-display); font-style: italic; font-weight: 500; font-size: 22px; color: var(--ink); animation: ticker 32s linear infinite; width: max-content; }
+/* The phrases are written three times. The trailing padding equals the gap,
+   so one third of the track is exactly one round and the loop has no seam.
+   Only the text fades at the edges (.window); the cream band runs through. */
+.mmr-ticker { background: var(--cream); border-top: 1px solid rgba(26,20,16,0.08); padding: 18px 0; overflow: hidden; position: relative; margin: 48px 0 0; }
+.mmr-ticker .window { overflow: hidden; -webkit-mask-image: linear-gradient(90deg, transparent, black 6%, black 94%, transparent); mask-image: linear-gradient(90deg, transparent, black 6%, black 94%, transparent); }
+.mmr-ticker .track { display: flex; gap: 40px; padding-right: 40px; white-space: nowrap; font-family: var(--font-display); font-style: italic; font-weight: 500; font-size: 22px; color: var(--ink); animation: ticker 32s linear infinite; width: max-content; }
 .mmr-ticker .dot { color: var(--lancia); font-size: 14px; align-self: center; }
-@keyframes ticker { from { transform: translateX(0); } to { transform: translateX(-33.333%); } }
+@keyframes ticker { from { transform: translateX(0); } to { transform: translateX(-33.3333%); } }
 
 /* Footer */
 .mmr-footer { margin: 0; padding: 32px 0 40px; background: var(--cream); color: var(--ink); }
@@ -698,6 +724,12 @@ body[data-stopped="true"] .mmr-radio.is-playing .mmr-speaker .ring { animation: 
   .mmr-credits-shell { height: 100dvh; max-height: 100dvh; }
   .mmr-credits-header { padding: var(--space-3) var(--space-4); }
   .mmr-credits-scroll { padding: var(--space-4); }
+}
+@media (max-width: 400px) {
+  /* Icon + word must not be wider than the old pill on small phones. */
+  .mmr-schedule li { gap: 12px; }
+  .mmr-schedule .kind { gap: 5px; letter-spacing: 0.1em; }
+  .mmr-schedule .kind .ic { font-size: 14px; }
 }
 @media (max-width: 360px) {
   /* Keep the brand and the primary station-status action fully visible on
