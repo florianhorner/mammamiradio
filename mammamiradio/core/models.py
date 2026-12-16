@@ -51,6 +51,7 @@ _RUNTIME_PROVIDER_OBSERVATION_TOKEN: ContextVar[str] = ContextVar(
 # remains queued, so listener-audible provider truth must travel with the audio
 # rather than being reconstructed from mutable global state.
 SEGMENT_PLAYLIST_SOURCE_KIND_KEY = "_playlist_source_kind"
+AIR_NEXT_PREDECESSOR_EPOCH_KEY = "air_next_predecessor_epoch"
 
 
 PartyMode = Literal["festival"]
@@ -900,6 +901,10 @@ class Segment:
     playback_start_callback: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
     audible_callback: Callable[[], None] | None = field(default=None, repr=False, compare=False)
     release_callback: Callable[[], None] | None = field(default=None, repr=False, compare=False)
+    # Revision after the producer consumed an operator request that names a predecessor.
+    # Queue-only ownership follows the segment through egress without entering status metadata.
+    air_next_force_revision: int | None = field(default=None, repr=False, compare=False)
+    restore_air_next_directive: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
     _playback_started: bool = field(default=False, init=False, repr=False, compare=False)
     _audible_committed: bool = field(default=False, init=False, repr=False, compare=False)
     _released: bool = field(default=False, init=False, repr=False, compare=False)
@@ -1461,6 +1466,8 @@ class StationState:
     ha_weather_arc: str = ""
     # Phase 4: pending reactive directive (consumed after one use)
     ha_pending_directive: str = ""
+    # Consuming a newer one-shot or a hard entity mute retires any older retry.
+    banter_directive_revision: int = 0
     # Moment Receipt id travelling WITH the pending directive (ritual lanes
     # only; empty for radio-event/reactive/skip directives, which have no
     # receipt in v1). Set and cleared strictly alongside ha_pending_directive.
@@ -2177,6 +2184,8 @@ class StationState:
         # rejection cannot leave a claimed companionship cue retryable.
         metadata = segment.metadata if isinstance(segment.metadata, dict) else {}
         self.release_listener_request_admitted_reservation(segment)
+        if reason == GenerationWasteReason.STALE_PLAYED_TRACK_REF and already_counted_in_produced:
+            self.retry_stale_air_next(segment, admitted=True)
         if metadata.get("listener_session_cue") == "companionship":
             cue_epoch = metadata.get("listener_session_epoch")
             if isinstance(cue_epoch, int) and not isinstance(cue_epoch, bool):
@@ -2601,6 +2610,23 @@ class StationState:
         self.music_admission_changed.set()
         self.jamendo_base_music_since_last = 0
         return True
+
+    def retry_stale_air_next(self, segment: Segment, *, admitted: bool) -> None:
+        """Retry a discarded credit while this segment still owns the operator request."""
+        if (
+            segment.air_next_force_revision is None
+            or segment.air_next_force_revision != self.force_next_revision
+            or self.session_stopped
+            or self.force_next is not None
+            or self.operator_force_pending is not (None if admitted else segment.type)
+        ):
+            return
+        self.set_force_next(segment.type)
+        self.operator_force_pending = segment.type
+        if segment.restore_air_next_directive is not None and segment.restore_air_next_directive():
+            # The pending directive owns its receipt again. Discard bookkeeping
+            # must only demote the receipts that stayed on the rejected copy.
+            segment.metadata.pop("ritual_moment_id", None)
 
     def set_force_next(self, value: SegmentType | None) -> int:
         """Replace the next-segment directive and return its ownership revision.
@@ -3061,6 +3087,17 @@ class StationState:
             self.played_track_log.append(PlayedEntry(track=track, played_at=time.monotonic()))
         self.last_state_change_at = now
         return True
+
+    def air_next_predecessor_is_current(self, segment: Segment) -> bool:
+        """Recheck the audible song (or its absence) captured by Air Next."""
+        metadata = segment.metadata
+        if not isinstance(metadata, dict) or AIR_NEXT_PREDECESSOR_EPOCH_KEY not in metadata:
+            return True
+        epoch = metadata[AIR_NEXT_PREDECESSOR_EPOCH_KEY]
+        if type(epoch) is int and epoch == 0:
+            return self.audible_music_for_air_next() is None
+        # A skip clears the snapshot for taste accounting but preserves its audible epoch.
+        return type(epoch) is int and epoch > 0 and epoch == self.audible_playback_epoch
 
     def audible_music_for_air_next(self) -> Track | None:
         """Identify the immediate listener-audible predecessor for a front insertion."""

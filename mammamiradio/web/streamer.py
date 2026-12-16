@@ -1307,6 +1307,11 @@ def _segment_is_listener_reserved(state: StationState, segment: Segment) -> bool
     return False
 
 
+def _speech_predecessor_is_current(state: StationState, segment: Segment) -> bool:
+    """Recheck the audible predecessor claimed by generated or packaged speech."""
+    return state.air_next_predecessor_is_current(segment) and _packaged_banter_predecessor_is_current(state, segment)
+
+
 def _packaged_banter_predecessor_is_current(state: StationState, segment: Segment) -> bool:
     """Fail closed unless exact-track banter still follows its named starter."""
 
@@ -1382,6 +1387,8 @@ def _segment_is_immediately_playable(
     if getattr(segment, "released", False):
         return False
     if segment.path in excluded_paths:
+        return False
+    if not _speech_predecessor_is_current(state, segment):
         return False
     is_companionship_cue, companionship_epoch = _companionship_segment_epoch(segment)
     if is_companionship_cue and not _companionship_cue_is_current(state, companionship_epoch):
@@ -1627,6 +1634,14 @@ def _continuity_slot_seconds(state: StationState, *, self_heal: bool = True) -> 
     slot = state.continuity_slot
     if slot is None:
         return 0.0
+    if not _speech_predecessor_is_current(state, slot):
+        # Queue replacement can park an admitted Air Next break in this slot.
+        # A status read measures it; only a transport mutation settles its retry.
+        if self_heal:
+            if not _is_continuity_reservation(slot):
+                _discard_queued_segment(state, slot, reason=GenerationWasteReason.STALE_PLAYED_TRACK_REF)
+            _discard_continuity_slot(state)
+        return 0.0
     if not _indexed_audio_path_is_file(slot.path):
         if self_heal:
             logger.warning("Protected continuity slot disappeared before playback; clearing it")
@@ -1661,7 +1676,12 @@ def _claim_continuity_slot(state: StationState) -> Segment | None:
 
 
 def _playable_runway_available(
-    q, state: StationState, *, self_heal: bool = True, exclude_segment: Segment | None = None
+    q,
+    state: StationState,
+    *,
+    self_heal: bool = True,
+    exclude_segment: Segment | None = None,
+    skip_unplayable_prefix: bool = False,
 ) -> bool:
     """Return whether cutting the current segment has ready audio behind it.
 
@@ -1669,11 +1689,12 @@ def _playable_runway_available(
     callers (status snapshots) pass ``False`` so evaluating runway can never
     mutate ``state.continuity_slot``.
     """
-    # Mirror ``run_playback_loop``: the capacity-exempt slot is only consumed
-    # once the real queue is empty. A non-empty queue means the next audio the
-    # loop pulls is ``queued[0]`` — never the slot — so gate strictly on the
-    # head there instead of letting a ready slot mask an unplayable head.
+    # Playback takes the physical head first. Skip discards an unplayable
+    # prefix before deciding whether it needs a bridge. Preview that decision
+    # in status without removing anything or spending its retry.
     queued = [segment for segment in getattr(q, "_queue", ()) if segment is not exclude_segment]
+    if skip_unplayable_prefix:
+        _, queued = _select_unplayable_queue_prefix(queued, state, release_links=False)
     if queued:
         return _segment_is_immediately_playable(state, queued[0])
     slot = state.continuity_slot
@@ -1848,23 +1869,32 @@ def _reconcile_queue_tail_adjacency(q, state: StationState, *, prior_tail: Segme
     _remember_enqueued(state, tail, tail.path)
 
 
-def _discard_unplayable_queue_prefix(q, state: StationState, *, reason: str) -> int:
-    """Drop leading segments that playback would reject before its first byte."""
-    queued = list(getattr(q, "_queue", ()))
+def _select_unplayable_queue_prefix(
+    queued: list[Segment], state: StationState, *, release_links: bool
+) -> tuple[list[Segment], list[Segment]]:
     prefix_length = 0
     while prefix_length < len(queued) and not _segment_is_immediately_playable(state, queued[prefix_length]):
         prefix_length += 1
     if prefix_length == 0:
-        return 0
+        return [], queued
+    return settle_listener_request_queue_dependencies(
+        queued[:prefix_length], queued[prefix_length:], state=state, release_links=release_links
+    )
 
-    dropped = queued[:prefix_length]
-    survivors = queued[prefix_length:]
-    dropped, survivors = settle_listener_request_queue_dependencies(dropped, survivors, state=state)
+
+def _discard_unplayable_queue_prefix(q, state: StationState, *, reason: str) -> int:
+    """Drop leading segments that playback would reject before its first byte."""
+    queued = list(getattr(q, "_queue", ()))
+    dropped, survivors = _select_unplayable_queue_prefix(queued, state, release_links=True)
+    if not dropped:
+        return 0
     for segment in dropped:
         discard_reason = reason
         is_companionship_cue, companionship_epoch = _companionship_segment_epoch(segment)
         if is_companionship_cue and not _companionship_cue_is_current(state, companionship_epoch):
             discard_reason = GenerationWasteReason.LISTENER_SESSION_STALE
+        elif not _speech_predecessor_is_current(state, segment):
+            discard_reason = GenerationWasteReason.STALE_PLAYED_TRACK_REF
         _discard_queued_segment(state, segment, reason=discard_reason)
     prior_tail = queued[-1] if queued else None
     _rebuild_queue_shadow(q, state, survivors)
@@ -2391,6 +2421,7 @@ def _plan_continuity_runway(
 
     required_survivors = [segment for segment in existing if _must_preserve(segment)]
 
+    slot_seconds = _continuity_slot_seconds(state, self_heal=heal_slot)
     slot = state.continuity_slot
     slot_ready = slot is not None and _segment_is_immediately_playable(
         state,
@@ -2414,11 +2445,10 @@ def _plan_continuity_runway(
     if replace_queue:
         protected_ready = 0.0
     else:
-        slot_seconds = _continuity_slot_seconds(state, self_heal=heal_slot) if slot_ready else 0.0
         protected_ready = buffered_audio_seconds(
             [
                 *(_ready_duration(segment) for segment in protected),
-                slot_seconds,
+                slot_seconds if slot_ready else 0.0,
             ]
         )
 
@@ -5021,6 +5051,7 @@ def _clear_home_context_usage(state: StationState, config, entity_id: str | None
                     _moment_store.mark_dropped(_moment_id, "muted")
         except Exception:  # pragma: no cover - receipts must never break a mute
             logger.debug("Moment receipt mute drop failed", exc_info=True)
+    state.banter_directive_revision += 1
     state.ha_pending_directive = ""
     state.ha_pending_directive_moment_id = ""
     state.ha_pending_directive_source = ""
@@ -6500,15 +6531,12 @@ async def run_playback_loop(app) -> None:
             gap_clips_served = 0
             continue
 
-        if not _packaged_banter_predecessor_is_current(state, segment):
-            # The clip was selected while its named starter was at queue-tail,
-            # but a later queue/source mutation removed or rejected that song.
-            # Drop at the last unstarted boundary rather than naming whichever
-            # unrelated track actually aired before it.
+        if not _speech_predecessor_is_current(state, segment):
+            # Queued speech can outlive the song it names when playback changes.
             state.record_discard(
                 segment,
                 reason=GenerationWasteReason.STALE_PLAYED_TRACK_REF,
-                already_counted_in_produced=pulled_from_queue,
+                already_counted_in_produced=pulled_from_queue or segment.air_next_force_revision is not None,
             )
             _drop_segment_moment_receipts(state, segment, GenerationWasteReason.STALE_PLAYED_TRACK_REF)
             _settle_discarded_selection_handoff(
@@ -6517,7 +6545,7 @@ async def run_playback_loop(app) -> None:
             _unlink_ephemeral_best_effort(segment)
             if pulled_from_queue:
                 segment_queue.task_done()
-            logger.info("Discarding exact-track packaged banter after its predecessor changed")
+            logger.info("Discarding speech after its referenced track changed")
             continue
 
         if segment.released:
@@ -6681,7 +6709,7 @@ async def run_playback_loop(app) -> None:
                         pre_air_discard_reason = prelude.abort_reason
                     elif retained_chunk and not _home_context_generation_is_current(state, config, segment):
                         pre_air_discard_reason = GenerationWasteReason.OPERATOR_PURGE
-                    elif retained_chunk and not _packaged_banter_predecessor_is_current(state, segment):
+                    elif retained_chunk and not _speech_predecessor_is_current(state, segment):
                         pre_air_discard_reason = GenerationWasteReason.STALE_PLAYED_TRACK_REF
                     elif (
                         retained_chunk
@@ -6700,7 +6728,11 @@ async def run_playback_loop(app) -> None:
                         state.record_discard(
                             segment,
                             reason=pre_air_discard_reason,
-                            already_counted_in_produced=pulled_from_queue,
+                            already_counted_in_produced=pulled_from_queue
+                            or (
+                                pre_air_discard_reason == GenerationWasteReason.STALE_PLAYED_TRACK_REF
+                                and segment.air_next_force_revision is not None
+                            ),
                         )
                         _drop_segment_moment_receipts(state, segment, pre_air_discard_reason)
                         listener_request_reservation_released = True
@@ -12168,7 +12200,7 @@ async def reset_host_personality(host_name: str, request: Request, _: None = Dep
     return {"ok": True, "host": host.name, "personality": host.personality.to_dict()}
 
 
-def _public_status_payload(request: Request, *, include_etag_revision: bool = False) -> dict:
+def _public_status_payload(request: Request) -> dict:
     """Build the read-only status payload shared by public and admin APIs.
 
     The listener page polls this endpoint every ~3s. The admin /status route
@@ -12202,9 +12234,6 @@ def _public_status_payload(request: Request, *, include_etag_revision: bool = Fa
     # unauthenticated endpoint. An "airing" row shows only while it belongs to
     # the segment now_streaming is playing (send-start is provisional).
     recent_moments: list[dict] = []
-    recent_revision: tuple[str, ...] = ()
-    event_revision: str | None = None
-    event_key = bytes.fromhex(_home_access_fingerprint(config))
     ha_capable = bool(config.ha_token and config.homeassistant.enabled and config.homeassistant.context_enabled)
     moment_store = getattr(state, "moment_store", None)
     authorization = state.home_authorization or HomeAuthorization.narrow()
@@ -12212,11 +12241,7 @@ def _public_status_payload(request: Request, *, include_etag_revision: bool = Fa
         try:
             _ns_meta = (state.now_streaming or {}).get("metadata") or {}
             _active_ids = {str(_ns_meta.get(_key) or "") for _key in ("ritual_moment_id", "gag_moment_id")} - {""}
-            recent_moments = moment_store.to_public_rows(
-                now=now_ts, active_ids=_active_ids, limit=3, include_revision=include_etag_revision
-            )
-            if include_etag_revision:
-                recent_revision = tuple(moment.pop("_etag_revision") for moment in recent_moments)
+            recent_moments = moment_store.to_public_rows(now=now_ts, active_ids=_active_ids, limit=3)
         except Exception:  # pragma: no cover - receipts must never break status
             logger.debug("Moment receipt public rows failed", exc_info=True)
             recent_moments = []
@@ -12232,10 +12257,6 @@ def _public_status_payload(request: Request, *, include_etag_revision: bool = Fa
         if state.ha_last_event_ts > 0 and (_now - state.ha_last_event_ts) < _retention:
             ha_moments["last_event_label"] = state.ha_last_event_label
             ha_moments["last_event_ago_min"] = max(1, round((_now - state.ha_last_event_ts) / 60))
-            if config.ha_token:
-                event_revision = hashlib.blake2b(
-                    str(state.ha_last_event_ts).encode(), key=event_key, digest_size=8
-                ).hexdigest()
         if state.ha_ritual_public_families:
             ha_moments["ritual_families"] = list(state.ha_ritual_public_families[:4])
         if recent_moments:
@@ -12275,11 +12296,12 @@ def _public_status_payload(request: Request, *, include_etag_revision: bool = Fa
             "skip_ready": _now_streaming_is_real_media(state),
             "skip_would_bridge": bool(
                 _now_streaming_is_real_media(state)
-                and not _playable_runway_available(request.app.state.queue, state, self_heal=False)
+                and not _playable_runway_available(
+                    request.app.state.queue, state, self_heal=False, skip_unplayable_prefix=True
+                )
             ),
         },
         "ha_moments": ha_moments,
-        **({"_etag_revision": (event_revision, recent_revision)} if include_etag_revision else {}),
         # Process-local receipt counts reused by the admin status payload.
         "ad_experiment": _ad_experiment_status(state),
         # Brand-fiction layer. Listener renders against this.
@@ -12997,10 +13019,8 @@ async def readyz(request: Request):
 @router.get("/public-status")
 async def public_status(request: Request) -> Response:
     """Return listener-safe status with semantic ETag/304 revalidation."""
-    raw_payload = _public_status_payload(request, include_etag_revision=True)
-    revision = raw_payload.pop("_etag_revision", None)
-    payload = normalize_public_status_json(raw_payload)
-    etag = public_status_etag(payload, revision=revision)
+    payload = normalize_public_status_json(_public_status_payload(request))
+    etag = public_status_etag(payload)
     headers = {
         "ETag": etag,
         "Cache-Control": PUBLIC_STATUS_CACHE_CONTROL,
