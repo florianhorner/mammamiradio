@@ -783,6 +783,12 @@ Playback has two truth boundaries:
    handoff, task failure, or silence alarm still clears it. A `now_streaming`
    row by itself must never be cited as proof that a listener heard audio.
 
+When the transition writer receives an explicit playback history, it uses
+the last song in that history for its credit. If the script model is unavailable,
+fails, or returns unusable copy, the writer supplies the title and the artist
+when known. Titles and artist names can contain punctuation. A title-only
+credit can still lead into the next segment. An empty playback history
+produces a neutral transition.
 <!-- coderabbit-ai-generated:v1 -->
 
 <!-- coderabbit-ai-generated-section:v1:c235ef6d0edeaf29ac1023ad8bbdb0a69704a0d4aa44378fd6a6732350ec991c -->
@@ -799,13 +805,6 @@ discards the speech and retries only while the same operator request is current.
 Independent stock news does not depend on the preceding song.
 
 <!-- /coderabbit-ai-generated:v1 -->
-
-When the transition writer receives an explicit playback history, it uses
-the last song in that history for its credit. If the script model is unavailable,
-fails, or returns unusable copy, the writer supplies the title and the artist
-when known. Titles and artist names can contain punctuation. A title-only
-credit can still lead into the next segment. An empty playback history
-produces a neutral transition.
 
 Provider status follows the same truth split. The main provider row describes
 the last listener-audible route, while a newer unheard route is exposed
