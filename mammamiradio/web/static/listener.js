@@ -194,15 +194,16 @@
     };
   }
 
-  function segmentPillClass(type) {
+  // Segment kind as [class, icon]: the palinsesto shows icon + word in the
+  // segment colour (design system "Palinsesto"). Idle has no icon.
+  function segmentKind(type) {
     switch ((type || '').toLowerCase()) {
-      case 'music': return 'pill-music';
-      case 'banter': return 'pill-banter';
-      case 'ad': return 'pill-ad';
+      case 'music': return ['music', 'ic-music'];
+      case 'banter': return ['banter', 'ic-mic'];
+      case 'ad': return ['ad', 'ic-megaphone'];
       case 'news':
-      case 'news_flash': return 'pill-news';
-      case 'idle': return 'pill-idle';
-      default: return 'pill-idle';
+      case 'news_flash': return ['news', 'ic-newspaper'];
+      default: return ['idle', ''];
     }
   }
 
@@ -952,11 +953,11 @@
         return `<li class="status" role="status"><div class="m"><div class="title">${escHtml(c.label || _t('np_building', 'The next records are being cued…'))}</div></div></li>`;
       }
       const liClass = c.current ? 'now' : i > 0 || (i === 0 && !c.current) ? 'next' : '';
-      const timingClass = c.current ? 'pill-current' : 'pill-next';
-      const typeClass = segmentPillClass(c.type);
+      const [kindClass, iconClass] = segmentKind(c.type);
       const subHtml = c.host ? `<div class="sub">${c.host}</div>` : '';
-      const pillHtml = `<span class="pill ${timingClass} ${typeClass}">${escHtml(segmentKindLabel(c.type))}</span>`;
-      return `<li class="${liClass}"><span class="t">${escHtml(c.when)}</span><div class="m"><div class="title">${escHtml(c.label || _t('np_on_air', 'On Air'))}</div>${subHtml}</div>${pillHtml}</li>`;
+      const iconHtml = iconClass ? `<span class="ic ${iconClass}" aria-hidden="true"></span>` : '';
+      const kindHtml = `<span class="kind ${kindClass}">${iconHtml}${escHtml(segmentKindLabel(c.type))}</span>`;
+      return `<li class="${liClass}"><span class="t">${escHtml(c.when)}</span><div class="m"><div class="title">${escHtml(c.label || _t('np_on_air', 'On Air'))}</div>${subHtml}</div>${kindHtml}</li>`;
     }).join('');
   }
 

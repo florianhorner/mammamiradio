@@ -22,7 +22,7 @@ def _function_block(source: str, name: str, next_name: str) -> str:
 def test_ad_roster_prefers_plural_then_singular_and_keeps_generic_fallback() -> None:
     js = LISTENER_JS.read_text(encoding="utf-8")
     normalize = _function_block(js, "normalizeAdBrandNames", "adNowPlayingText")
-    display = _function_block(js, "adNowPlayingText", "segmentPillClass")
+    display = _function_block(js, "adNowPlayingText", "segmentKind")
 
     assert "Array.isArray(metadata.brands)" in normalize
     assert "normalize([metadata.brand])" in normalize
