@@ -190,6 +190,57 @@ off; the human dashboard is unaffected.
 
 Self-test: `bash tests/workflows/test_land_queue.sh`.
 
+## Merge train
+
+`main` requires branches to be up to date, so after every merge each open PR
+is behind. Updating all of them restarts every PR's CI although only one can
+merge next. `.github/workflows/merge-train.yml` runs `scripts/merge-train.py`
+on every push to `main`, when a PR is armed or relabeled, and every 15 minutes,
+and updates **only the oldest armed PR that is behind**. While the train is
+live (`MERGE_TRAIN=1`), leave every other PR alone: do not press "Update
+branch" or merge `origin/main` into an armed PR yourself. While it is off or in
+dry run, nothing updates armed PRs for you: update the oldest armed PR that is
+behind by hand, one at a time, as before.
+
+What it considers: open, non-draft PRs into `main` with auto-merge armed,
+opened by a person, without `hold`, `manual-land` or `skip-queue`, oldest
+first. It waits while one of them is up to date and its required checks are
+running (or GitHub is landing it). It skips, and lists in the run summary, a PR
+that has a conflict, a red required check, or is green but blocked on review
+threads: only its owner can move those, and they must not hold up the rest.
+Bot, Dependabot, `edge-release/*` and fork PRs keep their own merge path.
+During a release freeze (the Dependabot auto-merge workflow is disabled, see
+[Dependabot](#dependabot)) the train updates nothing until the thaw. Right
+before it writes, it reads the PR again and stops if the PR changed, gained a
+hold label, or a freeze began. Any GitHub error stops the pass without acting.
+
+Arming still goes through `scripts/land-pr.sh`, which refuses a behind branch;
+the train takes over once the PR is armed.
+
+**Turning it on.** Off by default; until then each run writes a dry-run verdict
+to the job summary.
+
+1. Create a GitHub App owned by the maintainer (Settings → Developer settings →
+   GitHub Apps → New): no webhook; repository permissions Contents
+   *Read and write*, Pull requests *Read and write*, Workflows *Read and
+   write* (merging `main` into a PR whose diff touches `.github/workflows/`
+   needs it), Actions *Read-only* (to see a release freeze); everything
+   else none.
+   Install it on this repository only. A token from an App is needed because
+   a branch update made with `GITHUB_TOKEN` starts no CI. No administration
+   permission is needed: the train takes the required checks from both the
+   `main` ruleset (`rules/branches/main`) and classic branch protection
+   (`branches/main`), and any reader of the repository can see both.
+2. Repository variable `MERGE_TRAIN_APP_ID` = the App id; repository secret
+   `MERGE_TRAIN_APP_PRIVATE_KEY` = a private key generated for the App.
+3. Repository variable `MERGE_TRAIN=1`.
+
+**Turning it off.** Set `MERGE_TRAIN=0` (the job is skipped) or any other value
+but `1` (dry run only).
+
+Dry run any time: `GH_REPO=florianhorner/mammamiradio python3 scripts/merge-train.py --dry-run`.
+Self-test: `python -m pytest tests/scripts/test_merge_train.py`.
+
 
 ## Conflict ownership
 
