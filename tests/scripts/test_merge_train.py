@@ -288,3 +288,40 @@ def test_checks_required_only_by_classic_protection_count() -> None:
     assert train.required_contexts(api, REPO) == {"quality"}
     both = FakeGitHub([_pr(1, "blocked", created="2026-12-01")], required=["pi-smoke"], classic=["quality"])
     assert train.required_contexts(both, REPO) == {"quality", "pi-smoke"}
+
+
+def test_classic_protection_checks_entries_count() -> None:
+    class ChecksOnly(FakeGitHub):
+        def __call__(self, path, *, method="GET", fields=None):
+            if path.endswith("/branches/main") and "/rules/" not in path:
+                return {"protection": {"required_status_checks": {"checks": [{"context": "pi-smoke", "app_id": 1}]}}}
+            return super().__call__(path, method=method, fields=fields)
+
+    assert train.required_contexts(ChecksOnly([], required=["quality"]), REPO) == {"quality", "pi-smoke"}
+
+
+@pytest.mark.parametrize(
+    ("older", "newer", "verdict"), [("failure", "success", "green"), ("success", "failure", "red")]
+)
+def test_only_the_newest_run_of_a_check_counts(older, newer, verdict) -> None:
+    def runs(path, *, method="GET", fields=None):
+        if "/check-runs" in path:
+            return {
+                "check_runs": [
+                    {
+                        "name": "quality",
+                        "status": "completed",
+                        "conclusion": newer,
+                        "started_at": "2026-12-17T10:00:00Z",
+                    },
+                    {
+                        "name": "quality",
+                        "status": "completed",
+                        "conclusion": older,
+                        "started_at": "2026-12-17T09:00:00Z",
+                    },
+                ]
+            }
+        return {"statuses": []}
+
+    assert train.checks_state(runs, REPO, "sha", {"quality"}) == verdict
