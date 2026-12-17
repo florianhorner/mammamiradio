@@ -873,6 +873,7 @@ def test_listener_ticker_loops_without_a_seam() -> None:
 
 
 def test_listener_stamp_label_fits_on_two_lines() -> None:
+    """The "Poste Radio" label breaks only at its <br> and never wraps; the frequency line below it wraps on purpose."""
     html = LISTENER_HTML.read_text(encoding="utf-8")
     assert '<span class="stamp-top">Poste<br>Radio</span>' in html
     body = "\n".join(_rule_bodies_for_selector(_read_listener_css(), ".mmr-dedica-stamp .stamp-top"))
@@ -881,9 +882,17 @@ def test_listener_stamp_label_fits_on_two_lines() -> None:
 
 def test_listener_stamp_frequency_wraps_inside_the_stamp() -> None:
     """The operator writes the frequency; a long one wraps to two lines instead of running off the stamp."""
-    body = "\n".join(_rule_bodies_for_selector(_read_listener_css(), ".mmr-dedica-stamp .stamp-bot"))
+    rules = _rule_bodies_for_selector(_read_listener_css(), ".mmr-dedica-stamp .stamp-bot")
+    body = "\n".join(rules)
     assert "white-space: normal" in body and "overflow-wrap: anywhere" in body
     assert "-webkit-line-clamp: 2" in body and "overflow: hidden" in body
+    # Chrome and Safari apply the two-line limit only to a vertical -webkit-box;
+    # line-clamp is the standard name, and max-width keeps the wrap inside the stamp.
+    override = rules[-1]
+    assert _decl(override, "display") == "-webkit-box"
+    assert _decl(override, "-webkit-box-orient") == "vertical"
+    assert _decl(override, "line-clamp") == "2"
+    assert _decl(override, "max-width") == "100%"
 
 
 def test_listener_every_icon_class_in_use_is_defined() -> None:

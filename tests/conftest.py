@@ -207,3 +207,20 @@ def _disable_runway_governor_by_default():
     producer.RUNWAY_FLOOR_SECONDS = 0
     yield
     producer.RUNWAY_FLOOR_SECONDS = old_runway_floor
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config, items):
+    """Keep only this CI shard's test files when CI_TEST_SHARD is set (tests/ci_shard.py)."""
+    from tests.ci_shard import select
+
+    select(config, items)
+
+
+def pytest_terminal_summary(terminalreporter):
+    """Print this CI shard's seconds per test file, for refreshing the shard weights."""
+    from tests.ci_shard import summary_line
+
+    line = summary_line(terminalreporter)
+    if line:
+        terminalreporter.write_line(line)

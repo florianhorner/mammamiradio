@@ -199,7 +199,17 @@ Coverage must stay above the committed minimums. Two layers enforce this:
 
 CI enforcement: `.github/workflows/quality.yml` runs `scripts/coverage-ratchet.py`:
 
-- On PRs: `check` mode — fails if any module dropped below its floor.
+- On PRs: the suite runs as four parallel `test-shard` jobs (`shard` mode;
+  `tests/ci_shard.py` splits it by test file, weighted by
+  `tests/ci-shard-weights.json`). The `tests` job then checks that the shards
+  ran every collected test file exactly once and runs `check` mode on their
+  merged coverage data — it fails if any module dropped below its floor.
+  Locally, `pytest tests/` and `make coverage-check` still run the whole suite
+  unsharded. Each shard prints a `ci-shard-seconds:` line with its seconds per
+  test file. When shards drift out of balance, save the four shard job logs of
+  one run (`gh run view <run-id> --log > run.log`) and refresh the weights:
+  `python -m tests.ci_shard weights run.log` (the shards' `pytest-results`
+  JUnit files work too).
 - On `main`, in `florianhorner/mammamiradio` only: `update` mode recomputes the
   floors and pushes them. If the push is
   rejected (protected branch), it opens a `coverage-ratchet-stale` issue with the
@@ -207,7 +217,7 @@ CI enforcement: `.github/workflows/quality.yml` runs `scripts/coverage-ratchet.p
   with `Fixes #<issue number>`. The issue stays open until then, because a later
   run cannot prove the earlier increase landed. A failed computation opens a
   separate `coverage-ratchet-broken` issue that closes when computation recovers.
-- The `tests` job checks out full git history and every tag (`fetch-depth: 0`).
+- Each `test-shard` job checks out full git history and every tag (`fetch-depth: 0`).
   The imaging pack provenance test reads generator inputs at the revision pinned
   in the manifest, which a shallow clone cannot prove and which may be reachable
   only through a `provenance/audio-pack-*` tag. If the validator reports
