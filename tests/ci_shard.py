@@ -145,14 +145,19 @@ def summary_line(terminalreporter) -> str | None:
 
 
 def weights_from_logs(paths: list[str]) -> dict[str, float]:
-    """Seconds per test file from CI job logs that contain LOG_PREFIX lines."""
-    seconds: dict[str, float] = {}
+    """Seconds per test file from CI job logs that contain LOG_PREFIX lines.
+
+    Logs from several runs may be passed together: a file seen in more than one
+    run gets its mean, which smooths out runner-to-runner noise.
+    """
+    samples: dict[str, list[float]] = {}
     for path in paths:
         for line in Path(path).read_text(errors="replace").splitlines():
             index = line.find(LOG_PREFIX)
             if index >= 0:
-                seconds.update(json.loads(line[index + len(LOG_PREFIX) :]))
-    return dict(sorted(seconds.items()))
+                for name, value in json.loads(line[index + len(LOG_PREFIX) :]).items():
+                    samples.setdefault(name, []).append(float(value))
+    return {name: round(sum(values) / len(values), 2) for name, values in sorted(samples.items())}
 
 
 def verify(paths: list[str]) -> list[str]:

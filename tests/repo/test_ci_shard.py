@@ -215,3 +215,11 @@ def test_weights_from_logs_reads_every_shard_line(tmp_path) -> None:
     one.write_text('2026-12-17T08:00:00Z noise\n2026-12-17T08:00:01Z ci-shard-seconds: {"tests/a.py":2.5}\n')
     two.write_text('2026-12-17T08:00:02Z ci-shard-seconds: {"tests/b.py":1.0}\n')
     assert ci_shard.weights_from_logs([str(one), str(two)]) == {"tests/a.py": 2.5, "tests/b.py": 1.0}
+
+
+def test_weights_from_logs_of_several_runs_take_the_mean(tmp_path) -> None:
+    first = tmp_path / "run1.log"
+    second = tmp_path / "run2.log"
+    first.write_text('ci-shard-seconds: {"tests/a.py":280.0,"tests/b.py":1.0}\n')
+    second.write_text('ci-shard-seconds: {"tests/a.py":160.0}\n')
+    assert ci_shard.weights_from_logs([str(first), str(second)]) == {"tests/a.py": 220.0, "tests/b.py": 1.0}
