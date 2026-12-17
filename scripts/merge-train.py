@@ -38,6 +38,8 @@ from typing import Any
 
 BASE = "main"
 SKIP_LABELS = {"hold", "manual-land", "skip-queue"}
+# Safety limit for paginated listings (100 per page); beyond it the train stops instead of guessing.
+MAX_PAGES = 50
 RED = {"failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale", "error"}
 # mergeable_state values that mean "up to date and GitHub would merge it now".
 MERGEABLE = {"clean", "unstable", "has_hooks"}
@@ -86,11 +88,11 @@ def checks_state(api: GhApi, repo: str, sha: str, required: set[str]) -> str:
     result for a required name must pass, as GitHub requires. For check runs
     only the newest run of each name counts (a re-run replaces the old one).
     """
-    runs = api(f"repos/{repo}/commits/{sha}/check-runs?per_page=100")
-    statuses = api(f"repos/{repo}/commits/{sha}/status")
+    runs = _all_pages(api, f"repos/{repo}/commits/{sha}/check-runs?per_page=100", "check_runs")
+    statuses = _all_pages(api, f"repos/{repo}/commits/{sha}/status?per_page=100", "statuses")
     results: dict[str, list[str]] = {}
     newest_run: dict[str, dict] = {}
-    for run in runs.get("check_runs", []):
+    for run in runs:
         if run["name"] not in newest_run or (run.get("started_at") or "") >= (
             newest_run[run["name"]].get("started_at") or ""
         ):
@@ -100,7 +102,7 @@ def checks_state(api: GhApi, repo: str, sha: str, required: set[str]) -> str:
             results.setdefault(name, []).append("pending")
         else:
             results.setdefault(name, []).append("red" if run.get("conclusion") in RED else "green")
-    for status in statuses.get("statuses", []):
+    for status in statuses:
         state = status["state"]
         verdict = "green" if state == "success" else "pending" if state == "pending" else "red"
         results.setdefault(status["context"], []).append(verdict)
@@ -111,23 +113,33 @@ def checks_state(api: GhApi, repo: str, sha: str, required: set[str]) -> str:
     return "pending" if "pending" in verdicts else "green"
 
 
-def candidates(api: GhApi, repo: str) -> list[dict]:
-    pulls: list[dict] = []
-    for page in range(1, 11):
-        batch = api(f"repos/{repo}/pulls?state=open&base={BASE}&sort=created&direction=asc&per_page=100&page={page}")
+def _all_pages(api: GhApi, path: str, key: str | None = None) -> list[dict]:
+    """Every item of a paginated listing; refuses to act on a partial one."""
+    items: list[dict] = []
+    for page in range(1, MAX_PAGES + 1):
+        answer = api(f"{path}&page={page}")
+        batch = answer if key is None else (answer or {}).get(key)
         if not isinstance(batch, list):
-            raise RuntimeError("unexpected answer listing open pull requests")
-        pulls.extend(batch)
+            raise RuntimeError(f"unexpected answer reading {path}")
+        items.extend(batch)
         if len(batch) < 100:
-            break
-    chosen = []
-    for pr in pulls:
-        labels = {label["name"] for label in pr.get("labels", [])}
-        if pr.get("draft") or not pr.get("auto_merge"):
-            continue
-        if pr["user"].get("type") == "Bot" or labels & SKIP_LABELS:
-            continue
-        chosen.append(pr)
+            return items
+    raise RuntimeError(f"{path} has more than {MAX_PAGES * 100} entries; refusing to act on a partial list")
+
+
+def eligible(pr: dict) -> bool:
+    """An open, non-draft, armed PR into BASE, opened by a person, not held back."""
+    labels = {label["name"] for label in pr.get("labels", [])}
+    if pr.get("state", "open") != "open" or pr.get("base", {}).get("ref", BASE) != BASE:
+        return False
+    if pr.get("draft") or not pr.get("auto_merge"):
+        return False
+    return pr["user"].get("type") != "Bot" and not labels & SKIP_LABELS
+
+
+def candidates(api: GhApi, repo: str) -> list[dict]:
+    pulls = _all_pages(api, f"repos/{repo}/pulls?state=open&base={BASE}&sort=created&direction=asc&per_page=100")
+    chosen = [pr for pr in pulls if eligible(pr)]
     return sorted(chosen, key=lambda pr: (pr["created_at"], pr["number"]))
 
 
@@ -142,6 +154,9 @@ def decide(api: GhApi, repo: str) -> Decision:
     for summary in queue:
         number = summary["number"]
         pr = api(f"repos/{repo}/pulls/{number}")
+        if not eligible(pr):
+            notes.append(f"#{number} skipped: no longer armed, open and free of hold labels")
+            continue
         state = pr["mergeable_state"]
         head = pr["head"]["sha"]
         if state == "unknown":

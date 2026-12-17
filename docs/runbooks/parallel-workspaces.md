@@ -196,9 +196,11 @@ Self-test: `bash tests/workflows/test_land_queue.sh`.
 is behind. Updating all of them restarts every PR's CI although only one can
 merge next. `.github/workflows/merge-train.yml` runs `scripts/merge-train.py`
 on every push to `main`, when a PR is armed or relabeled, and every 15 minutes,
-and updates **only the oldest armed PR that is behind**. Leave every other PR
-alone: do not press "Update branch" or merge `origin/main` into an armed PR
-yourself.
+and updates **only the oldest armed PR that is behind**. While the train is
+live (`MERGE_TRAIN=1`), leave every other PR alone: do not press "Update
+branch" or merge `origin/main` into an armed PR yourself. While it is off or in
+dry run, nothing updates armed PRs for you: update the oldest armed PR that is
+behind by hand, one at a time, as before.
 
 What it considers: open, non-draft PRs into `main` with auto-merge armed,
 opened by a person, without `hold`, `manual-land` or `skip-queue`, oldest

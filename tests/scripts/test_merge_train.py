@@ -44,10 +44,14 @@ def _pr(number, state, *, created, checks="green", labels=(), bot=False, draft=F
 
 
 class FakeGitHub:
-    def __init__(self, prs, *, required=REQUIRED, statuses=None):
+    def __init__(self, prs, *, required=REQUIRED, statuses=None, details=None, extra_runs=0):
         self.prs = {pr["number"]: pr for pr in prs}
+        # What GET pulls/N answers, when it differs from the listing (a label added in between).
+        self.details = details or {}
         self.required = required
         self.statuses = statuses or []
+        # Unrelated check runs listed before the required ones, to push them onto later pages.
+        self.extra_runs = extra_runs
         self.writes: list[tuple[str, dict]] = []
         self.pages: list[int] = []
 
@@ -58,20 +62,26 @@ class FakeGitHub:
         if path.endswith("/rules/branches/main"):
             checks = [{"context": name} for name in self.required]
             return [{"type": "required_status_checks", "parameters": {"required_status_checks": checks}}]
+        page = int(path.rsplit("&page=", 1)[1]) if "&page=" in path else 1
         if "/pulls?" in path:
-            page = int(path.rsplit("&page=", 1)[1])
             self.pages.append(page)
-            prs = list(self.prs.values())
-            return prs[(page - 1) * 100 : page * 100]
+            return _page(list(self.prs.values()), page)
         if "/pulls/" in path:
-            return self.prs[int(path.rsplit("/", 1)[1])]
-        if path.endswith("/status"):
-            return {"statuses": self.statuses}
+            number = int(path.rsplit("/", 1)[1])
+            return self.details.get(number, self.prs[number])
+        if "/status?" in path:
+            return {"statuses": _page(self.statuses, page)}
         if "/check-runs" in path:
             sha = path.split("/commits/")[1].split("/")[0]
             pr = next(pr for pr in self.prs.values() if pr["head"]["sha"] == sha)
-            return {"check_runs": [_run(name, pr["_checks"]) for name in self.required]}
+            noise = [_run(f"other-{n}", "green") for n in range(self.extra_runs)]
+            runs = noise + [_run(name, pr["_checks"]) for name in self.required]
+            return {"check_runs": _page(runs, page)}
         raise AssertionError(f"unexpected call {path}")
+
+
+def _page(items, page):
+    return items[(page - 1) * 100 : page * 100]
 
 
 def _run(name, checks):
@@ -229,3 +239,40 @@ def test_candidates_are_read_from_every_page() -> None:
     decision = train.run(api, REPO, dry_run=True)
     assert (decision.action, decision.pr) == ("update", 151)
     assert api.pages == [1, 2]
+
+
+def test_required_checks_on_a_later_page_still_count() -> None:
+    # 250 unrelated runs push the required ones to page 3: they must be read, so the
+    # green-but-blocked PR is skipped and the behind PR behind it gets its turn.
+    api = FakeGitHub(
+        [_pr(1, "blocked", created="2026-12-01"), _pr(2, "behind", created="2026-12-02")],
+        extra_runs=250,
+    )
+    decision = train.run(api, REPO, dry_run=True)
+    assert (decision.action, decision.pr) == ("update", 2)
+
+
+def test_a_listing_past_the_safety_limit_stops_the_train() -> None:
+    prs = [_pr(n, "behind", created=f"2026-{n:06d}", armed=False) for n in range(1, train.MAX_PAGES * 100 + 1)]
+    with pytest.raises(RuntimeError, match="partial list"):
+        train.run(FakeGitHub(prs), REPO, dry_run=True)
+
+
+def test_a_hold_label_added_after_listing_stops_the_update() -> None:
+    listed = _pr(1, "behind", created="2026-12-01")
+    refreshed = dict(listed, labels=[{"name": "hold"}])
+    api = FakeGitHub([listed], details={1: refreshed})
+    decision = train.run(api, REPO, dry_run=False)
+    assert decision.action == "idle"
+    assert api.writes == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"draft": True}, {"auto_merge": None}, {"state": "closed"}, {"base": {"ref": "release"}}],
+)
+def test_the_refreshed_pr_must_still_be_eligible(change) -> None:
+    listed = _pr(1, "behind", created="2026-12-01")
+    api = FakeGitHub([listed], details={1: dict(listed, **change)})
+    assert train.run(api, REPO, dry_run=False).action == "idle"
+    assert api.writes == []
