@@ -44,8 +44,10 @@ def _pr(number, state, *, created, checks="green", labels=(), bot=False, draft=F
 
 
 class FakeGitHub:
-    def __init__(self, prs, *, required=REQUIRED, statuses=None, details=None, extra_runs=0):
+    def __init__(self, prs, *, required=REQUIRED, statuses=None, details=None, extra_runs=0, classic=()):
         self.prs = {pr["number"]: pr for pr in prs}
+        # Check names required only by classic branch protection, not by a ruleset.
+        self.classic = list(classic)
         # What GET pulls/N answers, when it differs from the listing (a label added in between).
         self.details = details or {}
         self.required = required
@@ -62,6 +64,9 @@ class FakeGitHub:
         if path.endswith("/rules/branches/main"):
             checks = [{"context": name} for name in self.required]
             return [{"type": "required_status_checks", "parameters": {"required_status_checks": checks}}]
+        if path.endswith("/branches/main"):
+            contexts = {"contexts": self.classic} if self.classic else None
+            return {"protection": {"required_status_checks": contexts}}
         page = int(path.rsplit("&page=", 1)[1]) if "&page=" in path else 1
         if "/pulls?" in path:
             self.pages.append(page)
@@ -276,3 +281,10 @@ def test_the_refreshed_pr_must_still_be_eligible(change) -> None:
     api = FakeGitHub([listed], details={1: dict(listed, **change)})
     assert train.run(api, REPO, dry_run=False).action == "idle"
     assert api.writes == []
+
+
+def test_checks_required_only_by_classic_protection_count() -> None:
+    api = FakeGitHub([_pr(1, "blocked", created="2026-12-01")], required=[], classic=["quality"])
+    assert train.required_contexts(api, REPO) == {"quality"}
+    both = FakeGitHub([_pr(1, "blocked", created="2026-12-01")], required=["pi-smoke"], classic=["quality"])
+    assert train.required_contexts(both, REPO) == {"quality", "pi-smoke"}

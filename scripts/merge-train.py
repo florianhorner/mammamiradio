@@ -70,12 +70,21 @@ def gh_api(path: str, *, method: str = "GET", fields: dict[str, str] | None = No
 
 
 def required_contexts(api: GhApi, repo: str) -> set[str]:
+    """Required check names from the rulesets AND classic branch protection.
+
+    Both endpoints are readable with plain repository read access (no
+    administration permission), and GitHub enforces the union of the two.
+    """
     rules = api(f"repos/{repo}/rules/branches/{BASE}")
     contexts: set[str] = set()
     for rule in rules if isinstance(rules, list) else []:
         if rule.get("type") == "required_status_checks":
             for check in rule.get("parameters", {}).get("required_status_checks", []):
                 contexts.add(check["context"])
+    branch = api(f"repos/{repo}/branches/{BASE}") or {}
+    classic = (branch.get("protection") or {}).get("required_status_checks") or {}
+    contexts.update(classic.get("contexts") or [])
+    contexts.update(check["context"] for check in classic.get("checks") or [])
     if not contexts:
         raise RuntimeError(f"no required status checks found on {BASE}; refusing to judge PRs without them")
     return contexts

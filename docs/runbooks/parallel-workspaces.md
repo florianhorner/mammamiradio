@@ -222,9 +222,9 @@ to the job summary.
    *Read and write*, Pull requests *Read and write*; everything else none.
    Install it on this repository only. A token from an App is needed because
    a branch update made with `GITHUB_TOKEN` starts no CI. No administration
-   permission is needed: the required checks come from the `main` ruleset
-   (`rules/branches/main`), which any reader can see, and they include the
-   `quality` and `pi-smoke` contexts that classic protection also lists.
+   permission is needed: the train takes the required checks from both the
+   `main` ruleset (`rules/branches/main`) and classic branch protection
+   (`branches/main`), and any reader of the repository can see both.
 2. Repository variable `MERGE_TRAIN_APP_ID` = the App id; repository secret
    `MERGE_TRAIN_APP_PRIVATE_KEY` = a private key generated for the App.
 3. Repository variable `MERGE_TRAIN=1`.
