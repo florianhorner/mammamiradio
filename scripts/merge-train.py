@@ -38,7 +38,7 @@ from typing import Any
 
 BASE = "main"
 SKIP_LABELS = {"hold", "manual-land", "skip-queue"}
-RED = {"failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale"}
+RED = {"failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale", "error"}
 # mergeable_state values that mean "up to date and GitHub would merge it now".
 MERGEABLE = {"clean", "unstable", "has_hooks"}
 
@@ -51,6 +51,10 @@ class Decision:
     pr: int | None
     why: str
     notes: list[str] = field(default_factory=list)
+    # The head whose state was judged; the update is pinned to it, so a push
+    # after the decision makes GitHub refuse the update instead of moving an
+    # uninspected head.
+    head: str | None = None
 
 
 def gh_api(path: str, *, method: str = "GET", fields: dict[str, str] | None = None) -> Any:
@@ -76,35 +80,48 @@ def required_contexts(api: GhApi, repo: str) -> set[str]:
 
 
 def checks_state(api: GhApi, repo: str, sha: str, required: set[str]) -> str:
-    """'green', 'pending' or 'red' for the required checks on one commit."""
+    """'green', 'pending' or 'red' for the required checks on one commit.
+
+    A context can be reported both as a check run and as a commit status; every
+    result for a required name must pass, as GitHub requires. For check runs
+    only the newest run of each name counts (a re-run replaces the old one).
+    """
     runs = api(f"repos/{repo}/commits/{sha}/check-runs?per_page=100")
     statuses = api(f"repos/{repo}/commits/{sha}/status")
-    latest: dict[str, tuple[str, str | None]] = {}
-    for run in sorted(runs.get("check_runs", []), key=lambda r: r.get("started_at") or ""):
-        latest[run["name"]] = (run["status"], run.get("conclusion"))
+    results: dict[str, list[str]] = {}
+    newest_run: dict[str, dict] = {}
+    for run in runs.get("check_runs", []):
+        if run["name"] not in newest_run or (run.get("started_at") or "") >= (
+            newest_run[run["name"]].get("started_at") or ""
+        ):
+            newest_run[run["name"]] = run
+    for name, run in newest_run.items():
+        if run["status"] != "completed":
+            results.setdefault(name, []).append("pending")
+        else:
+            results.setdefault(name, []).append("red" if run.get("conclusion") in RED else "green")
     for status in statuses.get("statuses", []):
         state = status["state"]
-        latest.setdefault(
-            status["context"],
-            ("completed" if state != "pending" else "in_progress", "success" if state == "success" else state),
-        )
-    seen_pending = False
-    for name in required:
-        if name not in latest:
-            seen_pending = True
-            continue
-        status, conclusion = latest[name]
-        if status != "completed":
-            seen_pending = True
-        elif conclusion in RED or conclusion in {"error", "failure"}:
-            return "red"
-    return "pending" if seen_pending else "green"
+        verdict = "green" if state == "success" else "pending" if state == "pending" else "red"
+        results.setdefault(status["context"], []).append(verdict)
+
+    verdicts = [verdict for name in required for verdict in results.get(name, ["pending"])]
+    if "red" in verdicts:
+        return "red"
+    return "pending" if "pending" in verdicts else "green"
 
 
 def candidates(api: GhApi, repo: str) -> list[dict]:
-    pulls = api(f"repos/{repo}/pulls?state=open&base={BASE}&sort=created&direction=asc&per_page=100")
+    pulls: list[dict] = []
+    for page in range(1, 11):
+        batch = api(f"repos/{repo}/pulls?state=open&base={BASE}&sort=created&direction=asc&per_page=100&page={page}")
+        if not isinstance(batch, list):
+            raise RuntimeError("unexpected answer listing open pull requests")
+        pulls.extend(batch)
+        if len(batch) < 100:
+            break
     chosen = []
-    for pr in pulls if isinstance(pulls, list) else []:
+    for pr in pulls:
         labels = {label["name"] for label in pr.get("labels", [])}
         if pr.get("draft") or not pr.get("auto_merge"):
             continue
@@ -140,6 +157,9 @@ def decide(api: GhApi, repo: str) -> Decision:
                 next_behind = pr
             continue
         if state in MERGEABLE:
+            if checks_state(api, repo, head, required) == "red":
+                notes.append(f"#{number} skipped: up to date but a required check is red")
+                continue
             return Decision("wait", number, f"#{number} is up to date and mergeable; auto-merge is landing it", notes)
         # "blocked": up to date, but something required is not satisfied yet.
         checks = checks_state(api, repo, head, required)
@@ -153,17 +173,20 @@ def decide(api: GhApi, repo: str) -> Decision:
     if next_behind is None:
         return Decision("idle", None, "no armed PR can move without its owner", notes)
     number = next_behind["number"]
-    return Decision("update", number, f"#{number} is the oldest armed PR behind {BASE}", notes)
+    return Decision(
+        "update", number, f"#{number} is the oldest armed PR behind {BASE}", notes, next_behind["head"]["sha"]
+    )
 
 
 def run(api: GhApi, repo: str, *, dry_run: bool) -> Decision:
     decision = decide(api, repo)
     if decision.action == "update" and not dry_run:
-        pr = api(f"repos/{repo}/pulls/{decision.pr}")
+        if not decision.head:
+            raise RuntimeError(f"no inspected head recorded for #{decision.pr}")
         api(
             f"repos/{repo}/pulls/{decision.pr}/update-branch",
             method="PUT",
-            fields={"expected_head_sha": pr["head"]["sha"]},
+            fields={"expected_head_sha": decision.head},
         )
     return decision
 

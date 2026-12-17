@@ -44,10 +44,12 @@ def _pr(number, state, *, created, checks="green", labels=(), bot=False, draft=F
 
 
 class FakeGitHub:
-    def __init__(self, prs, *, required=REQUIRED):
+    def __init__(self, prs, *, required=REQUIRED, statuses=None):
         self.prs = {pr["number"]: pr for pr in prs}
         self.required = required
+        self.statuses = statuses or []
         self.writes: list[tuple[str, dict]] = []
+        self.pages: list[int] = []
 
     def __call__(self, path, *, method="GET", fields=None):
         if method != "GET":
@@ -57,11 +59,14 @@ class FakeGitHub:
             checks = [{"context": name} for name in self.required]
             return [{"type": "required_status_checks", "parameters": {"required_status_checks": checks}}]
         if "/pulls?" in path:
-            return list(self.prs.values())
+            page = int(path.rsplit("&page=", 1)[1])
+            self.pages.append(page)
+            prs = list(self.prs.values())
+            return prs[(page - 1) * 100 : page * 100]
         if "/pulls/" in path:
             return self.prs[int(path.rsplit("/", 1)[1])]
         if path.endswith("/status"):
-            return {"statuses": []}
+            return {"statuses": self.statuses}
         if "/check-runs" in path:
             sha = path.split("/commits/")[1].split("/")[0]
             pr = next(pr for pr in self.prs.values() if pr["head"]["sha"] == sha)
@@ -189,3 +194,38 @@ def test_workflow_is_off_by_default_and_never_runs_pr_code() -> None:
     # The workflow's own token stays read-only; writes need the App token.
     assert all(value in {"read"} for value in workflow["permissions"].values())
     assert workflow["concurrency"] == {"group": "merge-train", "cancel-in-progress": False}
+
+
+def test_update_is_pinned_to_the_inspected_head_even_after_a_push(monkeypatch) -> None:
+    api = FakeGitHub([_pr(1, "behind", created="2026-12-01")])
+    decision = train.decide(api, REPO)
+    assert decision.head == "sha1"
+    # The author pushes after the decision: the update must still name the
+    # inspected head, so GitHub refuses it rather than moving the new one.
+    api.prs[1]["head"]["sha"] = "pushed-later"
+    monkeypatch.setattr(train, "decide", lambda *_: decision)
+    train.run(api, REPO, dry_run=False)
+    assert api.writes == [(f"repos/{REPO}/pulls/1/update-branch", {"expected_head_sha": "sha1"})]
+
+
+def test_a_failing_commit_status_beats_a_green_check_run_of_the_same_name() -> None:
+    api = FakeGitHub(
+        [_pr(1, "blocked", created="2026-12-01")],
+        statuses=[{"context": "quality", "state": "failure"}],
+    )
+    assert train.checks_state(api, REPO, "sha1", set(REQUIRED)) == "red"
+
+
+def test_mergeable_pr_with_a_red_required_check_does_not_hold_the_train() -> None:
+    api = FakeGitHub([_pr(1, "unstable", created="2026-12-01", checks="red"), _pr(2, "behind", created="2026-12-02")])
+    decision = train.run(api, REPO, dry_run=False)
+    assert (decision.action, decision.pr) == ("update", 2)
+
+
+def test_candidates_are_read_from_every_page() -> None:
+    prs = [_pr(n, "behind", created=f"2026-11-{n:03d}", armed=False) for n in range(1, 151)]
+    prs.append(_pr(151, "behind", created="2026-12-31"))
+    api = FakeGitHub(prs)
+    decision = train.run(api, REPO, dry_run=True)
+    assert (decision.action, decision.pr) == ("update", 151)
+    assert api.pages == [1, 2]
