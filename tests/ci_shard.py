@@ -33,6 +33,9 @@ from pathlib import Path
 WEIGHTS_FILE = Path(__file__).resolve().parent / "ci-shard-weights.json"
 # Average seconds per test across the suite, for files with no recorded weight.
 DEFAULT_SECONDS_PER_TEST = 0.08
+# Prefix of the one log line each shard prints with its seconds per test file,
+# so the weights can be refreshed from CI logs alone (python -m tests.ci_shard weights).
+LOG_PREFIX = "ci-shard-seconds: "
 
 
 def parse_shard(raw: str) -> tuple[int, int]:
@@ -92,6 +95,7 @@ def select(config, items) -> None:
         counts[item.nodeid.split("::", 1)[0]] += 1
     placement = assign(dict(counts), total, load_weights())
 
+    config._ci_shard_active = True
     kept: list = []
     dropped: list = []
     for item in items:
@@ -117,6 +121,38 @@ def select(config, items) -> None:
             )
             + "\n"
         )
+
+
+def file_seconds(reports) -> dict[str, float]:
+    """Sum setup, call and teardown seconds per test file from pytest reports."""
+    seconds: dict[str, float] = defaultdict(float)
+    for report in reports:
+        nodeid = getattr(report, "nodeid", "")
+        # Only test reports carry a phase; the "deselected" group holds bare items.
+        if "::" in nodeid and getattr(report, "when", None):
+            seconds[nodeid.split("::", 1)[0]] += float(getattr(report, "duration", 0) or 0)
+    return {name: round(value, 2) for name, value in sorted(seconds.items())}
+
+
+def summary_line(terminalreporter) -> str | None:
+    """The LOG_PREFIX line for this shard, or None when the run was not sharded."""
+    config = terminalreporter.config
+    # Under xdist only the workers collect, so the controller still holds the env var.
+    if not (getattr(config, "_ci_shard_active", False) or os.environ.get("CI_TEST_SHARD", "").strip()):
+        return None
+    reports = [report for group in terminalreporter.stats.values() for report in group]
+    return LOG_PREFIX + json.dumps(file_seconds(reports), separators=(",", ":"))
+
+
+def weights_from_logs(paths: list[str]) -> dict[str, float]:
+    """Seconds per test file from CI job logs that contain LOG_PREFIX lines."""
+    seconds: dict[str, float] = {}
+    for path in paths:
+        for line in Path(path).read_text(errors="replace").splitlines():
+            index = line.find(LOG_PREFIX)
+            if index >= 0:
+                seconds.update(json.loads(line[index + len(LOG_PREFIX) :]))
+    return dict(sorted(seconds.items()))
 
 
 def verify(paths: list[str]) -> list[str]:
@@ -170,10 +206,17 @@ def main(argv: list[str]) -> int:
             print(f"shard check: {len(argv) - 1} shards cover every collected test file exactly once")
         return 1 if problems else 0
     if len(argv) >= 2 and argv[0] == "weights":
-        WEIGHTS_FILE.write_text(json.dumps(weights_from_junit(argv[1:]), indent=2) + "\n")
+        sources = argv[1:]
+        junit = [path for path in sources if path.endswith(".xml")]
+        logs = [path for path in sources if not path.endswith(".xml")]
+        weights = {**weights_from_junit(junit), **weights_from_logs(logs)}
+        if not weights:
+            print("no test timings found in the given files", file=sys.stderr)
+            return 1
+        WEIGHTS_FILE.write_text(json.dumps(weights, indent=2) + "\n")
         print(f"wrote {WEIGHTS_FILE}")
         return 0
-    print("usage: python -m tests.ci_shard verify MANIFEST...  |  weights JUNIT.xml...", file=sys.stderr)
+    print("usage: python -m tests.ci_shard verify MANIFEST...  |  weights JUNIT.xml|JOB.log...", file=sys.stderr)
     return 2
 
 

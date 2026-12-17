@@ -205,9 +205,11 @@ CI enforcement: `.github/workflows/quality.yml` runs `scripts/coverage-ratchet.p
   ran every collected test file exactly once and runs `check` mode on their
   merged coverage data — it fails if any module dropped below its floor.
   Locally, `pytest tests/` and `make coverage-check` still run the whole suite
-  unsharded. When shards drift out of balance, refresh the weights from the
-  shards' `pytest-results` artifacts:
-  `python -m tests.ci_shard weights shard1.xml shard2.xml shard3.xml shard4.xml`.
+  unsharded. Each shard prints a `ci-shard-seconds:` line with its seconds per
+  test file. When shards drift out of balance, save the four shard job logs of
+  one run (`gh run view <run-id> --log > run.log`) and refresh the weights:
+  `python -m tests.ci_shard weights run.log` (the shards' `pytest-results`
+  JUnit files work too).
 - On `main`, in `florianhorner/mammamiradio` only: `update` mode recomputes the
   floors and pushes them. If the push is
   rejected (protected branch), it opens a `coverage-ratchet-stale` issue with the

@@ -215,3 +215,12 @@ def pytest_collection_modifyitems(config, items):
     from tests.ci_shard import select
 
     select(config, items)
+
+
+def pytest_terminal_summary(terminalreporter):
+    """Print this CI shard's seconds per test file, for refreshing the shard weights."""
+    from tests.ci_shard import summary_line
+
+    line = summary_line(terminalreporter)
+    if line:
+        terminalreporter.write_line(line)

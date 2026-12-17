@@ -184,3 +184,34 @@ def test_committed_weights_name_real_test_files() -> None:
     # A stale name only unbalances shards; most names must still be live files.
     live = sum((root / name).exists() for name in weights)
     assert live >= 0.8 * len(weights)
+
+
+def _report(nodeid, duration, when="call"):
+    return SimpleNamespace(nodeid=nodeid, duration=duration, when=when)
+
+
+def test_file_seconds_sums_phases_and_ignores_bare_items() -> None:
+    reports = [
+        _report("tests/a/test_x.py::t1", 1.0, "setup"),
+        _report("tests/a/test_x.py::t1", 2.0),
+        _report("tests/b/test_y.py::t2", 0.5),
+        SimpleNamespace(nodeid="tests/c/test_z.py::deselected"),
+    ]
+    assert ci_shard.file_seconds(reports) == {"tests/a/test_x.py": 3.0, "tests/b/test_y.py": 0.5}
+
+
+def test_summary_line_only_for_sharded_runs(monkeypatch) -> None:
+    monkeypatch.delenv("CI_TEST_SHARD", raising=False)
+    reporter = SimpleNamespace(config=SimpleNamespace(), stats={"passed": [_report("tests/a/test_x.py::t", 1.25)]})
+    assert ci_shard.summary_line(reporter) is None
+    # An xdist controller never collects, so it recognises the shard by its env var.
+    monkeypatch.setenv("CI_TEST_SHARD", "1/4")
+    assert ci_shard.summary_line(reporter) == 'ci-shard-seconds: {"tests/a/test_x.py":1.25}'
+
+
+def test_weights_from_logs_reads_every_shard_line(tmp_path) -> None:
+    one = tmp_path / "shard1.log"
+    two = tmp_path / "shard2.log"
+    one.write_text('2026-12-17T08:00:00Z noise\n2026-12-17T08:00:01Z ci-shard-seconds: {"tests/a.py":2.5}\n')
+    two.write_text('2026-12-17T08:00:02Z ci-shard-seconds: {"tests/b.py":1.0}\n')
+    assert ci_shard.weights_from_logs([str(one), str(two)]) == {"tests/a.py": 2.5, "tests/b.py": 1.0}
