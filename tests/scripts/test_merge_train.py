@@ -44,8 +44,12 @@ def _pr(number, state, *, created, checks="green", labels=(), bot=False, draft=F
 
 
 class FakeGitHub:
-    def __init__(self, prs, *, required=REQUIRED, statuses=None, details=None, extra_runs=0, classic=()):
+    def __init__(
+        self, prs, *, required=REQUIRED, statuses=None, details=None, extra_runs=0, classic=(), freeze_state="active"
+    ):
         self.prs = {pr["number"]: pr for pr in prs}
+        # State of the Dependabot workflow the release freeze disables.
+        self.freeze_state = freeze_state
         # Check names required only by classic branch protection, not by a ruleset.
         self.classic = list(classic)
         # What GET pulls/N answers, when it differs from the listing (a label added in between).
@@ -61,6 +65,8 @@ class FakeGitHub:
         if method != "GET":
             self.writes.append((path, fields or {}))
             return {}
+        if "/actions/workflows/" in path:
+            return {"state": self.freeze_state}
         if path.endswith("/rules/branches/main"):
             checks = [{"context": name} for name in self.required]
             return [{"type": "required_status_checks", "parameters": {"required_status_checks": checks}}]
@@ -211,16 +217,57 @@ def test_workflow_is_off_by_default_and_never_runs_pr_code() -> None:
     assert workflow["concurrency"] == {"group": "merge-train", "cancel-in-progress": False}
 
 
-def test_update_is_pinned_to_the_inspected_head_even_after_a_push(monkeypatch) -> None:
+def test_update_is_pinned_to_the_inspected_head(monkeypatch) -> None:
+    api = FakeGitHub([_pr(1, "behind", created="2026-12-01")])
+    train.run(api, REPO, dry_run=False)
+    # GitHub refuses the update if the author pushes between this check and the write.
+    assert api.writes == [(f"repos/{REPO}/pulls/1/update-branch", {"expected_head_sha": "sha1"})]
+
+
+def test_a_push_after_the_decision_stops_the_update(monkeypatch) -> None:
     api = FakeGitHub([_pr(1, "behind", created="2026-12-01")])
     decision = train.decide(api, REPO)
     assert decision.head == "sha1"
-    # The author pushes after the decision: the update must still name the
-    # inspected head, so GitHub refuses it rather than moving the new one.
     api.prs[1]["head"]["sha"] = "pushed-later"
     monkeypatch.setattr(train, "decide", lambda *_: decision)
-    train.run(api, REPO, dry_run=False)
-    assert api.writes == [(f"repos/{REPO}/pulls/1/update-branch", {"expected_head_sha": "sha1"})]
+    assert train.run(api, REPO, dry_run=False).action == "wait"
+    assert api.writes == []
+
+
+def test_a_release_freeze_stops_the_train() -> None:
+    api = FakeGitHub([_pr(1, "behind", created="2026-12-01")], freeze_state="disabled_manually")
+    decision = train.run(api, REPO, dry_run=False)
+    assert decision.action == "idle" and "freeze" in decision.why
+    assert api.writes == []
+
+
+def test_a_freeze_that_starts_during_the_scan_stops_the_update(monkeypatch) -> None:
+    api = FakeGitHub([_pr(1, "behind", created="2026-12-01")])
+    decision = train.decide(api, REPO)
+    api.freeze_state = "disabled_manually"
+    monkeypatch.setattr(train, "decide", lambda *_: decision)
+    assert train.run(api, REPO, dry_run=False).action == "idle"
+    assert api.writes == []
+
+
+def test_a_hold_added_after_the_decision_stops_the_update(monkeypatch) -> None:
+    api = FakeGitHub([_pr(1, "behind", created="2026-12-01")])
+    decision = train.decide(api, REPO)
+    api.prs[1]["labels"] = [{"name": "hold"}]
+    monkeypatch.setattr(train, "decide", lambda *_: decision)
+    assert train.run(api, REPO, dry_run=False).action == "wait"
+    assert api.writes == []
+
+
+def test_edge_release_and_fork_prs_are_left_alone() -> None:
+    edge = _pr(1, "behind", created="2026-12-01")
+    edge["head"]["ref"] = "edge-release/abc1234"
+    fork = _pr(2, "behind", created="2026-12-02")
+    fork["head"]["repo"] = {"full_name": "someone/fork"}
+    own = _pr(3, "behind", created="2026-12-03")
+    own["head"]["repo"] = {"full_name": REPO}
+    decision = train.run(FakeGitHub([edge, fork, own]), REPO, dry_run=True)
+    assert (decision.action, decision.pr) == ("update", 3)
 
 
 def test_a_failing_commit_status_beats_a_green_check_run_of_the_same_name() -> None:

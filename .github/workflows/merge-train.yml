@@ -7,9 +7,9 @@ name: merge-train
 #
 # Off until both are true:
 #   1. Repository variable MERGE_TRAIN=1.
-#   2. A GitHub App is installed on this repository (contents: write,
-#      pull-requests: write), with its id in variable MERGE_TRAIN_APP_ID and
-#      its private key in secret MERGE_TRAIN_APP_PRIVATE_KEY. GITHUB_TOKEN
+#   2. A GitHub App is installed on this repository (contents, pull-requests
+#      and workflows: write; actions: read), with its id in variable
+#      MERGE_TRAIN_APP_ID and its private key in secret MERGE_TRAIN_APP_PRIVATE_KEY. GITHUB_TOKEN
 #      cannot do this job: a branch update it makes starts no CI, so the PR
 #      would never get the green checks it needs to merge.
 # Without them the job reports what it would do and changes nothing.
@@ -25,6 +25,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
   pull-requests: read
   checks: read

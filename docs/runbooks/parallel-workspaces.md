@@ -208,8 +208,11 @@ first. It waits while one of them is up to date and its required checks are
 running (or GitHub is landing it). It skips, and lists in the run summary, a PR
 that has a conflict, a red required check, or is green but blocked on review
 threads: only its owner can move those, and they must not hold up the rest.
-Bot and Dependabot PRs keep their own merge path. Any GitHub error stops the
-pass without acting.
+Bot, Dependabot, `edge-release/*` and fork PRs keep their own merge path.
+During a release freeze (the Dependabot auto-merge workflow is disabled, see
+[Dependabot](#dependabot)) the train updates nothing until the thaw. Right
+before it writes, it reads the PR again and stops if the PR changed, gained a
+hold label, or a freeze began. Any GitHub error stops the pass without acting.
 
 Arming still goes through `scripts/land-pr.sh`, which refuses a behind branch;
 the train takes over once the PR is armed.
@@ -219,7 +222,10 @@ to the job summary.
 
 1. Create a GitHub App owned by the maintainer (Settings → Developer settings →
    GitHub Apps → New): no webhook; repository permissions Contents
-   *Read and write*, Pull requests *Read and write*; everything else none.
+   *Read and write*, Pull requests *Read and write*, Workflows *Read and
+   write* (merging `main` into a PR whose diff touches `.github/workflows/`
+   needs it), Actions *Read-only* (to see a release freeze); everything
+   else none.
    Install it on this repository only. A token from an App is needed because
    a branch update made with `GITHUB_TOKEN` starts no CI. No administration
    permission is needed: the train takes the required checks from both the

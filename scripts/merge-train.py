@@ -40,6 +40,13 @@ BASE = "main"
 SKIP_LABELS = {"hold", "manual-land", "skip-queue"}
 # Safety limit for paginated listings (100 per page); beyond it the train stops instead of guessing.
 MAX_PAGES = 50
+# The release freeze (scripts/dependabot-window-hold.sh freeze) disables this
+# workflow; while it is not active the train makes no update, so no armed PR is
+# carried onto main during a release cut.
+FREEZE_WORKFLOW = "dependabot-automerge.yml"
+# Branches cut-edge-release.sh pushes: they land through the Edge lane, whose
+# image-pin drift check (scripts/edge-select.sh) a plain branch update would skip.
+EDGE_PREFIX = "edge-release/"
 RED = {"failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale", "error"}
 # mergeable_state values that mean "up to date and GitHub would merge it now".
 MERGEABLE = {"clean", "unstable", "has_hooks"}
@@ -136,10 +143,17 @@ def _all_pages(api: GhApi, path: str, key: str | None = None) -> list[dict]:
     raise RuntimeError(f"{path} has more than {MAX_PAGES * 100} entries; refusing to act on a partial list")
 
 
-def eligible(pr: dict) -> bool:
-    """An open, non-draft, armed PR into BASE, opened by a person, not held back."""
+def eligible(pr: dict, repo: str) -> bool:
+    """An open, non-draft, armed PR into BASE from a branch of this repository,
+    opened by a person, not an Edge release and not held back."""
     labels = {label["name"] for label in pr.get("labels", [])}
     if pr.get("state", "open") != "open" or pr.get("base", {}).get("ref", BASE) != BASE:
+        return False
+    head = pr.get("head", {})
+    if str(head.get("ref", "")).startswith(EDGE_PREFIX):
+        return False
+    # A fork's branch cannot be updated with this repository's App token.
+    if (head.get("repo") or {}).get("full_name", repo) != repo:
         return False
     if pr.get("draft") or not pr.get("auto_merge"):
         return False
@@ -148,11 +162,18 @@ def eligible(pr: dict) -> bool:
 
 def candidates(api: GhApi, repo: str) -> list[dict]:
     pulls = _all_pages(api, f"repos/{repo}/pulls?state=open&base={BASE}&sort=created&direction=asc&per_page=100")
-    chosen = [pr for pr in pulls if eligible(pr)]
+    chosen = [pr for pr in pulls if eligible(pr, repo)]
     return sorted(chosen, key=lambda pr: (pr["created_at"], pr["number"]))
 
 
+def release_frozen(api: GhApi, repo: str) -> bool:
+    workflow = api(f"repos/{repo}/actions/workflows/{FREEZE_WORKFLOW}") or {}
+    return workflow.get("state") != "active"
+
+
 def decide(api: GhApi, repo: str) -> Decision:
+    if release_frozen(api, repo):
+        return Decision("idle", None, "a release freeze is on; the train waits for the thaw")
     required = required_contexts(api, repo)
     queue = candidates(api, repo)
     if not queue:
@@ -163,7 +184,7 @@ def decide(api: GhApi, repo: str) -> Decision:
     for summary in queue:
         number = summary["number"]
         pr = api(f"repos/{repo}/pulls/{number}")
-        if not eligible(pr):
+        if not eligible(pr, repo):
             notes.append(f"#{number} skipped: no longer armed, open and free of hold labels")
             continue
         state = pr["mergeable_state"]
@@ -207,6 +228,15 @@ def run(api: GhApi, repo: str, *, dry_run: bool) -> Decision:
     if decision.action == "update" and not dry_run:
         if not decision.head:
             raise RuntimeError(f"no inspected head recorded for #{decision.pr}")
+        # Recheck right before writing: the scan after choosing this PR takes
+        # time, and a freeze, hold label or disarm in between must still win.
+        if release_frozen(api, repo):
+            return Decision("idle", None, "a release freeze started; no update made", decision.notes)
+        current = api(f"repos/{repo}/pulls/{decision.pr}")
+        if not eligible(current, repo) or current["head"]["sha"] != decision.head:
+            return Decision(
+                "wait", decision.pr, f"#{decision.pr} changed while the train looked; next pass decides", decision.notes
+            )
         api(
             f"repos/{repo}/pulls/{decision.pr}/update-branch",
             method="PUT",
