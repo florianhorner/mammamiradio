@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import itertools
 import json
 import logging
 import threading
@@ -3119,6 +3120,81 @@ def test_pick_canned_banter_obeys_mode_context_and_special_frequency(tmp_path):
         producer._DEMO_ASSETS_DIR = original_root
         producer._canned_clip_cache.clear()
         producer._recently_played_clips.clear()
+
+
+def test_packaged_breaks_start_a_new_round_once_every_evergreen_break_aired():
+    """Real Normal Mode bank: ten evergreen breaks, then a new round without a back-to-back repeat."""
+    from mammamiradio.scheduling import producer
+
+    producer._canned_clip_cache.clear()
+    producer._recently_played_clips.clear()
+    state = StationState()
+    evergreen = {
+        Path(entry.relative_path).name
+        for entry in producer.declared_spoken_asset_entries("banter", assets_root=producer._DEMO_ASSETS_DIR)
+        if entry.mode == "normal" and not entry.required_previous_starter_id and not entry.special
+    }
+    assert len(evergreen) == 10
+
+    picks = []
+    for _ in range(3 * len(evergreen)):
+        path = _pick_canned_clip("banter", state=state, mode="normal", allow_special=False)
+        assert path is not None
+        picks.append(path.name)
+
+    rounds = [picks[:10], picks[10:19], picks[19:28]]
+    assert set(rounds[0]) == evergreen
+    for earlier, later in itertools.pairwise(rounds):
+        assert len(set(later)) == len(later)
+        assert later[0] != earlier[-1]
+    assert all(first != second for first, second in itertools.pairwise(picks))
+
+
+def test_a_new_round_keeps_the_other_modes_memory(tmp_path):
+    from mammamiradio.scheduling import producer
+
+    declarations = []
+    for name, mode in (("n1.mp3", "normal"), ("n2.mp3", "normal"), ("i1.mp3", "super_italian")):
+        audio = (name.encode() + b" reviewed ") * 200
+        (tmp_path / "banter").mkdir(exist_ok=True)
+        (tmp_path / "banter" / name).write_bytes(audio)
+        declarations.append(
+            {
+                "path": f"banter/{name}",
+                "sha256": hashlib.sha256(audio).hexdigest(),
+                "kind": "speech",
+                "language": "it" if mode == "super_italian" else "en",
+                "transcript": "Studio B keeps its own careful records.",
+                "mode": mode,
+                "required_previous_starter_id": "",
+                "special": False,
+            }
+        )
+    (tmp_path / "spoken_assets.json").write_text(
+        json.dumps({"schema_version": 1, "assets": declarations}), encoding="utf-8"
+    )
+    original_root = producer._DEMO_ASSETS_DIR
+    producer._DEMO_ASSETS_DIR = tmp_path
+    producer._canned_clip_cache.clear()
+    producer._recently_played_clips.clear()
+    try:
+        producer._recently_played_clips.extend(["i1.mp3", "n1.mp3", "n2.mp3"])
+        assert _pick_canned_clip("banter", state=StationState(), mode="normal", allow_special=False).name == "n1.mp3"
+        assert list(producer._recently_played_clips) == ["i1.mp3", "n2.mp3", "n1.mp3"]
+        assert _pick_canned_clip("banter", state=StationState(), mode="super_italian", allow_special=False) is None
+    finally:
+        producer._DEMO_ASSETS_DIR = original_root
+        producer._canned_clip_cache.clear()
+        producer._recently_played_clips.clear()
+
+
+def test_a_new_round_still_stops_at_the_trial_limit():
+    from mammamiradio.scheduling import producer
+
+    producer._recently_played_clips.clear()
+    state = StationState()
+    state.canned_clips_streamed = SHAREWARE_CANNED_LIMIT
+    assert _pick_canned_clip("banter", state=state, mode="normal", allow_special=False) is None
 
 
 def test_exact_banter_requires_a_proven_queue_tail_starter():

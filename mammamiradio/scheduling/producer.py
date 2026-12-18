@@ -4142,6 +4142,24 @@ def _should_defer_for_runway(
     return True, buffered
 
 
+def _start_new_banter_round(entries: list[SpokenAssetEntry]) -> bool:
+    """Let one mode's packaged breaks air again once the bank has run dry.
+
+    Forgets which of ``entries`` were picked, except the latest pick, so the
+    new round never opens with the break picked just before it.
+    """
+    names = {Path(entry.relative_path).name for entry in entries}
+    aired = [name for name in _recently_played_clips if name in names]
+    if not aired:
+        return False
+    latest = aired[-1]
+    kept = [name for name in _recently_played_clips if name not in names or name == latest]
+    _recently_played_clips.clear()
+    _recently_played_clips.extend(kept)
+    logger.info("Packaged host breaks start a new round after %d aired", len(set(aired)))
+    return True
+
+
 def _pick_canned_clip(
     subdir: str,
     *,
@@ -4202,6 +4220,8 @@ def _pick_canned_clip(
         return evergreen_fresh
 
     eligible = _eligible_pool()
+    if not eligible and subdir == "banter" and _start_new_banter_round(entries):
+        eligible = _eligible_pool()
     if not eligible:
         return None
     entry = random.choice(eligible)
