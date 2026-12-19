@@ -2,6 +2,31 @@
 
 Dates for published releases use Europe/Berlin.
 
+## 3.2.0 - 2026-12-20
+
+### Before you update
+
+- If Jamendo is your only music source, you may hear recovery audio in the
+  first music slot after standby while the next track downloads. An unused
+  preparation expires after 30 minutes. The control room shows **Jamendo on
+  standby** until music is needed again or you choose **Check again**.
+
+### What's new
+
+- **Air Next → Banter** can name the song listeners just heard, with the artist
+  when known.
+- Even without an AI key, an Air Next banter credit can send the song title and
+  artist to the online voice service to read aloud. An untagged local file can
+  get its title from its filename. An `Artist - Title` filename can supply both.
+- The player and control room use copper-edged cards. The scrolling ticker
+  repeats its text in a continuous loop. Long frequencies can wrap onto a
+  second line inside the dedication stamp.
+- Music, host breaks, ads and news have icons and labels. High-contrast mode
+  uses system colors for the icons. The add-on icon is a tricolor radio.
+- App messages in the default log format and standard web server messages
+  in the app process start with the date, time and time-zone offset.
+  Messages from the add-on's startup script also include a `[run.sh]` prefix.
+
 ## 3.1.0 - 2026-12-10
 
 ### Before you update
