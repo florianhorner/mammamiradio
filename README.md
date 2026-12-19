@@ -5,15 +5,18 @@
 </p>
 
 <h1 align="center">Mamma Mi Radio</h1>
-<p align="center"><em>Your smart home has a radio station. Naturally, the hosts are Italian.</em></p>
+<p align="center"><em>Your own radio station. Naturally, the hosts are Italian.</em></p>
 
-## You built the sensors. You wrote the automations. Now somebody finally notices.
+Marco and Giulia, two Italian hosts, run a late-night show mostly in English
+on your hardware. They play music, bicker like old friends and read ads for
+forty companies that do not exist. **[Start listening without a key](#first-listen).**
 
-Marco and Giulia, two Italian hosts, broadcast a late-night show mostly in
-English. The station runs on hardware you control.
-They play music, argue like hosts who have known each other too long, and read
-ads for forty companies that do not exist. If you invite the house in, its small
-dramas become part of the show.
+**Home sharing starts off** on a new Home Assistant install. Once you
+hear the station, you can preview daylight and, if your only weather source
+is usable, the weather with temperature rounded to the nearest 5 °C. The
+hosts can't announce a finished timer or appliance on a new install.
+
+Here's what broader sharing sounds like in the demo:
 
 > *"Breaking news from the laundry room: it's done. It's been done for two
 > hours. Nobody cares but us."*
@@ -22,7 +25,8 @@ dramas become part of the show.
 
 **Sound on. No install, no account.** Each clip starts as ordinary radio, then
 the house turns up as part of the show and the page reveals the invented Home
-details behind the moment. The demo never touches your Home Assistant.
+details behind the moment. These examples go beyond what a new install can
+share. The demo never touches your Home Assistant.
 
 Another minute and a half: **[three short films from Studio B](https://florianhorner.github.io/mammamiradio/shorts/)**: Archive Receipt, Jealous
 Microphone, Third Chair. Synthetic voices throughout.
@@ -35,14 +39,14 @@ Microphone, Third Chair. Synthetic voices throughout.
 </p>
 
 I built this because a smart home is invisible to everyone who did not build
-it. With guests at the table, the hosts teased me about an ignored kitchen
-timer, and someone stopped the conversation to ask what the radio had said.
+it. On my station, with broader sharing, the hosts teased me about an ignored
+kitchen timer. A guest stopped the conversation to ask what the radio had said.
 Nobody questioned the station until the hosts broke the fourth wall.
 
 <p align="center">
-  <img src="docs/screenshots/01-house-made-it-on-air.webp" width="960" alt="Marco and Giulia on air reacting to completed laundry, with a privacy-safe Casa receipt">
+  <img src="docs/screenshots/01-house-made-it-on-air.webp" width="960" alt="Broader sharing example: Marco and Giulia react to finished laundry alongside a Casa receipt. New installs cannot share laundry updates.">
 </p>
-<p align="center"><em>The laundry room made it on air.</em></p>
+<p align="center"><em>The laundry room made it on air with broader sharing, not with first-time setup.</em></p>
 
 ## Why it feels like radio
 
@@ -56,11 +60,14 @@ playing in the house. I chose to share those details with the station. The
 four public demos use invented data so you can hear that kind of exchange
 without connecting your home.
 
-Existing home-aware stations already use broader household context. Fresh
-installations start with Home context off under the default settings; after a
-filtered preview, the guided opt-in shares only daylight and one unambiguous
-weather source, with temperature rounded to five-degree Celsius bands. A later
-Home Profile update will add per-category controls.
+Existing home-aware stations already use broader household context in cases
+like the one above. Only older installations with a verified private profile
+matching the original installation and database can recover that access.
+
+Fresh installations start with Home context off under the default settings.
+If you opt in, the hosts can draw only on daylight and one unambiguous weather
+source, with temperature rounded to five-degree Celsius bands. New installs
+cannot announce a finished timer or appliance. A key doesn't change that.
 
 The station runs on your hardware. It is not a voice assistant and does not run
 household automations. If you explicitly choose a Home Assistant speaker, it
@@ -80,8 +87,12 @@ alternative](#docker-alternative).
 [![Add repository to your Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fflorianhorner%2Fmammamiradio)
 
 You can also add the repository by hand. Open **Settings → Apps → Install app → ⋮ → Repositories**, paste
-`https://github.com/florianhorner/mammamiradio`, and select **Add**. Install and
-start **Mamma Mi Radio**, then open its Web UI.
+`https://github.com/florianhorner/mammamiradio`, and select **Add**.
+
+Allow around a minute for the app to appear. It can take longer. Choose
+**Mamma Mi Radio**, not **Mamma Mi Radio (Edge)**. One fresh 3.1.0 installation
+on amd64 downloaded about 480 MB. Size and wait vary. Select **Install**,
+then **Start** and **Open Web UI**.
 
 No AI key is required for your first listen. Fresh installs open **First Listen**
 at the producer desk (`/admin`). Returning installs open the control room;
@@ -91,7 +102,8 @@ you can find First Listen under **Motore → Setup**.
    `/stream?first_listen=1` on the current device for about 15 seconds, then
    hands off to the live stream.
    Use its speakers, headphones, Bluetooth, or AirPlay. You need no AI key or
-   Home context. No HACS integration is required.
+   Home context. No HACS integration is required. Keep the listening tab open.
+   Reloading or closing it can stop playback on this device.
 2. Select **I can hear it** only after you hear Mamma Mi Radio. Select **I can't
    hear you** for [repair steps](docs/troubleshooting.md#first-listen-does-not-play-on-this-device).
 3. **Make it yours** starts with a recorded evening scene that uses no details
@@ -99,12 +111,12 @@ you can find First Listen under **Motore → Setup**.
    anything up. Otherwise select **Hear the evening**, then **Set up AI and
    Home**; **Skip this example** goes straight to that setup. There, add a
    writing key and select **Choose my Home details**, or select **Skip AI,
-   choose Home details**. With default settings, Home context stays off unless
-   you select **Preview my Home** and then **Share these details**. You can
-   choose **Keep Home private** from that preview instead. If the preview
-   contains only generic daylight and no usable weather, the app labels it
-   ambient-only. The button becomes **Let the hosts use daylight only**, with a
-   warning that this would not make the show more personal yet.
+   choose Home details**. Select **Preview my Home** to check what's available
+   without a key. If the preview contains only generic daylight and no usable
+   weather, 3.1.0 may show **Let the hosts use daylight only** instead of
+   **Share these details**. The daylight label describes what's available now. Either
+   button allows weather too if it becomes available later. Select the
+   sharing button to opt in, or choose **Keep Home private**.
 4. Select **Listen to the station** to enter the `/listen` station page, or
    **Open station controls** to return to `/admin`. The handoff preserves the
    audio already playing. Install the [HACS
@@ -180,7 +192,7 @@ earlier backups stay where they are.
 | `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` | Written-on-the-fly banter, news flashes, and ad breaks for forty fictional brands. Billed to you; the control room shows a running estimate |
 | `ELEVENLABS_API_KEY` | The premium cast on one key: Marco, Giulia, and most ad characters. Without it, every voice uses its free Edge double |
 | OpenAI or Azure Speech credentials | Cloud voices for custom voices you configure yourself; the shipped cast uses neither |
-| An AI key plus approved, filtered Home context | Household-aware banter on existing home-aware stations. Today's guided opt-in on fresh installs is limited to coarse daylight and weather |
+| Working AI writing key plus shared Home details | Household-aware banter on existing home-aware stations. On new installs the hosts may mention daylight or weather, not timers or appliances. A voice key alone cannot write conversations |
 
 Provider usage is charged to the API account behind your key; OpenAI API
 billing is separate from ChatGPT subscriptions. An OpenAI voice you configure yourself also needs a speech model
@@ -190,17 +202,24 @@ pinned in `model_registry.toml`; none ships pinned.
 
 With the default Home-context setting, a fresh install starts off. The **Host
 home context** choice is omitted and remains off until you hear the station,
-inspect the filtered preview, and explicitly choose **Share these details**. An
-explicit `MAMMAMIRADIO_HA_CONTEXT_ENABLED=true` operator setting overrides that
-guided default. The station does not poll Home state for
+inspect the filtered preview, and explicitly agree to share. Missing, muted
+or unavailable sources can leave the preview empty. Weather needs exactly one
+unmuted source with a supported condition, temperature and unit. If the
+preview expires, preview again before sharing.
+
+An explicit `MAMMAMIRADIO_HA_CONTEXT_ENABLED=true` operator setting overrides
+that guided default, not the limits on what hosts can use. The station does not poll Home state for
 host material while context is off. You can keep Home private without fetching
 a preview. If you want household details on air, mute any entity the hosts
 should ignore. Previewing does not publish the snapshot into host scripts or
 send it to an AI provider.
 
-After opt-in, the active writing provider receives the authorized, filtered
-prompt slice. If a Home-derived line uses online speech synthesis, that spoken
-text also goes to the configured voice service or Edge. Existing legacy
+Stock dialogue doesn't use your Home details. With sharing on and a working
+writing key, the writing provider receives filtered Home details for host
+scripts. The hosts may mention them, but there's no guarantee they will.
+Anyone listening can hear what they say. If a Home-derived line uses online
+speech synthesis, that spoken text also goes to the configured voice service
+or Edge. Existing legacy
 installations may also use Anthropic to generate labels from sanitized entity
 metadata; optional AI mood naming sends a bounded Home-state summary. Post-air
 memory is written only after generated material airs and only while Home context
