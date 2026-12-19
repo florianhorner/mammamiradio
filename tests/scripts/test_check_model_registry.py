@@ -1221,3 +1221,123 @@ def test_provider_restoring_current_status_needs_no_drift_decision(tmp_path, cap
     assert "Measure the fast path first." in out
     assert "HELD:" not in out
     assert "FINDINGS" not in out
+
+
+def test_current_openai_shutdown_tables_classify_only_the_affected_scope():
+    page = (FIXTURES / "openai-deprecations-by-scope.md").read_text()
+    shutdowns = watch.parse_openai_deprecations(page)
+    assert {model: entry.date for model, entry in shutdowns.items()} == {
+        "tts-1": dt.date(2027, 1, 6),
+        "gpt-4o-mini-tts": dt.date(2027, 1, 6),
+        "gpt-4o-mini-tts-2025-03-20": dt.date(2027, 1, 6),
+        "gpt-4o-mini-tts-2025-12-15": dt.date(2027, 1, 6),
+        "/v1/audio/translations": dt.date(2027, 2, 26),
+        "gpt-5": dt.date(2026, 12, 11),
+        "gpt-5-2025-08-07": dt.date(2026, 12, 11),
+        "/v1/prompts": dt.date(2026, 11, 30),
+        "babbage-002": dt.date(2026, 9, 28),
+        "gpt-4-0125-preview": dt.date(2026, 3, 26),
+        "gpt-4-turbo-preview": dt.date(2026, 3, 26),
+        "gpt-4-turbo-preview-completions": dt.date(2026, 3, 26),
+        "gpt-4-0314": None,
+    }
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement", "error"),
+    [
+        ("`gpt-5`, `gpt-5-2025-08-07`", "`gpt-5`, `unknown-retiring-id`", "unparseable"),
+        ("Self-serve fine-tuning API and dashboard", "An unknown feature or model", "unparseable"),
+        ("`/v1/audio/translations`", "`gpt-5`", "unparseable"),
+        ("| Deprecated | `/v1/realtime/translations` | Aug 26, 2026 |", "| Deprecated |", "malformed"),
+        (
+            "Shutdown date | Affected feature or endpoint",
+            "Retirement | Affected feature or endpoint",
+            "missing Shutdown date",
+        ),
+        ("Shutdown date | Affected model", "Shutdown date | Shutdown date | Affected model", "ambiguous Shutdown date"),
+        ("**Jan 6, 2027** | <a", " | <a", "empty Shutdown date"),
+    ],
+)
+def test_current_openai_shutdown_tables_reject_unverified_rows(original, replacement, error):
+    page = (FIXTURES / "openai-deprecations-by-scope.md").read_text()
+    assert original in page
+    with pytest.raises(watch.SourceError, match=error):
+        watch.parse_openai_deprecations(page.replace(original, replacement, 1))
+
+
+@pytest.mark.parametrize(
+    ("outer_pipes", "expected"), [("required", 1), ("optional", 1), ("mixed", 1), ("malformed", 2)]
+)
+def test_scoped_markdown_continuations_preserve_liveness(tmp_path, capsys, outer_pipes, expected):
+    page = (FIXTURES / "openai-deprecations-by-scope.md").read_text()
+    lines = page.splitlines()
+    if outer_pipes == "optional":
+        lines = [line.removeprefix("|").removesuffix("|") for line in lines]
+    elif outer_pipes in {"mixed", "malformed"}:
+        for index, line in enumerate(lines):
+            if line.startswith("| **Jan 6, 2027** | `gpt-4o-mini-tts`"):
+                lines[index] = line.removeprefix("|") if outer_pipes == "mixed" else "**Jan 6, 2027** `gpt-4o-mini-tts`"
+                break
+    source = tmp_path / "deprecations.md"
+    source.write_text("\n".join(lines))
+    fixtures = _fixture_dir(tmp_path, openai_deprecations=source)
+    registry = _registry(tmp_path, '[models.catalog.openai]\nvoice = "gpt-4o-mini-tts"\n')
+    code, out = _run(
+        capsys,
+        "--providers",
+        "--gate",
+        "liveness",
+        "--registry",
+        str(registry),
+        "--fixture-dir",
+        str(fixtures),
+        "--today",
+        "2027-01-07",
+    )
+    assert code == expected, out
+    assert ("shut down 2027-01-06" if expected == 1 else "malformed row") in out
+
+
+@pytest.mark.parametrize("header", ["Model / system", "Affected model"])
+@pytest.mark.parametrize("outer", [True, False], ids=["outer-pipes", "optional-pipes"])
+@pytest.mark.parametrize(
+    ("position", "shape", "expected"),
+    [(0, "valid", 1), (0, "one-cell", 2), (1, "one-cell", 2), (2, "two-cells", 2)],
+)
+def test_retiring_transcription_row_cannot_disappear(tmp_path, capsys, header, outer, position, shape, expected):
+    def row(*cells):
+        inner = " | ".join(cells)
+        return f"| {inner} |" if outer else inner
+
+    data = [
+        row("Feb 26, 2027", "`whisper-1`", "`gpt-transcribe`"),
+        row("Feb 26, 2027", "`gpt-4o-mini-transcribe`", "`gpt-transcribe`"),
+    ]
+    retired = "`gpt-4o-transcribe`"
+    target = {
+        "valid": row("Feb 26, 2027", retired, "`gpt-transcribe`"),
+        "one-cell": row(retired),
+        "two-cells": row("Feb 26, 2027", retired),
+    }[shape]
+    data.insert(position, target)
+    source = tmp_path / "deprecations.md"
+    source.write_text(
+        "\n".join([row("Shutdown date", header, "Recommended replacement"), row("---", "---", "---"), *data])
+    )
+    fixtures = _fixture_dir(tmp_path, openai_deprecations=source)
+    registry = _registry(tmp_path, '[models.catalog.openai]\nvoice = "gpt-4o-transcribe"\n')
+    code, out = _run(
+        capsys,
+        "--providers",
+        "--gate",
+        "liveness",
+        "--registry",
+        str(registry),
+        "--fixture-dir",
+        str(fixtures),
+        "--today",
+        "2027-03-01",
+    )
+    assert code == expected, out
+    assert ("shut down 2027-02-26" if expected == 1 else "malformed row") in out

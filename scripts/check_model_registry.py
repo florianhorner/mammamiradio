@@ -107,8 +107,27 @@ _NEGATIVE_SOURCE = re.compile(r"^(?:no|none|not)(?:\b|[-_/])", re.IGNORECASE)
 _SEPARATOR_CELL = re.compile(r":?-{2,}:?")
 _OPENAI_PLACEHOLDERS = frozenset({"n/a", "na", "none", "null", "tbd"})
 _OPENAI_SYSTEM_LABELS = frozenset({"assistants api", "videos api"})
+_OPENAI_AFFECTED_MODEL = "affected model"
+_OPENAI_AFFECTED_FEATURE = "affected feature or endpoint"
+_OPENAI_AFFECTED_MIXED = "affected model or feature"
+_OPENAI_SCOPED_HEADERS = frozenset({_OPENAI_AFFECTED_MODEL, _OPENAI_AFFECTED_FEATURE, _OPENAI_AFFECTED_MIXED})
+_OPENAI_SCOPED_FEATURES = frozenset(
+    {
+        "gpt-5.2, gpt-5.4, and gpt-5.4 mini with eu data residency and `service_tier: fast` or `priority`",
+        "self-serve fine-tuning api and dashboard",
+        "evals api and dashboard, datasets, prompt optimizer, and graders for eval workflows",
+        "agent builder",
+    }
+)
+_OPENAI_TRAINING_ONLY = re.compile(
+    r"(?:New fine-tuning training on `(?:babbage|davinci)-002`|"
+    r"Fine-tuning on `(?:ada|babbage|curie|davinci)` Training price [^`]+)"
+)
 _OPENAI_SOURCE_HEADERS = frozenset(
     {
+        _OPENAI_AFFECTED_MODEL,
+        _OPENAI_AFFECTED_FEATURE,
+        _OPENAI_AFFECTED_MIXED,
         "model",
         "model / system",
         "model family / snapshot",
@@ -282,7 +301,12 @@ def parse_docs_date(text: str) -> dt.date | None:
 
 def _split_pipe_row(line: str) -> list[str]:
     r"""Cells of one markdown table row; `\|` inside a cell is a literal pipe."""
-    return [cell.replace("\\|", "|").strip() for cell in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+    cells = re.split(r"(?<!\\)\|", line.strip())
+    if len(cells) > 1 and not cells[-1]:
+        cells.pop()
+    if len(cells) > 1 and not cells[0]:
+        cells.pop(0)
+    return [cell.replace("\\|", "|").strip() for cell in cells]
 
 
 def _is_separator(cells: list[str]) -> bool:
@@ -293,14 +317,36 @@ def _markdown_tables(text: str) -> list[list[list[str]]]:
     """Every markdown pipe table on the page as rows of cells, header row first, separators dropped."""
     tables: list[list[list[str]]] = []
     current: list[list[str]] = []
-    for line in text.splitlines():
-        if line.strip().startswith("|"):
-            cells = _split_pipe_row(line)
-            if not _is_separator(cells):
-                current.append(cells)
-        elif current:
+    relevant = False
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        cells = _split_pipe_row(line)
+        header = [_normalize_cell(cell).lower() for cell in cells]
+        relevant_header = not _OPENAI_SCOPED_HEADERS.isdisjoint(header) or (
+            len(cells) > 1 and any("shutdown date" in cell for cell in header)
+        )
+        block_end = not stripped or stripped.startswith(("#", ">", "```", "~~~", "<table"))
+        if current and (block_end or (not relevant and len(cells) < 2)):
             tables.append(current)
             current = []
+            relevant = False
+        if block_end:
+            continue
+        if not current:
+            delimiter_follows = (
+                len(cells) > 1 and index + 1 < len(lines) and _is_separator(_split_pipe_row(lines[index + 1]))
+            )
+            if not (stripped.startswith("|") or relevant_header or delimiter_follows):
+                continue
+            relevant = relevant_header
+        if _is_separator(cells):
+            if relevant and current and (len(current) != 1 or len(cells) != len(current[0]) or not all(cells)):
+                current.append([])
+        else:
+            # A shutdown-table continuation with one cell must reach the row validator.
+            # Ending the table here would silently drop an affected ID.
+            current.append(cells)
     if current:
         tables.append(current)
     return tables
@@ -447,26 +493,67 @@ def _openai_source_ids(cell: str) -> tuple[str, ...]:
     return ()
 
 
+def _openai_scoped_ids(cell: str, header: str) -> tuple[str, ...] | None:
+    """Return IDs, an empty tuple for a documented feature-only change, or None for drift."""
+    normalized = _normalize_cell(cell)
+    if header != _OPENAI_AFFECTED_MODEL and (
+        normalized.lower() in _OPENAI_SCOPED_FEATURES or _OPENAI_TRAINING_ONLY.fullmatch(normalized)
+    ):
+        return ()
+    identifiers = _openai_source_ids(normalized)
+    if not identifiers:
+        return None
+    for code_span in _BACKTICKED.findall(normalized):
+        if any(part.strip().rstrip(".") not in identifiers for part in re.split(r"[,|]", code_span)):
+            return None
+
+    remainder = _BACKTICKED.sub("", normalized).strip(" ,;|")
+    if _BACKTICKED.search(normalized) and not (
+        not remainder
+        or remainder.startswith("Historical price $")
+        or remainder
+        in {
+            "and reusable prompt objects",
+            "(including  and , which point to this snapshot)",
+            "(base GPT models)",
+            "(Codex models)",
+        }
+    ):
+        return None
+    if header == _OPENAI_AFFECTED_MODEL and any(not _OPENAI_MODEL_ID.fullmatch(item) for item in identifiers):
+        return None
+    if header == _OPENAI_AFFECTED_FEATURE and any(not _OPENAI_ENDPOINT_ID.fullmatch(item) for item in identifiers):
+        return None
+    return identifiers
+
+
 def parse_openai_deprecations(text: str) -> dict[str, Shutdown]:
     """Announced shutdown per model ID, read from every table that has both a
     'Shutdown date' column and a model column, by that table's own header.
 
-    The page serves markdown pipe tables for text/markdown and HTML tables otherwise;
-    both shapes are read, so a change in negotiation cannot blind the check. Tables
-    without both columns (release-note tables, update logs) are ignored, so a date
-    in some other table can never stamp a model. A row whose date cell is not a
-    calendar date still counts as an announced shutdown with an unreadable date.
+    The live check uses OpenAI's Markdown tables. The parser also reads supported
+    legacy HTML tables. OpenAI's current HTML page raises SourceError, which fails
+    the liveness gate. Unrelated tables do not contribute shutdown dates. A row
+    whose date cell contains prose or an estimate still counts as an announced
+    shutdown with an unreadable date.
     """
     shutdowns: dict[str, Shutdown] = {}
     shutdown_tables = 0
+    model_scope_seen = False
     tables = _markdown_tables(text)
     if "<table" in text.lower():
         tables += _html_tables(text)
     for table in tables:
         header = [_normalize_cell(cell).lower() for cell in table[0]]
-        date_col = next((index for index, cell in enumerate(header) if "shutdown date" in cell), None)
-        if date_col is None:
+        scoped = not _OPENAI_SCOPED_HEADERS.isdisjoint(header)
+        date_cols = [index for index, cell in enumerate(header) if "shutdown date" in cell]
+        if scoped and not date_cols:
+            raise SourceError("OpenAI deprecations page: missing Shutdown date in an Affected table")
+        if scoped and len(date_cols) > 1:
+            raise SourceError("OpenAI deprecations page: ambiguous Shutdown date columns in an Affected table")
+        if not date_cols:
             continue
+        date_col = date_cols[0]
         shutdown_tables += 1
         model_cols = _openai_deprecation_source_columns(header, date_col)
         if not model_cols:
@@ -474,26 +561,37 @@ def parse_openai_deprecations(text: str) -> dict[str, Shutdown]:
         if len(model_cols) != 1:
             raise SourceError("OpenAI deprecations page: ambiguous source-model columns in a Shutdown date table")
         model_col = model_cols[0]
+        source_header = header[model_col]
+        if len(table) == 1:
+            raise SourceError("OpenAI deprecations page: no model shutdown rows in a Shutdown date table")
         table_shutdowns: dict[str, Shutdown] = {}
         for cells in table[1:]:
-            if len(cells) <= max(date_col, model_col):
+            if len(cells) != len(header):
                 raise SourceError("OpenAI deprecations page: malformed row in a Shutdown date table")
+            if scoped and not _normalize_cell(cells[date_col]).strip("* "):
+                raise SourceError("OpenAI deprecations page: empty Shutdown date in an Affected table")
             shutdown = Shutdown(date=parse_docs_date(cells[date_col]), text=cells[date_col])
-            identifiers = _openai_source_ids(cells[model_col])
-            if not identifiers:
+            identifiers = (
+                _openai_scoped_ids(cells[model_col], source_header)
+                if scoped
+                else _openai_source_ids(cells[model_col]) or None
+            )
+            if identifiers is None:
                 raise SourceError(f"OpenAI deprecations page: unparseable source-model cell {cells[model_col]!r}")
             for identifier in identifiers:
                 known = table_shutdowns.get(identifier)  # keep the earliest readable date
                 if known is None or (shutdown.date is not None and (known.date is None or shutdown.date < known.date)):
                     table_shutdowns[identifier] = shutdown
-        if not table_shutdowns:
-            raise SourceError("OpenAI deprecations page: no model shutdown rows in a Shutdown date table")
         for identifier, shutdown in table_shutdowns.items():
             known = shutdowns.get(identifier)
             if known is None or (shutdown.date is not None and (known.date is None or shutdown.date < known.date)):
                 shutdowns[identifier] = shutdown
+        if not scoped or any(_OPENAI_MODEL_ID.fullmatch(identifier) for identifier in table_shutdowns):
+            model_scope_seen = True
     if shutdown_tables == 0:
         raise SourceError("OpenAI deprecations page: no table with 'Shutdown date' and model columns found")
+    if not shutdowns or not model_scope_seen:
+        raise SourceError("OpenAI deprecations page: no model shutdown rows in a Shutdown date table")
     return shutdowns
 
 

@@ -8,6 +8,9 @@ Dates for published releases use Europe/Berlin.
 
 ## [Unreleased]
 
+- The model registry checker reads OpenAI's current shutdown tables, including
+  tables with optional outer pipes, and keeps feature-only retirements separate
+  from model shutdowns.
 - Segment icons stay visible in Windows high-contrast mode, news badges in
   the control room are easier to read on the lit cards, and a long station
   frequency now wraps inside the dedication stamp instead of being cut off.
