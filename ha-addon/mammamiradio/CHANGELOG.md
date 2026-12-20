@@ -4,6 +4,8 @@ Dates for published releases use Europe/Berlin.
 
 ## 3.2.0 - 2026-12-21
 
+![I know every word. Something something something baaaby.](https://raw.githubusercontent.com/florianhorner/mammamiradio/v3.2.0/docs/release-assets/3.2.0.webp)
+
 ### Before you update
 
 - If Jamendo is your only music source, you may hear recovery audio in the
