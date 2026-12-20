@@ -2,7 +2,7 @@
 
 Dates for published releases use Europe/Berlin.
 
-## 3.2.0 - 2026-12-20
+## 3.2.0 - 2026-12-21
 
 ### Before you update
 
