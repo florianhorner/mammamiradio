@@ -8,6 +8,9 @@ Dates for published releases use Europe/Berlin.
 
 ## [Unreleased]
 
+- OpenAI connection checks allow enough output for a short reply, avoiding false
+  connection failures caused by the previous one-token limit.
+
 ## [3.2.0] - 2026-12-21
 
 ### Before you update
