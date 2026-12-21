@@ -8,26 +8,47 @@ Dates for published releases use Europe/Berlin.
 
 ## [Unreleased]
 
-- Segment icons stay visible in Windows high-contrast mode, news badges in
-  the control room are easier to read on the lit cards, and a long station
-  frequency now wraps inside the dedication stamp instead of being cut off.
-- The control room's panels use the same lamp-lit card as the listener page,
-  turned down for small text, and every segment badge (music, banter, ad,
-  news, station id, sweeper, time check) shows an icon next to its name.
-- New station icon: a classic radio with the Italian flag across its top, in
-  the app, the browser tab and the Home Assistant add-on store. Browser tabs
-  get a simpler small radio that stays crisp at 16px.
-- The listener page's cards (schedule, dedications, about) look like a warm
-  lamp-lit bar at night, with a copper edge. The schedule shows each segment
-  as an icon and a word, the radio dial glows while the station is on air,
-  and the scrolling ticker no longer jumps when it loops.
-- Log lines carry a date and time. App, web server and add-on startup lines in
-  the Home Assistant log tab start with `YYYY-MM-DD HH:MM:SS+ZZZZ`, so you can
-  match them to what you heard on air.
-- A prepared Jamendo song nobody plays within 30 minutes no longer sets off a
-  fresh download every half hour. The station waits until music is actually
-  needed before preparing the next one, and the control room shows Jamendo on
-  standby meanwhile.
+## [3.2.0] - 2026-12-21
+
+### Before you update
+
+- On a Jamendo-only station, recovery audio may play while the next track
+  downloads after standby. An unused preparation expires after 30 minutes.
+  The control room shows **Jamendo on standby** until music is needed again
+  or you choose **Check again**.
+
+### Listening and the control room
+
+- **Air Next → Banter** can name the song listeners just heard, with the artist
+  when known.
+- Even without an AI key, an Air Next banter credit can send the song title and
+  artist to the online voice service to read aloud. An untagged local file can
+  get its title from its filename. An `Artist - Title` filename can supply both.
+
+- The player and control room use copper-edged cards. Music, host breaks,
+  ads and news have icons and labels. High-contrast mode uses system colors
+  for the icons. A long station frequency can wrap onto a second line inside
+  the dedication stamp.
+- The radio dial glows while you're playing the station on that page. The
+  scrolling ticker repeats its text in a continuous loop.
+- The station has a new tricolor radio icon in the app, the browser tab and
+  the Home Assistant add-on store.
+
+### Home Assistant
+
+- App messages in the default log format and standard web server messages
+  in the app process start with the date, time and time-zone offset.
+  Messages from the add-on's startup script also include a `[run.sh]` prefix.
+- Pending changes are collected under Unreleased in the project changelog.
+  The add-on changelog uses versioned entries.
+- The HACS integration update changes its icon and version only.
+
+### Standalone known issue
+
+- With YouTube playback enabled, a stuck download can hold up new music as
+  in 3.1.0. Set `MAMMAMIRADIO_ALLOW_YTDLP=false` and restart to avoid it.
+  This also turns off playback from the Italian charts and YouTube sources.
+  The Home Assistant add-ons are unaffected.
 
 ## [3.1.0] - 2026-12-10
 
