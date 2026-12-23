@@ -8,13 +8,14 @@
 
 ## QA Impact
 
-Classification: Player / Admin / Both / None / Deferred to release candidate
+Classification: Player / Admin / Both / None
 Reason:
 - Touched surfaces:
 - Why this QA scope is sufficient:
 QA performed:
-- Player QA: run / reused / not applicable / deferred
-- Admin QA: run / reused / not applicable / deferred
+<!-- List only QA that was run or reused. Write "not applicable" for a surface this change can't affect. -->
+- Player QA: run / reused / not applicable
+- Admin QA: run / reused / not applicable
 
 ---
 

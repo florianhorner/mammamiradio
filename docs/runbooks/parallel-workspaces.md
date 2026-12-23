@@ -76,7 +76,7 @@ bodies, or maintainer-authored issues) is the rule in the root agent guide,
 
 **Enforcement — two pattern sets, unioned.**
 
-The *baseline* lives in `florianhorner/gh-workflows` and is shared by every repo. It matches the grammatical **shape** of a violation rather than a literal phrase — a review noun near a discovery verb, a review actor mid-action, a telemetry possessive, a numeric process tally, a review-artifact heading — so a paraphrase of a banned class does not walk through. A literal-phrase list cannot do this: the previous one held a pattern for `findings raised` and still passed "Findings from review". An em-dash rule ships alongside it and is now **blocking**, not advisory (since gh-workflows v1.5; `.github/workflows/pr-body-lint.yml` pins the exact revision in use). Two carve-outs keep it from contradicting the proof gate that runs on the same body in the same invocation: a line matching `n/a —` and any checkbox line (`- [ ]` / `- [x]`) are exempt, so a `## Proof` block never trips it. Only prose em-dashes fail. Since gh-workflows#18 the baseline also ignores the two-line footer a cloud agent session appends to the very end of a PR or issue body; the same words anywhere else in a body, and in every changelog, still fail.
+The *baseline* lives in `florianhorner/gh-workflows` and is shared by every repo. It matches the grammatical **shape** of a violation rather than a literal phrase — a review noun near a discovery verb, a review actor mid-action, a telemetry possessive, a numeric process tally, a review-artifact heading — so a paraphrase of a banned class does not walk through. A literal-phrase list cannot do this: the previous one held a pattern for `findings raised` and still passed "Findings from review". An em-dash rule ships alongside it and is now **blocking**, not advisory (since gh-workflows v1.5; `.github/workflows/pr-body-lint.yml` pins the exact revision in use). Two carve-outs keep it from contradicting the proof gate that runs on the same body in the same invocation: a line matching `n/a —` and any checkbox line (`- [ ]` / `- [x]`) are exempt, so a `## Proof` block never trips it. Only prose em-dashes fail. Since gh-workflows#18 the baseline also ignores the two-line footer a cloud agent session appends to the very end of a PR or issue body; the same words anywhere else in a body, and in every changelog, still fail. `scripts/lint-patterns.sh` narrows this for this repo: a footer that links to a session fails, and only the one with the plain product link is ignored.
 
 The *project* list is `scripts/lint-patterns.sh` here (`LINT_PATTERNS`), passed to the reusable workflow as `extra_patterns`. It holds only what is specific to mammamiradio: sprint labels, cathedral vocabulary, this repo's contributor archaeology. **Overlap with the baseline is deliberate and must not be tidied away.** The three local lints below source this file *alone*, so deleting a pattern because the baseline also covers it silently drops changelog and issue coverage for it.
 
@@ -87,11 +87,12 @@ A repo may only ADD patterns. Suppressing a baseline pattern is a pull request t
 Three local lints consume `LINT_PATTERNS`:
 
 - `scripts/check-changelog-lint.sh` — runs in `quality.yml` against `CHANGELOG.md` and `ha-addon/mammamiradio/CHANGELOG.md`.
-- `scripts/check-pr-body-lint.sh` checks PR text in `pr-body-lint.yml`.
-- `scripts/check-issue-body-lint.sh` checks maintainer-authored issue bodies in
-  `issue-body-lint.yml`; it does not check outside contributors' issues.
+- `scripts/check-pr-body-lint.sh` checks PR text before you publish it.
+- `scripts/check-issue-body-lint.sh` does the same for issue bodies. Unlike CI, it also rejects the plain footer.
 
-To extend the rules, add a regex to `LINT_PATTERNS` in `scripts/lint-patterns.sh` — all three lints pick it up automatically.
+CI doesn't run the last two. `pr-body-lint.yml` and `issue-body-lint.yml` give `scripts/lint-patterns.sh` to the shared check instead. The issue check skips outside contributors' issues.
+
+To extend the rules, add a regex to `LINT_PATTERNS` in `scripts/lint-patterns.sh` — all three lints pick it up automatically. Use POSIX ERE only: no lookahead, no non-capturing groups, no `\d`, no PCRE classes. If the words are fine in an issue or a changelog, add it to `PR_BODY_PATTERNS` in the same file. Those patterns only apply when `TARGET` is `pr-body`. The local PR check sets that itself, and in CI the shared workflow sets it from the `target` input in `pr-body-lint.yml`. When you update the pin of that workflow, make sure it still sets `TARGET` and still uses `LINT_PLATFORM_FOOTER_LINE` after it has loaded our file.
 
 ## Check the write-set
 
