@@ -1394,6 +1394,9 @@
         state.currentProgressMs = 0;
         state.segmentDurationMs = 0;
         _stopProgressTicker();
+        // Clear what is on screen too: a timecode left over from the last
+        // trusted poll would otherwise freeze as if the song were still on.
+        renderProgress(0, 0);
       }
       _statusEtag = responseEtag || null;
     } catch (e) {

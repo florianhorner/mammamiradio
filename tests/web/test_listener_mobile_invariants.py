@@ -805,6 +805,28 @@ def test_listener_progress_text_cannot_outrun_its_own_duration() -> None:
     )
 
 
+def test_listener_clears_rendered_progress_when_status_withholds_it() -> None:
+    """When /status stops reporting progress, the screen must drop the old timecode.
+
+    The public status reports null progress while the station rests or when a
+    segment overstays its length. fetchStatus reset its timers in that branch
+    but left the last rendered "2:00 / 5:47" and bar width on screen, so an
+    open page kept showing a song that was no longer playing.
+    """
+    js = LISTENER_JS.read_text(encoding="utf-8")
+    branch = re.search(
+        r"state\.currentProgressMs = 0;\s*state\.segmentDurationMs = 0;\s*"
+        r"_stopProgressTicker\(\);(.*?)\n      \}",
+        js,
+        re.DOTALL,
+    )
+    assert branch, "fetchStatus no-progress branch not found in listener.js."
+    assert re.search(r"renderProgress\(\s*0\s*,\s*0\s*\)", branch.group(1)), (
+        "The no-progress branch must call renderProgress(0, 0) so the stale "
+        "timecode and bar are cleared, not just the internal timers."
+    )
+
+
 def _read_base_css() -> str:
     return _COMMENT_RE.sub("", BASE_CSS.read_text(encoding="utf-8"))
 
