@@ -4614,6 +4614,50 @@ async def test_auth_rejection_stays_visible_after_backoff_until_key_changes(conf
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["refused", "accepted"])
+async def test_in_flight_verdict_never_lands_on_a_replacement_key(config, state, outcome):
+    """A key saved while a request is in flight keeps its own verdict."""
+    from mammamiradio.hosts.scriptwriter import _generate_json_response
+
+    config.openai_api_key = "openai-key"
+    openai_client = _mock_openai_response(json.dumps({"ok": "fallback"}))
+    replacement_verdict = "valid" if outcome == "refused" else "rejected"
+
+    async def respond(**_kwargs):
+        # The operator saves a new key and its probe answers before the old
+        # request returns.
+        config.anthropic_api_key = "replacement-key"
+        state.anthropic_key_status = replacement_verdict
+        if outcome == "refused":
+            raise _anthropic_status_error(
+                anthropic.AuthenticationError, 401, message="invalid x-api-key", error_type="authentication_error"
+            )
+        accepted = MagicMock()
+        accepted.content = [MagicMock(text=json.dumps({"ok": "anthropic"}))]
+        accepted.usage = None
+        return accepted
+
+    mock_client = MagicMock()
+    mock_client.messages = MagicMock()
+    mock_client.messages.create = AsyncMock(side_effect=respond)
+
+    with (
+        patch("mammamiradio.hosts.scriptwriter._anthropic_client", None),
+        patch("mammamiradio.hosts.scriptwriter._openai_client", None),
+        patch("mammamiradio.hosts.scriptwriter.anthropic.AsyncAnthropic", MagicMock(return_value=mock_client)),
+        patch("mammamiradio.hosts.scriptwriter._get_openai_client", return_value=openai_client),
+    ):
+        await _generate_json_response(
+            prompt="p", config=config, state=state, model="claude-test", max_tokens=100, caller="banter"
+        )
+
+    assert state.anthropic_key_status == replacement_verdict
+    if outcome == "refused":
+        assert state.anthropic_disabled_until == 0.0
+        assert state.anthropic_auth_failures == 0
+
+
+@pytest.mark.asyncio
 async def test_transient_overload_health_recovers_after_backoff(config, state, monkeypatch):
     """A 429 pauses Anthropic briefly but never marks the key as refused."""
     import time as time_module

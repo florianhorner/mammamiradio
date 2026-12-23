@@ -1023,18 +1023,31 @@ def _trip_anthropic_circuit_and_fallback(
     reason: str,
     log_message: str,
     count_auth_failure: bool,
+    request_key: str | None = None,
     backoff_seconds: int = _ANTHROPIC_AUTH_BACKOFF_SECONDS,
 ) -> None:
-    """Set Anthropic block globals + session state, then log fallback or re-raise."""
+    """Set Anthropic block globals + session state, then log fallback or re-raise.
+
+    ``request_key`` is the key the failed request used. When the operator saved
+    a different key while it was in flight, only that old key is blocked and the
+    station state (which now describes the new key) is left alone.
+    """
     global _anthropic_auth_blocked_key, _anthropic_auth_blocked_until
     global _anthropic_blocked_reason, _anthropic_blocked_model, _anthropic_block_expired_logged
-    _anthropic_auth_blocked_key = config.anthropic_api_key
+    failed_key = config.anthropic_api_key if request_key is None else request_key
+    key_is_current = failed_key == config.anthropic_api_key
+    _anthropic_auth_blocked_key = failed_key
     # Concurrent model-scoped 404 and transient blocks share this one mirror;
     # last writer wins, and both bounded cooldowns self-heal.
     _anthropic_auth_blocked_until = time.time() + backoff_seconds
     _anthropic_blocked_reason = reason
     _anthropic_blocked_model = model_scope
     _anthropic_block_expired_logged = False
+    if not key_is_current:
+        if not config.openai_api_key:
+            raise exc
+        logger.warning(log_message, backoff_seconds, exc)
+        return
     state.anthropic_disabled_until = _anthropic_auth_blocked_until
     state.anthropic_last_error_at = time.time()
     state.anthropic_last_error = f"{type(exc).__name__}: {exc}"
@@ -1198,8 +1211,12 @@ async def _generate_json_response(
                     _t_anthropic = time.perf_counter()
                     _anthropic_stop_reason: str | None = None
                     _anthropic_in = _anthropic_out = 0
+                    # The key this request authenticates with. An operator can save
+                    # a replacement while it is in flight; its verdict must not
+                    # land on the new key.
+                    request_key = config.anthropic_api_key
                     try:
-                        client = _get_client(config.anthropic_api_key)
+                        client = _get_client(request_key)
                         create_kwargs: dict[str, Any] = {
                             "model": model,
                             "max_tokens": current_max_tokens,
@@ -1234,8 +1251,9 @@ async def _generate_json_response(
                         )
                         # Any answer proves the key itself is accepted, so a
                         # rejection verdict from an earlier 401 no longer holds.
-                        state.anthropic_key_status = "valid"
-                        state.anthropic_key_checked_at = time.time()
+                        if config.anthropic_api_key == request_key:
+                            state.anthropic_key_status = "valid"
+                            state.anthropic_key_checked_at = time.time()
                         if clears_current_block:
                             state.anthropic_disabled_until = 0.0
                             state.anthropic_last_error = ""
@@ -1334,6 +1352,7 @@ async def _generate_json_response(
                             _trip_anthropic_circuit_and_fallback(
                                 exc,
                                 config=config,
+                                request_key=request_key,
                                 state=state,
                                 model_scope="",
                                 reason="authentication failure",
@@ -1350,6 +1369,7 @@ async def _generate_json_response(
                             _trip_anthropic_circuit_and_fallback(
                                 exc,
                                 config=config,
+                                request_key=request_key,
                                 state=state,
                                 model_scope=transient_scope,
                                 reason="provider overloaded",
@@ -1365,6 +1385,7 @@ async def _generate_json_response(
                             _trip_anthropic_circuit_and_fallback(
                                 exc,
                                 config=config,
+                                request_key=request_key,
                                 state=state,
                                 model_scope="",
                                 reason="usage limit",
@@ -1379,6 +1400,7 @@ async def _generate_json_response(
                             _trip_anthropic_circuit_and_fallback(
                                 exc,
                                 config=config,
+                                request_key=request_key,
                                 state=state,
                                 model_scope=model,
                                 reason="non-retryable provider error",
