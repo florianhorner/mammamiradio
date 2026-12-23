@@ -12271,7 +12271,10 @@ def _public_status_payload(request: Request) -> dict:
         ):
             ha_moments = None
 
-    playback = _status_now_playback(state.now_streaming, now_ts)
+    # Nobody is listening: the producer pauses, so the last segment must not read
+    # as still playing. A stopped session has its own state and wins.
+    station_resting = bool(state.now_streaming) and not state.session_stopped and state.listeners_active <= 0
+    playback = _status_now_playback(state.now_streaming, now_ts, resting=station_resting)
     return {
         "station": config.display_station_name,
         "identity": _serialize_identity(config),
@@ -12284,6 +12287,7 @@ def _public_status_payload(request: Request) -> dict:
         "golden_path": _golden_path_status(config, state),
         "runtime_health": runtime_health,
         "session_stopped": state.session_stopped,
+        "station_resting": station_resting,
         "stream_log": [_serialize_stream_log_entry(e) for e in state.stream_log],
         "upcoming": upcoming,
         "upcoming_mode": upcoming_mode,

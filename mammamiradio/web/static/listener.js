@@ -705,10 +705,16 @@
     const trackEl = $('np-track');
     const artistEl = $('np-artist');
     const stopped = np.type === 'stopped' || (state.status && state.status.session_stopped === true);
+    // Nobody is tuned in, so the station rests on its last record. Never claim
+    // that record is still playing; this page's own playback wins over a stale poll.
+    const resting = !stopped && !state.isPlaying && state.status && state.status.station_resting === true;
 
     if (stopped) {
       trackEl.textContent = _t('np_paused', 'Fermo');
       artistEl.textContent = '';
+    } else if (resting) {
+      trackEl.textContent = _t('np_resting', 'The station is resting');
+      artistEl.textContent = _t('np_resting_hint', 'Tap Listen to pick up where we left off');
     } else if (np.type === 'music') {
       const parts = musicLabelParts(np);
       trackEl.textContent = parts.title || _t('np_on_air', 'On Air');

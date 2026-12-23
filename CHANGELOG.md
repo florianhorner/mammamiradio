@@ -10,6 +10,9 @@ Dates for published releases use Europe/Berlin.
 
 - OpenAI connection checks allow enough output for a short reply, avoiding false
   connection failures caused by the previous one-token limit.
+- When nobody is listening, the listener page says the station is resting and
+  how to start it again, instead of showing the last song as still playing.
+  Song progress no longer runs past the length of the song.
 
 ## [3.2.0] - 2026-12-21
 
