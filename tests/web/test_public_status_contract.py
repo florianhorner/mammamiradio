@@ -568,7 +568,8 @@ async def test_public_status_reads_resting_when_idle_with_a_stale_track():
 
     live_body = live.json()
     assert live_body["station_resting"] is False
-    assert live_body["current_progress_sec"] == 347.0
+    # Live but 3316 s into a 347 s track: stale timing is not reported.
+    assert live_body["current_progress_sec"] is None
     # Listeners polling with If-None-Match must see the switch back to playing.
     assert idle.headers["etag"] != live.headers["etag"]
 

@@ -865,6 +865,10 @@ def _public_now_streaming_payload(now_streaming: dict | None) -> dict:
     return payload
 
 
+# Mirrors PROGRESS_OVERSHOOT_GRACE_SEC in static/listener.js.
+STALE_PROGRESS_GRACE_SEC = 5.0
+
+
 def _status_now_playback(now_streaming: dict, now_ts: float, *, resting: bool = False) -> dict:
     """Public now-playing facts.
 
@@ -884,8 +888,11 @@ def _status_now_playback(now_streaming: dict, now_ts: float, *, resting: bool = 
     progress_sec = max(0.0, now_ts - started) if isinstance(started, int | float) and started > 0 else None
     if resting:
         progress_sec = None
-    elif progress_sec is not None and duration_sec is not None and duration_sec > 0:
-        progress_sec = min(progress_sec, duration_sec)
+    elif progress_sec is not None and duration_sec is not None and duration_sec > 0 and progress_sec > duration_sec:
+        # A small overshoot is the next segment arriving late: hold at the end.
+        # Anything beyond the grace is stale metadata, so report no timing, as
+        # the listener's own overshoot guard does.
+        progress_sec = duration_sec if progress_sec <= duration_sec + STALE_PROGRESS_GRACE_SEC else None
     return {
         "now_streaming": public_now_streaming,
         "current_progress_sec": round(progress_sec, 1) if progress_sec is not None else None,
