@@ -1347,6 +1347,14 @@ class StationState:
     starter_cycle_remaining: set[str] = field(default_factory=set, repr=False)
     starter_cycle_catalog: set[str] = field(default_factory=set, repr=False)
     starter_cycle_reserved: set[str] = field(default_factory=set, repr=False)
+    # The shuffled order of this lap, or empty while the lap follows the playlist
+    # because somebody rearranged it. The order only decides which song comes
+    # next; ``starter_cycle_remaining`` still decides which songs may play.
+    starter_lap_order: list[str] = field(default_factory=list, repr=False)
+    # The starter songs in playlist order, as loaded or as of the last time a song
+    # could be chosen. A different order now means that somebody rearranged them.
+    starter_listed_order: list[str] = field(default_factory=list, repr=False)
+    starter_last_admitted: str = field(default="", repr=False)
     music_admission_reservations: dict[str, Track] = field(default_factory=dict, repr=False)
     music_admission_changed: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     # Jamendo is eligible only after two starter/local tracks actually begin
@@ -1825,6 +1833,7 @@ class StationState:
 
     def __post_init__(self) -> None:
         self._reset_source_readiness()
+        self.starter_listed_order = self._listed_starters()
 
     def _reset_source_readiness(self) -> None:
         """Adopt load-time evidence and clear stale facts on a source revision."""
@@ -2502,6 +2511,7 @@ class StationState:
         self.playlist_source = source
         self.startup_source_error = ""
         self._reset_source_readiness()
+        self.starter_listed_order = self._listed_starters()
         self.songs_since_banter = 0
         self.songs_since_ad = 0
         self.songs_since_news = 0
@@ -2563,6 +2573,7 @@ class StationState:
         self.starter_cycle_remaining.clear()
         self.starter_cycle_catalog.clear()
         self.starter_cycle_reserved.clear()
+        self.starter_lap_order.clear()
         self.music_admission_reservations.clear()
         self.music_admission_reservations.update(retained_reservations)
         # A retained starter reservation keeps holding its cycle slot, or the
@@ -2607,6 +2618,7 @@ class StationState:
         self.playlist_revision += 1
         self.startup_source_error = ""
         self._reset_source_readiness()
+        self.starter_listed_order = self._listed_starters()
         self.music_admission_changed.set()
         self.jamendo_base_music_since_last = 0
         return True
@@ -3153,12 +3165,41 @@ class StationState:
         self.playlist.append(track)
         return track
 
+    def _listed_starters(self) -> list[str]:
+        return [track.cache_key for track in self.playlist or [] if track.source == "starter"]
+
+    def _shuffle_starter_lap(self, catalog: set[str]) -> None:
+        """Give a new lap its own order, drawn again if it matches the last one."""
+        previous = self.starter_lap_order
+        order = sorted(catalog)
+        for _ in range(8):
+            random.shuffle(order)
+            if order != previous:
+                break
+        self.starter_lap_order = order
+
     def _sync_starter_cycle(self) -> set[str]:
         """Refresh the manifest identity bag without crossing a queued boundary."""
-        catalog = {track.cache_key for track in self.playlist if track.source == "starter"}
-        if catalog != self.starter_cycle_catalog:
+        listed = self._listed_starters()
+        catalog = set(listed)
+        known = self.starter_cycle_catalog
+        remaining = self.starter_cycle_remaining
+        if catalog == known and remaining and remaining <= self.starter_cycle_reserved:
+            # The rest of this lap is already queued. If somebody rearranges the
+            # playlist now, the next lap notices it.
+            return catalog
+        before = self.starter_listed_order
+        rearranged = [key for key in listed if key in before] != [key for key in before if key in catalog]
+        self.starter_listed_order = listed
+        if rearranged:
+            # Shuffle or a drag in the control room: follow the list they see.
+            self.starter_lap_order = []
+        if catalog != known:
+            follows_playlist = rearranged or (bool(known) and not self.starter_lap_order)
             self.starter_cycle_catalog = catalog
             self.starter_cycle_remaining = set(catalog)
+            if not follows_playlist:
+                self._shuffle_starter_lap(catalog)
             # Rebuild the reserved set from the reservations that actually exist
             # rather than trimming the old one. Trimming is lossy in one
             # direction: a crate that drops a starter track forgets a live
@@ -3173,6 +3214,8 @@ class StationState:
             # A new cycle may begin only after the last reservation in the old
             # cycle actually started (commit) or was removed (rollback).
             self.starter_cycle_remaining = set(catalog)
+            if not rearranged:
+                self._shuffle_starter_lap(catalog)
         return catalog
 
     def reserve_music_admission(self, reservation_id: str, track: Track) -> bool:
@@ -3210,6 +3253,7 @@ class StationState:
         if track.source == "starter":
             self.starter_cycle_reserved.discard(track.cache_key)
             self.starter_cycle_remaining.discard(track.cache_key)
+            self.starter_last_admitted = track.cache_key
             self.jamendo_base_music_since_last += 1
         elif track.source == "local":
             self.jamendo_base_music_since_last += 1
@@ -3266,8 +3310,9 @@ class StationState:
         and with smooth energy transitions.  Falls back to progressively
         relaxed filters if the pool is too small.
 
-        A genuinely starter-only pool keeps bag order (one manifest cycle, no
-        repeats until every starter has aired). A mixed crate — locals overlaid
+        A genuinely starter-only pool plays every starter song once per lap, in an
+        order shuffled for that lap. After an operator rearranges the playlist,
+        the lap follows the playlist instead. A mixed crate — locals overlaid
         on the starter bag — uses the weighted selector, with local files as
         the base whenever they are present. ``restrict_to_source`` narrows the
         pool for recovery callers that must stay on one source.
@@ -3320,18 +3365,20 @@ class StationState:
                         "Starter cycle is waiting for queued tracks to begin playback"
                     )
                 raise RuntimeError("Playlist has no eligible tracks in the current starter cycle")
-            # Strict bag order applies only to a genuinely starter-only pool.
+            # The lap order applies only to a genuinely starter-only pool.
             # A mixed local+starter rotation must reach the weighted selector
             # below so local files can receive their x2 base-weight lift.
             starter_only_pool = all(track.source == "starter" for track in pool)
             if starter_only_pool:
-                # Startup supplied one manifest-digest-pinned bag cycle in
-                # playlist order. Honor that order; reserve after queue
-                # admission and consume only at playback start, so a render
-                # failure retries rather than skipping an entry.
-                for starter_track in self.playlist:
-                    if starter_track in pool and starter_track.source == "starter":
-                        return starter_track
+                # Honor this lap's order; reserve after queue admission and
+                # consume only at playback start, so a render failure retries
+                # rather than skipping an entry.
+                order = self.starter_lap_order or self.starter_listed_order
+                ready = sorted(pool, key=lambda track: order.index(track.cache_key))
+                # The song that just played waits, so that no lap opens with it.
+                if len(ready) > 1 and ready[0].cache_key == self.starter_last_admitted:
+                    return ready[1]
+                return ready[0]
 
         # Build all filter/weight data in a single pass over played_tracks.
         # Each track is visited once; sets and counters are accumulated per-index.

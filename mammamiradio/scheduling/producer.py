@@ -8469,7 +8469,7 @@ async def _run_producer_inner(
                             submission_guard=_home_submission_guard,
                         )
                         # The stock bulletin never refers to the preceding song.
-                        if text == _sw._news_flash_fallback(config):
+                        if _sw.is_stock_news_flash(text):
                             predecessor_epoch = None
                         _gen_ok = True
                     finally:
