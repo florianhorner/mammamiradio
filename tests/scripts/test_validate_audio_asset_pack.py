@@ -2987,8 +2987,9 @@ def _validation_errors(pack_dir: Path) -> list[str]:
         (None, None, "undocumented decoded-audio correlation", "_maximum_native_correlation_in_region"),
         ("CORRELATION_MAX_LANDMARK_POSTINGS", 1, "landmark-event/posting budget exceeded", "_landmark_postings_task"),
         ("CORRELATION_MAX_LANDMARK_JOINS", 1, "landmark-join budget exceeded", "_landmark_join_task"),
+        ("CORRELATION_MAX_LANDMARK_LAGS", 1, "landmark-lag budget exceeded", "_landmark_regions_task"),
     ],
-    ids=["match", "posting-budget", "join-budget"],
+    ids=["match", "posting-budget", "join-budget", "lag-budget"],
 )
 def test_parallel_overlap_check_reports_exactly_what_the_sequential_check_reports(
     tmp_path: Path,
@@ -3039,14 +3040,20 @@ def test_parallel_overlap_check_reports_exactly_what_the_sequential_check_report
 
     original_map = validator._parallel_map
     parallel_runs: list[str] = []
+    region_tasks: list[int] = []
 
     def spy(function: object, task_args: list[tuple[object, ...]], **kwargs: object) -> object:
         result = original_map(function, task_args, **kwargs)  # type: ignore[arg-type]
         if result is not None:
             parallel_runs.append(getattr(function, "__name__", ""))
+            if getattr(function, "__name__", "") == "_landmark_regions_task":
+                region_tasks.append(len(task_args))
         return result
 
     monkeypatch.setattr(validator, "CORRELATION_PARALLEL_MIN_TASKS", 1)
+    # Two pairs per region batch: a budget tripped by the first pair must stop
+    # the region work after that batch, as the sequential check stops.
+    monkeypatch.setattr(validator, "CORRELATION_PARALLEL_REGIONS_BATCH", 2)
     monkeypatch.setattr(validator, "_parallel_map", spy)
     # Exercise the worker pool even on a one-core runner.
     monkeypatch.setattr(validator.os, "cpu_count", lambda: 4)
@@ -3055,3 +3062,5 @@ def test_parallel_overlap_check_reports_exactly_what_the_sequential_check_report
     assert parallel_step in parallel_runs, parallel_runs
     assert any(expected in error for error in sequential), sequential
     assert parallel == sequential
+    if budget_name == "CORRELATION_MAX_LANDMARK_LAGS":
+        assert region_tasks == [2], region_tasks

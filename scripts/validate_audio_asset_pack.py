@@ -115,6 +115,10 @@ CORRELATION_PARALLEL_MAX_WORKERS = 4
 # Landmark postings are built this many channels at a time, which bounds how far
 # one parallel batch can run past the global posting budget.
 CORRELATION_PARALLEL_POSTINGS_BATCH = 8
+# Landmark regions are computed this many pairs at a time, just ahead of the
+# planning loop, so a pack that trips a cumulative budget stops computing within
+# one batch instead of holding every admitted pair's regions in memory.
+CORRELATION_PARALLEL_REGIONS_BATCH = 32
 LAYER_ROLES = frozenset({"foreground", "texture"})
 STARTUP_SYNTH_TAGS = frozenset({"synth", "synthesizer", "electric-piano", "e-piano", "epiano", "rhodes"})
 STARTUP_SYNTH_FORBIDDEN_TERMS = frozenset({"brass", "trumpet"})
@@ -2514,31 +2518,40 @@ def _validate_perceptual_overlaps(
         for first, second, first_label, second_label, _first_samples, _second_samples in channel_pairs
     ]
     pair_joins = _parallel_map(_landmark_join_task, pair_landmarks)
-    pair_regions: list[Any] | None = None
+    # Materialize lags only for pairs the sequential join budget admits.
+    admitted = 0
     if pair_joins is not None:
-        # Materialize lags only for pairs the sequential join budget admits.
-        admitted = 0
         running_joins = 0
         for joins in pair_joins:
             running_joins += joins
             if running_joins > CORRELATION_MAX_LANDMARK_JOINS:
                 break
             admitted += 1
-        admitted_regions = _parallel_map(
-            _landmark_regions_task,
-            [
-                (first_index, second_index, len(pair[4]), len(pair[5]))
-                for (first_index, second_index), pair in zip(
-                    pair_landmarks[:admitted], channel_pairs[:admitted], strict=True
-                )
-            ],
-        )
-        if admitted_regions is not None:
-            pair_regions = admitted_regions
+    batch_regions: list[Any] = []
     landmark_plans: list[CorrelationPairPlan] = []
     for pair_index, (first, second, first_label, second_label, first_samples, second_samples) in enumerate(
         channel_pairs
     ):
+        batch_offset = pair_index % CORRELATION_PARALLEL_REGIONS_BATCH
+        if batch_offset == 0:
+            # Computed only when the planning loop reaches the batch, so every
+            # cumulative budget the loop enforces still stops the work early.
+            batch_end = min(admitted, pair_index + CORRELATION_PARALLEL_REGIONS_BATCH)
+            batch_regions = (
+                _parallel_map(
+                    _landmark_regions_task,
+                    [
+                        (first_index, second_index, len(pair[4]), len(pair[5]))
+                        for (first_index, second_index), pair in zip(
+                            pair_landmarks[pair_index:batch_end],
+                            channel_pairs[pair_index:batch_end],
+                            strict=True,
+                        )
+                    ],
+                    min_tasks=2 if admitted >= CORRELATION_PARALLEL_MIN_TASKS else admitted + 1,
+                )
+                or []
+            )
         plan = _plan_correlation_channel_pair(
             first,
             second,
@@ -2555,9 +2568,7 @@ def _validate_perceptual_overlaps(
             use_signatures=False,
             use_landmarks=True,
             precomputed_joins=pair_joins[pair_index] if pair_joins is not None else None,
-            precomputed_regions=(
-                pair_regions[pair_index] if pair_regions is not None and pair_index < len(pair_regions) else None
-            ),
+            precomputed_regions=batch_regions[batch_offset] if batch_offset < len(batch_regions) else None,
         )
         if plan is None:
             if errors:
