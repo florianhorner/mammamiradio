@@ -155,7 +155,9 @@ pre_push() {
     echo "secret-scan: gitleaks not installed, skipping the pre-push scan" >&2
     exit 0
   fi
-  while read -r _local_ref local_sha _remote_ref remote_sha; do
+  while read -r line; do
+    # The source can contain spaces (git push origin ':/some words:refs/heads/x'), so split from the right.
+    remote_sha=${line##* }; line=${line% *}; line=${line% *}; local_sha=${line##* }
     is_zero "$local_sha" && continue
     if ! is_zero "$remote_sha" && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
       range="$remote_sha..$local_sha"
