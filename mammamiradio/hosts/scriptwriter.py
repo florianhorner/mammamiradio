@@ -4244,6 +4244,9 @@ Return JSON:
         return (host, *fallback)
 
 
+_MAX_AD_PAUSE_SECONDS = 3.0
+
+
 async def write_ad(
     brand: AdBrand,
     voices: dict[str, AdVoice],
@@ -4490,12 +4493,26 @@ Return JSON:
 
         parts = []
         for p in data.get("parts", []):
+            part_type = p.get("type", "voice")
+            duration = p.get("duration", 0.0)
+            if part_type == "pause":
+                try:
+                    duration = float(duration)
+                except (TypeError, ValueError, OverflowError):
+                    duration = 0.0
+                if not math.isfinite(duration):
+                    duration = 0.0
+                elif duration > _MAX_AD_PAUSE_SECONDS:
+                    logger.warning(
+                        "Clamped ad pause for %s from %ss to %ss", brand.name, duration, _MAX_AD_PAUSE_SECONDS
+                    )
+                    duration = _MAX_AD_PAUSE_SECONDS
             parts.append(
                 AdPart(
-                    type=p.get("type", "voice"),
+                    type=part_type,
                     text=sanitize_spoken_station_name(p.get("text", ""), config.display_station_name),
                     sfx=p.get("sfx", ""),
-                    duration=p.get("duration", 0.0),
+                    duration=duration,
                     role=_resolve_ad_role(p.get("role", ""), voices),
                     environment=p.get("environment", ""),
                 )

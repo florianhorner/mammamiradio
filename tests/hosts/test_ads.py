@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import copy
+import json
 import shutil
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 
@@ -275,6 +278,80 @@ def test_campaign_recipe_overrides_brand_recipe_and_retains_legacy_recovery_pale
     assert sonic.is_recipe_driven is True
     assert sonic.sonic_signature == "chime+whoosh"
     assert sonic.transition_motif == "chime"
+
+
+async def _write_ad_with_pause(monkeypatch, recipe_id, duration):
+    from mammamiradio.core.config import load_config
+    from mammamiradio.hosts import scriptwriter
+
+    config = load_config()
+    config.anthropic_api_key = "pause-test"
+    config.openai_api_key = ""
+    raw = json.dumps(
+        {"parts": [{"type": "voice", "text": "Buy it today.", "duration": 45}, {"type": "pause", "duration": duration}]}
+    )
+    response = SimpleNamespace(content=[SimpleNamespace(type="text", text=raw)])
+    client = Mock()
+    client.with_options.return_value.messages.create = AsyncMock(return_value=response)
+    monkeypatch.setattr(scriptwriter, "_get_client", lambda key: client)
+    voices = {"default": AdVoice(name="Announcer", voice="test", style="warm")}
+    script = await scriptwriter.write_ad(
+        AdBrand(name="Test", tagline="Buy it today."),
+        voices,
+        StationState(),
+        config,
+        sonic=SonicWorld(recipe_id=recipe_id),
+        require_generated=True,
+    )
+    return script, voices
+
+
+@pytest.mark.parametrize("recipe_id", ["", "stadium_win"], ids=["legacy", "recipe"])
+@pytest.mark.parametrize(
+    "duration, parsed, clamped",
+    [
+        (45, 3.0, True),
+        ("45", 3.0, True),
+        (3.0, 3.0, False),
+        (0.4, 0.4, False),
+        (0, 0.0, False),
+        (-1, -1.0, False),
+        (None, 0.0, False),
+        ("invalid", 0.0, False),
+        (float("nan"), 0.0, False),
+        (float("inf"), 0.0, False),
+        pytest.param(10**400, 0.0, False, id="overflow"),
+    ],
+)
+async def test_parse_generated_ad_pause(monkeypatch, caplog, recipe_id, duration, parsed, clamped):
+    script, _ = await _write_ad_with_pause(monkeypatch, recipe_id, duration)
+
+    assert [p.duration for p in script.parts if p.type == "pause"] == [parsed]
+    assert [p.duration for p in script.parts if p.type == "voice"] == [45]
+    messages = [message for message in caplog.messages if "Clamped ad pause" in message]
+    assert messages == (["Clamped ad pause for Test from 45.0s to 3.0s"] if clamped else [])
+
+
+@pytest.mark.requires_ffmpeg
+@pytest.mark.parametrize("recipe_id", ["", "stadium_win"], ids=["legacy", "recipe"])
+@pytest.mark.parametrize("duration, rendered", [(45, 3.0), (3.0, 3.0), (0.4, 0.4), (0, 0.5), (-1, 0.5)])
+async def test_generated_ad_pause_duration(tmp_path, monkeypatch, caplog, recipe_id, duration, rendered):
+    from mammamiradio.audio import tts
+    from mammamiradio.audio.imaging import ResolvedAdRecipe
+    from mammamiradio.audio.normalizer import generate_tone
+
+    script, voices = await _write_ad_with_pause(monkeypatch, recipe_id, duration)
+
+    monkeypatch.setattr(tts, "synthesize", AsyncMock(side_effect=lambda text, voice, path, **kw: generate_tone(path)))
+    silence = Mock(wraps=tts.generate_silence)
+    monkeypatch.setattr(tts, "generate_silence", silence)
+    recipe = ResolvedAdRecipe(recipe_id, None, 0.0, ()) if recipe_id else None
+    await tts.synthesize_ad(script, voices, tmp_path, recipe=recipe)
+
+    silence.assert_called_once_with(ANY, rendered)
+    assert [p.duration for p in script.parts if p.type == "pause"] == [min(duration, 3.0)]
+    assert [p.duration for p in script.parts if p.type == "voice"] == [45]
+    assert ("Clamped ad pause" in caplog.text) == (duration > 3.0)
 
 
 def test_recipe_driven_ad_strips_llm_sfx_before_audio_rendering():

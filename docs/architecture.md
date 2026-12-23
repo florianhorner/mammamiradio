@@ -317,6 +317,12 @@ always remains best-effort and never blocks or delays audio.
   - takes bumpers, SFX, and beds from the imaging pack (SFX from a configured `[ads].sfx_dir` first) and synthesizes them when missing
   - records per-spot campaign history (format, sonic signature, summary) for format rotation and campaign arc continuity
 
+For both recipe and legacy ads, the script parser caps each generated pause at
+`_MAX_AD_PAUSE_SECONDS` (3.0 seconds). If the duration is missing, cannot be
+converted to a finite number, or is zero or negative, the renderer inserts a
+0.5-second pause instead. These durations apply to the pause itself, not to the
+total quiet time between spoken lines.
+
 ### Exact-once music-to-speech handoffs
 
 When a generated banter, impossible moment, news flash, or ad intro follows a
