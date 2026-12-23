@@ -713,7 +713,7 @@ def _serialize_track(track: Track, *, preferences: object | None = None) -> dict
 def _public_starter_catalog() -> list[dict[str, object]]:
     """Return only release-ready manifest facts for the listener credits dialog."""
     try:
-        from mammamiradio.media.starter import load_starter_catalog
+        from mammamiradio.media.starter import load_starter_catalog, starter_air_window
 
         catalog = load_starter_catalog(require_complete=True)
     except (OSError, ValueError, RuntimeError):
@@ -727,6 +727,7 @@ def _public_starter_catalog() -> list[dict[str, object]]:
             "license_url": entry.license_url,
             "official_piece_url": entry.official_piece_url,
             "modification_notice": entry.modification_notice,
+            **({"silence_skipped": True} if starter_air_window(entry.path) else {}),
         }
         for entry in catalog.entries
     ]
