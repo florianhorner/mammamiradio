@@ -149,6 +149,20 @@ def test_admin_maps_internal_jamendo_states_to_five_visible_states() -> None:
     assert "Jamendo is off. This track will finish and then be deleted." in block
 
 
+def test_credits_mark_a_shortened_song_in_both_places() -> None:
+    js = LISTENER_JS.read_text(encoding="utf-8")
+    current = js[js.index("function renderCurrentCredit") : js.index("function appendSilenceSkippedNotice")]
+    collection = js[js.index("function renderStarterCatalog") : js.index("function openMusicCredits")]
+    helper = js[js.index("function appendSilenceSkippedNotice") : js.index("function catalogAttribution")]
+
+    assert "if (attribution.basis === 'bundled_manifest') {" in current
+    assert ".find((entry) => entry && entry.official_piece_url === attribution.source_url);" in current
+    assert "appendSilenceSkippedNotice(container, item, 'p')" in current
+    assert "appendSilenceSkippedNotice(row, item, 'span')" in collection
+    assert "if (!item || item.silence_skipped !== true) return;" in helper
+    assert "'silence_skipped_notice'" in helper
+
+
 def test_admin_derives_starter_readiness_from_verified_catalog() -> None:
     html = ADMIN_HTML.read_text(encoding="utf-8")
     block = _function_block(html, "renderStarterCatalogStatus")

@@ -228,7 +228,8 @@ async def check_provider_keys(
                         headers=openai_headers,
                         payload={
                             "model": _m,
-                            "max_completion_tokens": 1,
+                            # The budget includes reasoning tokens, not just the short reply.
+                            "max_completion_tokens": 256,
                             "messages": [{"role": "user", "content": "Reply ok."}],
                         },
                     )

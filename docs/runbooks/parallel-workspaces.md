@@ -148,7 +148,7 @@ pin. A failed refresh blocks the Edge verdict.
 
 Lanes are keyed on what the automation itself emits — the bot flag, and the
 `edge-release/*` branch `cut-edge-release.sh` pushes, and the Dependabot author
-login — never on the PR title. Non-feature lanes use their own merge paths and
+login — never on the PR title. Non-feature lanes are not part of this queue and
 are exempt from the shared feature-head gates.
 
 PRs are ordered by creation time. The JSON field `fifo_key_source` identifies
@@ -173,7 +173,7 @@ hands entirely and stalls the head, for when you mean to merge it through the ma
 | `BLOCKED_YOU` | `hold` or `manual-land` label |
 | `BLOCKED_HEAD` | Head object could not be fetched; gates cannot be evaluated |
 | `SKIPPED` | `skip-queue` label or non-main base — out of head contention |
-| `EXEMPT` | Bot, Dependabot or edge lane; keeps its own merge path |
+| `EXEMPT` | Bot, Dependabot or edge lane; not part of this queue |
 | `OPEN` | Draft |
 
 **Turning it off.** Delete `.github/land-queue.enabled` (a one-line PR, with an
@@ -204,11 +204,14 @@ behind by hand, one at a time, as before.
 
 What it considers: open, non-draft PRs into `main` with auto-merge armed,
 opened by a person, without `hold`, `manual-land` or `skip-queue`, oldest
-first. It waits while one of them is up to date and its required checks are
+first. A PR opened by `capy-ai[bot]` counts too, but only if a person armed it:
+if a bot armed it, or GitHub does not say who did, the train leaves it alone.
+It waits while one of them is up to date and its required checks are
 running (or GitHub is landing it). It skips, and lists in the run summary, a PR
 that has a conflict, a red required check, or is green but blocked on review
 threads: only its owner can move those, and they must not hold up the rest.
-Bot, Dependabot, `edge-release/*` and fork PRs keep their own merge path.
+All other bot PRs (Dependabot included), `edge-release/*` and fork PRs keep
+their own merge path.
 During a release freeze (the Dependabot auto-merge workflow is disabled, see
 [Dependabot](#dependabot)) the train updates nothing until the thaw. Right
 before it writes, it reads the PR again and stops if the PR changed, gained a

@@ -915,7 +915,7 @@ Two features create the illusion of a live radio studio:
 
 ### Clip sharing
 
-`POST /api/clip` can publish only one complete bundled starter track whose path, hash, identity, and attribution still match the canonical manifest. The playback loop records that snapshot only after a clean full-track send; the endpoint revalidates the package file before copying it into `{cache_dir}/clips/`. Jamendo, local, mixed, partial, unknown, ad, and banter windows fail closed with `403 music_share_unavailable`; none of their bytes can enter the public clip store. Eligible clips are served without auth at `GET /clips/{id}.mp3` and auto-expire after 24 hours. Per-IP rate limiting (1 clip per 10 seconds, rolled back when no eligible starter window exists) and a 50-clip disk cap prevent abuse. The listener maps the structured failure code to actionable copy. The one path by which host or ad audio becomes publicly servable is an operator-initiated keepsake (below), which writes to a different directory, is voice-only and music-tail-refused, and carries no TTL.
+`POST /api/clip` can publish only one complete bundled starter track whose path, hash, identity, and attribution still match the canonical manifest. The playback loop records that snapshot only after a clean full-track send, or a clean send of the whole air window for a shortened track; the endpoint revalidates the package file before copying all of it into `{cache_dir}/clips/`. Jamendo, local, mixed, partial, unknown, ad, and banter windows fail closed with `403 music_share_unavailable`; none of their bytes can enter the public clip store. Eligible clips are served without auth at `GET /clips/{id}.mp3` and auto-expire after 24 hours. Per-IP rate limiting (1 clip per 10 seconds, rolled back when no eligible starter window exists) and a 50-clip disk cap prevent abuse. The listener maps the structured failure code to actionable copy. The one path by which host or ad audio becomes publicly servable is an operator-initiated keepsake (below), which writes to a different directory, is voice-only and music-tail-refused, and carries no TTL.
 
 ### Keepsakes
 
@@ -1055,6 +1055,13 @@ durable base; Jamendo is deliberately outside this function:
    They play directly without normalization and complete one full cycle before a
    starter repeat. A release fails unless the exact 12 tracks, at least 45 minutes,
    complete human audition evidence, and no more than 75 MiB pass media proof.
+   The files stay byte-for-byte as approved. `assets/starter/air_window.json`,
+   keyed by the derivative hash, can name the part of a file that airs; today it
+   has one row, which leaves out about 30 seconds of silence at the end of
+   "Smallest - Stories". The playback loop airs only the whole frames inside that
+   window and counts its end as a complete play. A file without a valid window
+   plays in full. `/public-status` marks a song with a window as
+   `silence_skipped`, and the music credits then say it is shortened.
 
 Two optional expansions sit outside that base:
 
