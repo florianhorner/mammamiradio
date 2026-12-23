@@ -4655,6 +4655,22 @@ async def test_in_flight_verdict_never_lands_on_a_replacement_key(config, state,
     if outcome == "refused":
         assert state.anthropic_disabled_until == 0.0
         assert state.anthropic_auth_failures == 0
+        # The next call with the replacement key must not reset its verdict
+        # because of the old key's failure.
+        failing = MagicMock()
+        failing.messages = MagicMock()
+        failing.messages.create = AsyncMock(side_effect=ConnectionError("network down"))
+        with (
+            patch("mammamiradio.hosts.scriptwriter._anthropic_client", None),
+            patch("mammamiradio.hosts.scriptwriter._openai_client", None),
+            patch("mammamiradio.hosts.scriptwriter.anthropic.AsyncAnthropic", MagicMock(return_value=failing)),
+            patch("mammamiradio.hosts.scriptwriter._get_openai_client", return_value=openai_client),
+        ):
+            state.anthropic_key_status = "rejected"
+            await _generate_json_response(
+                prompt="p", config=config, state=state, model="claude-test", max_tokens=100, caller="banter"
+            )
+        assert state.anthropic_key_status == "rejected"
 
 
 @pytest.mark.asyncio

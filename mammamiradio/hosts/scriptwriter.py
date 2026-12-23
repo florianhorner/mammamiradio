@@ -1029,13 +1029,20 @@ def _trip_anthropic_circuit_and_fallback(
     """Set Anthropic block globals + session state, then log fallback or re-raise.
 
     ``request_key`` is the key the failed request used. When the operator saved
-    a different key while it was in flight, only that old key is blocked and the
-    station state (which now describes the new key) is left alone.
+    a different key while it was in flight, nothing is blocked and the station
+    state (which now describes the new key) is left alone.
     """
     global _anthropic_auth_blocked_key, _anthropic_auth_blocked_until
     global _anthropic_blocked_reason, _anthropic_blocked_model, _anthropic_block_expired_logged
     failed_key = config.anthropic_api_key if request_key is None else request_key
-    key_is_current = failed_key == config.anthropic_api_key
+    if failed_key != config.anthropic_api_key:
+        # The key was replaced while this request was in flight. Its failure says
+        # nothing about the new key, whose verdict _apply_live_credentials and the
+        # key probe own, so leave the block and the station state untouched.
+        if not config.openai_api_key:
+            raise exc
+        logger.warning(log_message, backoff_seconds, exc)
+        return
     _anthropic_auth_blocked_key = failed_key
     # Concurrent model-scoped 404 and transient blocks share this one mirror;
     # last writer wins, and both bounded cooldowns self-heal.
@@ -1043,11 +1050,6 @@ def _trip_anthropic_circuit_and_fallback(
     _anthropic_blocked_reason = reason
     _anthropic_blocked_model = model_scope
     _anthropic_block_expired_logged = False
-    if not key_is_current:
-        if not config.openai_api_key:
-            raise exc
-        logger.warning(log_message, backoff_seconds, exc)
-        return
     state.anthropic_disabled_until = _anthropic_auth_blocked_until
     state.anthropic_last_error_at = time.time()
     state.anthropic_last_error = f"{type(exc).__name__}: {exc}"
@@ -1143,11 +1145,6 @@ async def _generate_json_response(
             reset_provider_backoff()
             state.anthropic_disabled_until = 0.0
             state.anthropic_last_error = ""
-            # A rejection verdict belonged to the old key; the new one is unknown
-            # until it answers (or the key probe re-checks it).
-            if state.anthropic_key_status == "rejected":
-                state.anthropic_key_status = "unverified"
-                state.anthropic_key_checked_at = 0.0
 
         block_applies_to_model = not _anthropic_blocked_model or _anthropic_blocked_model == model
         blocked = (
