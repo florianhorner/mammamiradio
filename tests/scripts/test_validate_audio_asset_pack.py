@@ -9,6 +9,7 @@ import math
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -2969,3 +2970,86 @@ def test_startup_synth_requires_asset_and_source_semantics_and_rejects_tag_relab
     source["title"] = "Yamaha Rhodes electric piano"
     _write_manifest(pack_dir, payload)
     validator.validate_audio_asset_pack(pack_dir)
+
+
+def _validation_errors(pack_dir: Path) -> list[str]:
+    try:
+        validator.validate_audio_asset_pack(pack_dir)
+    except validator.AudioAssetPackValidationError as exc:
+        return list(exc.errors)
+    return []
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="parallel overlap checks fork only on Linux")
+@pytest.mark.parametrize(
+    ("budget_name", "budget", "expected", "parallel_step"),
+    [
+        (None, None, "undocumented decoded-audio correlation", "_maximum_native_correlation_in_region"),
+        ("CORRELATION_MAX_LANDMARK_POSTINGS", 1, "landmark-event/posting budget exceeded", "_landmark_postings_task"),
+        ("CORRELATION_MAX_LANDMARK_JOINS", 1, "landmark-join budget exceeded", "_landmark_join_task"),
+    ],
+    ids=["match", "posting-budget", "join-budget"],
+)
+def test_parallel_overlap_check_reports_exactly_what_the_sequential_check_reports(
+    tmp_path: Path,
+    fake_probe: None,
+    monkeypatch: pytest.MonkeyPatch,
+    budget_name: str | None,
+    budget: int | None,
+    expected: str,
+    parallel_step: str,
+) -> None:
+    pack_dir = tmp_path / "pack"
+    pack_dir.mkdir()
+    payload = _manifest(pack_dir)
+    sources = payload["sources"]
+    assets = payload["assets"]
+    assert isinstance(sources, list)
+    assert isinstance(assets, list)
+    sources.extend(
+        [
+            _source("rhodes_one", source_sha256="b" * 64, tags=["rhodes"]),
+            _source("rhodes_two", source_sha256="c" * 64, tags=["electric-piano"]),
+        ]
+    )
+    assets.extend(
+        [
+            _asset(pack_dir, "identity.one", "core/one.mp3", ["rhodes_one"], kind="identity"),
+            _asset(pack_dir, "identity.two", "core/two.mp3", ["rhodes_two"], kind="identity"),
+        ]
+    )
+    _enable_quality_contract(payload)
+    _write_manifest(pack_dir, payload)
+    samples = _pcm_samples(validator._correlation_window_samples() + 1_000)
+    decoded = {"one.mp3": samples, "two.mp3": [0, *samples[:-1]]}
+
+    def decode(path: Path) -> object:
+        # Distinct L/R channels give every phase enough independent tasks.
+        mono = decoded[path.name]
+        return validator.DecodedAudio(
+            left=array.array("h", mono), right=array.array("h", [-value for value in reversed(mono)])
+        )
+
+    monkeypatch.setattr(validator, "_decode_audio", decode)
+    if budget_name is not None:
+        monkeypatch.setattr(validator, budget_name, budget)
+
+    monkeypatch.setattr(validator, "CORRELATION_PARALLEL_MIN_TASKS", 10**9)
+    sequential = _validation_errors(pack_dir)
+
+    original_map = validator._parallel_map
+    parallel_runs: list[str] = []
+
+    def spy(function: object, task_args: list[tuple[object, ...]]) -> object:
+        result = original_map(function, task_args)  # type: ignore[arg-type]
+        if result is not None:
+            parallel_runs.append(getattr(function, "__name__", ""))
+        return result
+
+    monkeypatch.setattr(validator, "CORRELATION_PARALLEL_MIN_TASKS", 1)
+    monkeypatch.setattr(validator, "_parallel_map", spy)
+    parallel = _validation_errors(pack_dir)
+
+    assert parallel_step in parallel_runs, parallel_runs
+    assert any(expected in error for error in sequential), sequential
+    assert parallel == sequential
