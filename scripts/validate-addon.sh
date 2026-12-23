@@ -645,20 +645,22 @@ echo "3. Options contract"
 OPTIONS_KEYS=$(sed -n '/^options:/,/^[^ ]/p' ha-addon/mammamiradio/config.yaml | grep -E '^[[:space:]]+[[:alnum:]_]+:' | awk -F: '{print $1}' | tr -d ' ')
 SCHEMA_KEYS=$(sed -n '/^schema:/,/^[^ ]/p' ha-addon/mammamiradio/config.yaml | grep -E '^[[:space:]]+[[:alnum:]_]+:' | awk -F: '{print $1}' | tr -d ' ')
 FILTERED_SCHEMA_KEYS=$(for key in $SCHEMA_KEYS; do
-    if printf '%s\n' "$OPTIONS_KEYS" | grep -qx "$key"; then
+    if grep -Fqx -- "$key" <<< "$OPTIONS_KEYS"; then
         echo "$key"
     fi
 done)
 OPTIONS_ONLY=""
 for key in $OPTIONS_KEYS; do
-    if ! printf '%s\n' "$SCHEMA_KEYS" | grep -qx "$key"; then
+    if ! grep -Fqx -- "$key" <<< "$SCHEMA_KEYS"; then
         OPTIONS_ONLY="$OPTIONS_ONLY $key"
     fi
 done
 REQUIRED_SCHEMA_ONLY=""
 for key in $SCHEMA_KEYS; do
-    if ! printf '%s\n' "$OPTIONS_KEYS" | grep -qx "$key"; then
-        schema_type=$(sed -n '/^schema:/,/^[^ ]/p' ha-addon/mammamiradio/config.yaml | awk -F: -v key="$key" '$1 ~ "^[[:space:]]+" key "$" {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}')
+    if ! grep -Fqx -- "$key" <<< "$OPTIONS_KEYS"; then
+        schema_type=$(sed -n '/^schema:/,/^[^ ]/p' ha-addon/mammamiradio/config.yaml | awk -F: -v key="$key" '
+            !found && $1 ~ "^[[:space:]]+" key "$" {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; found=1}
+        ')
         case "$schema_type" in
             *\?) ;;
             *) REQUIRED_SCHEMA_ONLY="$REQUIRED_SCHEMA_ONLY $key" ;;
