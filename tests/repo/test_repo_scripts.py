@@ -1526,8 +1526,23 @@ def _create_validate_addon_repo(
     broken_dotvenv_python: bool = False,
     web_module: str = "mammamiradio/web/pages.py",
 ) -> dict[str, str]:
-    _init_git_repo(tmp_path)
-    _run(["git", "remote", "add", "origin", "https://github.com/florianhorner/fakeitaliradio.git"], cwd=tmp_path)
+    env = os.environ.copy()
+    for selector in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
+        env.pop(selector, None)
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="")
+    _run(["git", "init", "-q"], cwd=tmp_path, env=env).check_returncode()
+    root = _run(["git", "rev-parse", "--show-toplevel"], cwd=tmp_path, env=env)
+    root.check_returncode()
+    assert root.stdout == f"{tmp_path.resolve()}\n"
+
+    origin = "https://github.com/florianhorner/fakeitaliradio.git"
+    _run(["git", "remote", "add", "origin", origin], cwd=tmp_path, env=env).check_returncode()
+    stored = _run(["git", "config", "--local", "--get-all", "remote.origin.url"], cwd=tmp_path, env=env)
+    stored.check_returncode()
+    assert stored.stdout == f"{origin}\n"
+    effective = _run(["git", "remote", "get-url", "origin"], cwd=tmp_path, env=env)
+    effective.check_returncode()
+    assert effective.stdout == f"{origin}\n"
 
     _write(
         tmp_path / "ha-addon/mammamiradio/config.yaml",
@@ -1665,9 +1680,27 @@ fallback_output_per_million = 75.0
     _write(bin_dir / "gh", "#!/usr/bin/env sh\nexit 1\n")
     os.chmod(bin_dir / "gh", 0o755)
 
-    env = os.environ.copy()
     env["PATH"] = f"{bin_dir}:{Path(sys.executable).parent}:{env['PATH']}"
     return env
+
+
+@pytest.mark.parametrize("selector", ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"])
+def test_validate_addon_keeps_git_inside_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selector: str
+) -> None:
+    caller = tmp_path / "caller"
+    caller.mkdir()
+    fixture = tmp_path / "fixture"
+    fixture.mkdir()
+    monkeypatch.setenv(selector, str(caller))
+
+    env = _create_validate_addon_repo(fixture, streamer_body="")
+
+    assert os.environ[selector] == str(caller)
+    inherited = env.get(selector)
+    assert inherited is None
+    assert not list(caller.iterdir())
+    assert (fixture / ".git/HEAD").is_file()
 
 
 def test_validate_addon_rejects_single_quoted_js_rewrites(tmp_path: Path) -> None:
@@ -2052,7 +2085,7 @@ def _inject_ingress_prefix(html: str, prefix: str) -> str:
     )
     # Simulate a fresh/no-remote worktree: drop origin (gh is already stubbed to
     # exit 1 by the helper), and have repository.yaml carry the canonical owner.
-    _run(["git", "remote", "remove", "origin"], cwd=tmp_path)
+    _run(["git", "remote", "remove", "origin"], cwd=tmp_path, env=env).check_returncode()
     _write(tmp_path / "repository.yaml", "name: test\nurl: https://github.com/florianhorner/mammamiradio\n")
 
     result = _run(["bash", str(VALIDATE_ADDON)], cwd=tmp_path, env=env)
