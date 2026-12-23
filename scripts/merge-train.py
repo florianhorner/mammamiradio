@@ -9,8 +9,9 @@ armed PR that is behind and leaves every other PR alone.
 One pass, run on every push to main, on arming, and on a schedule:
 
 1. Candidates: open, non-draft PRs into main with auto-merge armed, opened by
-   a person (bot and Dependabot PRs keep their own merge path), without the
-   `hold`, `manual-land` or `skip-queue` label. Oldest first.
+   a person, without the `hold`, `manual-land` or `skip-queue` label. A PR
+   opened by capy-ai[bot] counts too, but only if a person armed it. All other
+   bot PRs, Dependabot included, keep their own merge path. Oldest first.
 2. If a candidate is already up to date and its required checks are still
    running, or it is ready to merge, that PR is in flight: do nothing.
 3. Otherwise update the oldest candidate that is behind, has no conflict and
@@ -38,6 +39,8 @@ from typing import Any
 
 BASE = "main"
 SKIP_LABELS = {"hold", "manual-land", "skip-queue"}
+# The one bot whose PRs the train may update, and only if a person armed them.
+CAPY_LOGIN = "capy-ai[bot]"
 # Safety limit for paginated listings (100 per page); beyond it the train stops instead of guessing.
 MAX_PAGES = 50
 # The release freeze (scripts/dependabot-window-hold.sh freeze) disables this
@@ -143,9 +146,22 @@ def _all_pages(api: GhApi, path: str, key: str | None = None) -> list[dict]:
     raise RuntimeError(f"{path} has more than {MAX_PAGES * 100} entries; refusing to act on a partial list")
 
 
+def _author_may_ride(pr: dict) -> bool:
+    """True for a person's PR, and for a capy-ai[bot] PR that a person armed.
+
+    GitHub names who armed a PR in auto_merge.enabled_by. If that is missing or
+    is not a person's account, the capy-ai[bot] PR is left alone.
+    """
+    author = pr["user"]
+    if author.get("type") != "Bot":
+        return True
+    armed_by = (pr.get("auto_merge") or {}).get("enabled_by") or {}
+    return author.get("login") == CAPY_LOGIN and armed_by.get("type") == "User"
+
+
 def eligible(pr: dict, repo: str) -> bool:
     """An open, non-draft, armed PR into BASE from a branch of this repository,
-    opened by a person, not an Edge release and not held back."""
+    whose author may ride the train, not an Edge release and not held back."""
     labels = {label["name"] for label in pr.get("labels", [])}
     if pr.get("state", "open") != "open" or pr.get("base", {}).get("ref", BASE) != BASE:
         return False
@@ -157,7 +173,7 @@ def eligible(pr: dict, repo: str) -> bool:
         return False
     if pr.get("draft") or not pr.get("auto_merge"):
         return False
-    return pr["user"].get("type") != "Bot" and not labels & SKIP_LABELS
+    return _author_may_ride(pr) and not labels & SKIP_LABELS
 
 
 def candidates(api: GhApi, repo: str) -> list[dict]:
