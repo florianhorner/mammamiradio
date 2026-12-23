@@ -103,3 +103,40 @@ def test_decoder_window_rejects_invalid_ordinals(
             audible_end,
             lower_bound=lower_bound,
         )
+
+
+def _cbr_frames(count: int, *, padded: bool = False) -> bytes:
+    header = bytes((0xFF, 0xFB, (11 << 4) | (1 << 2) | (0x02 if padded else 0), 0x00))
+    length = 576 + (1 if padded else 0)
+    return (header + b"\0" * (length - 4)) * count
+
+
+def test_constant_frame_air_window_maps_seconds_to_whole_frames(tmp_path) -> None:
+    from mammamiradio.web.mp3_frames import constant_frame_air_window
+
+    path = tmp_path / "cbr.mp3"
+    path.write_bytes(b"ID3HDR" + _cbr_frames(100))
+    with path.open("rb") as handle:
+        handle.seek(6)
+        assert constant_frame_air_window(handle, 0.05, 1.0) == (6 + 2 * 576, 6 + 42 * 576)
+        assert handle.tell() == 6
+        assert constant_frame_air_window(handle, 0.0, 99.0) == (6, 6 + 100 * 576)
+        assert constant_frame_air_window(handle, 3.0, 4.0) is None
+        assert handle.tell() == 6
+
+
+def test_constant_frame_air_window_refuses_padded_or_misaligned_runs(tmp_path) -> None:
+    from mammamiradio.web.mp3_frames import constant_frame_air_window
+
+    padded = tmp_path / "padded.mp3"
+    padded.write_bytes(_cbr_frames(20, padded=True))
+    with padded.open("rb") as handle:
+        assert constant_frame_air_window(handle, 0.0, 0.2) is None
+    broken = tmp_path / "broken.mp3"
+    data = bytearray(_cbr_frames(20))
+    data[5 * 576] = 0x00
+    broken.write_bytes(bytes(data))
+    with broken.open("rb") as handle:
+        assert constant_frame_air_window(handle, 5 * 0.024, 0.3) is None
+        assert constant_frame_air_window(handle, 0.0, 5 * 0.024) is None
+        assert constant_frame_air_window(handle, 6 * 0.024, 0.3) == (6 * 576, 13 * 576)

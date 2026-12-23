@@ -330,6 +330,10 @@ or below 75 MiB, and have complete evidence and audition receipts. Twenty cold H
 starter byte within two seconds are an opt-in gate, armed with
 `MMR_REQUIRE_HA_RECEIPTS=1`; unset, a release cut reports the waiver.
 
+If the replaced song has a row in `mammamiradio/assets/starter/air_window.json`,
+remove that row in the same change. It names the old file by its hash, and no
+song is shortened while a row points at a file that is gone.
+
 To replace a mistaken approval before publication, revert the derivative,
 receipt, and the same manifest row together; never leave one of the three at a
 new revision. Discarding an unapproved ignored candidate changes no packaged

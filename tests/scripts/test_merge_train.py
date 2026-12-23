@@ -163,6 +163,97 @@ def test_leaves_unarmed_draft_bot_and_held_prs_alone() -> None:
     assert api.writes == []
 
 
+def _bot_pr(number, login, *, armed_by, **kwargs):
+    """A bot's PR as GitHub returns it; armed_by is auto_merge.enabled_by, the account that armed it."""
+    pr = _pr(number, "behind", bot=True, **kwargs)
+    pr["user"]["login"] = login
+    if pr["auto_merge"]:
+        pr["auto_merge"]["enabled_by"] = armed_by
+    return pr
+
+
+PERSON = {"login": "maintainer", "type": "User"}
+CAPY = {"login": "capy-ai[bot]", "type": "Bot"}
+
+
+def test_updates_a_capy_pr_that_a_person_armed() -> None:
+    api = FakeGitHub(
+        [
+            _pr(2, "behind", created="2026-12-02"),
+            _bot_pr(1, "capy-ai[bot]", armed_by=PERSON, created="2026-12-01"),
+        ]
+    )
+    decision = train.run(api, REPO, dry_run=False)
+    assert (decision.action, decision.pr) == ("update", 1)
+    assert api.writes == [(f"repos/{REPO}/pulls/1/update-branch", {"expected_head_sha": "sha1"})]
+
+
+@pytest.mark.parametrize(
+    "armed_by",
+    [CAPY, {"login": "github-actions[bot]", "type": "Bot"}, {"login": "no-type"}, {}, None],
+    ids=["capy", "another-bot", "unknown-account-type", "empty", "missing"],
+)
+def test_leaves_a_capy_pr_alone_when_no_person_armed_it(armed_by) -> None:
+    api = FakeGitHub([_bot_pr(1, "capy-ai[bot]", armed_by=armed_by, created="2026-12-01")])
+    assert train.run(api, REPO, dry_run=False).action == "idle"
+    assert api.writes == []
+
+
+def test_leaves_a_capy_pr_alone_when_github_does_not_say_who_armed_it() -> None:
+    pr = _bot_pr(1, "capy-ai[bot]", armed_by=PERSON, created="2026-12-01")
+    del pr["auto_merge"]["enabled_by"]
+    api = FakeGitHub([pr])
+    assert train.run(api, REPO, dry_run=False).action == "idle"
+    assert api.writes == []
+
+
+@pytest.mark.parametrize(
+    "held_back",
+    [
+        {"armed": False},
+        {"draft": True},
+        {"labels": ("hold",)},
+        {"labels": ("manual-land",)},
+        {"labels": ("skip-queue",)},
+    ],
+    ids=["not-armed", "draft", "hold", "manual-land", "skip-queue"],
+)
+def test_a_capy_pr_follows_the_same_limits_as_any_other(held_back) -> None:
+    api = FakeGitHub([_bot_pr(1, "capy-ai[bot]", armed_by=PERSON, created="2026-12-01", **held_back)])
+    assert train.run(api, REPO, dry_run=False).action == "idle"
+    assert api.writes == []
+
+
+@pytest.mark.parametrize(
+    "head",
+    [{"ref": "edge-release/abc1234"}, {"repo": {"full_name": "someone/fork"}}],
+    ids=["edge-release", "fork"],
+)
+def test_a_capy_pr_from_an_edge_release_or_a_fork_is_left_alone(head) -> None:
+    pr = _bot_pr(1, "capy-ai[bot]", armed_by=PERSON, created="2026-12-01")
+    pr["head"].update(head)
+    api = FakeGitHub([pr])
+    assert train.run(api, REPO, dry_run=False).action == "idle"
+    assert api.writes == []
+
+
+@pytest.mark.parametrize("login", ["dependabot[bot]", "github-actions[bot]", "capy-ai-lookalike[bot]"])
+def test_leaves_every_other_bot_alone_even_when_a_person_armed_it(login) -> None:
+    api = FakeGitHub([_bot_pr(1, login, armed_by=PERSON, created="2026-12-01")])
+    assert train.run(api, REPO, dry_run=False).action == "idle"
+    assert api.writes == []
+
+
+def test_a_capy_pr_that_a_bot_armed_again_is_not_updated(monkeypatch) -> None:
+    api = FakeGitHub([_bot_pr(1, "capy-ai[bot]", armed_by=PERSON, created="2026-12-01")])
+    decision = train.decide(api, REPO)
+    assert (decision.action, decision.pr) == ("update", 1)
+    api.prs[1]["auto_merge"]["enabled_by"] = CAPY
+    monkeypatch.setattr(train, "decide", lambda *_: decision)
+    assert train.run(api, REPO, dry_run=False).action == "wait"
+    assert api.writes == []
+
+
 def test_dry_run_never_writes() -> None:
     api = FakeGitHub([_pr(1, "behind", created="2026-12-01")])
     decision = train.run(api, REPO, dry_run=True)
