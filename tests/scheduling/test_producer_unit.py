@@ -3123,7 +3123,7 @@ def test_pick_canned_banter_obeys_mode_context_and_special_frequency(tmp_path):
 
 
 def test_packaged_breaks_start_a_new_round_once_every_evergreen_break_aired():
-    """Real Normal Mode bank: ten evergreen breaks, then a new round without a back-to-back repeat."""
+    """Real Normal Mode bank: every round uses all ten evergreen breaks, without a back-to-back repeat."""
     from mammamiradio.scheduling import producer
 
     producer._canned_clip_cache.clear()
@@ -3142,15 +3142,13 @@ def test_packaged_breaks_start_a_new_round_once_every_evergreen_break_aired():
         assert path is not None
         picks.append(path.name)
 
-    rounds = [picks[:10], picks[10:19], picks[19:28]]
-    assert set(rounds[0]) == evergreen
-    for earlier, later in itertools.pairwise(rounds):
-        assert len(set(later)) == len(later)
-        assert later[0] != earlier[-1]
+    rounds = [picks[:10], picks[10:20], picks[20:]]
+    for round_picks in rounds:
+        assert set(round_picks) == evergreen
     assert all(first != second for first, second in itertools.pairwise(picks))
 
 
-def test_a_new_round_keeps_the_other_modes_memory(tmp_path):
+def test_a_new_round_keeps_the_other_modes_memory(tmp_path, monkeypatch):
     from mammamiradio.scheduling import producer
 
     declarations = []
@@ -3179,8 +3177,11 @@ def test_a_new_round_keeps_the_other_modes_memory(tmp_path):
     producer._recently_played_clips.clear()
     try:
         producer._recently_played_clips.extend(["i1.mp3", "n1.mp3", "n2.mp3"])
+        # The last pool entry is n2, so allowing the latest break would pick it.
+        monkeypatch.setattr(f"{PRODUCER_MODULE}.random.choice", lambda pool: pool[-1])
         assert _pick_canned_clip("banter", state=StationState(), mode="normal", allow_special=False).name == "n1.mp3"
-        assert list(producer._recently_played_clips) == ["i1.mp3", "n2.mp3", "n1.mp3"]
+        assert list(producer._recently_played_clips) == ["i1.mp3", "n1.mp3"]
+        assert _pick_canned_clip("banter", state=StationState(), mode="normal", allow_special=False).name == "n2.mp3"
         assert _pick_canned_clip("banter", state=StationState(), mode="super_italian", allow_special=False) is None
     finally:
         producer._DEMO_ASSETS_DIR = original_root
