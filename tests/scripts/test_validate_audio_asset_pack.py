@@ -3040,14 +3040,16 @@ def test_parallel_overlap_check_reports_exactly_what_the_sequential_check_report
     original_map = validator._parallel_map
     parallel_runs: list[str] = []
 
-    def spy(function: object, task_args: list[tuple[object, ...]]) -> object:
-        result = original_map(function, task_args)  # type: ignore[arg-type]
+    def spy(function: object, task_args: list[tuple[object, ...]], **kwargs: object) -> object:
+        result = original_map(function, task_args, **kwargs)  # type: ignore[arg-type]
         if result is not None:
             parallel_runs.append(getattr(function, "__name__", ""))
         return result
 
     monkeypatch.setattr(validator, "CORRELATION_PARALLEL_MIN_TASKS", 1)
     monkeypatch.setattr(validator, "_parallel_map", spy)
+    # Exercise the worker pool even on a one-core runner.
+    monkeypatch.setattr(validator.os, "cpu_count", lambda: 4)
     parallel = _validation_errors(pack_dir)
 
     assert parallel_step in parallel_runs, parallel_runs

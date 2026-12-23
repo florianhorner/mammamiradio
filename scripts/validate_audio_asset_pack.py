@@ -112,6 +112,9 @@ CORRELATION_ASSET_KINDS = CORE_ASSET_KINDS | {"compatibility"}
 # outcome is identical to a single-process run.
 CORRELATION_PARALLEL_MIN_TASKS = 8
 CORRELATION_PARALLEL_MAX_WORKERS = 4
+# Landmark postings are built this many channels at a time, which bounds how far
+# one parallel batch can run past the global posting budget.
+CORRELATION_PARALLEL_POSTINGS_BATCH = 8
 LAYER_ROLES = frozenset({"foreground", "texture"})
 STARTUP_SYNTH_TAGS = frozenset({"synth", "synthesizer", "electric-piano", "e-piano", "epiano", "rhodes"})
 STARTUP_SYNTH_FORBIDDEN_TERMS = frozenset({"brass", "trumpet"})
@@ -2053,8 +2056,10 @@ def _maximum_native_correlation_in_region(
 _PARALLEL_TASK_ARGS: list[tuple[Any, ...]] = []
 
 
-def _parallel_worker_count(task_count: int) -> int:
-    if task_count < CORRELATION_PARALLEL_MIN_TASKS or not sys.platform.startswith("linux"):
+def _parallel_worker_count(task_count: int, min_tasks: int | None = None) -> int:
+    if min_tasks is None:
+        min_tasks = CORRELATION_PARALLEL_MIN_TASKS
+    if task_count < min_tasks or not sys.platform.startswith("linux"):
         return 1
     return max(1, min(CORRELATION_PARALLEL_MAX_WORKERS, os.cpu_count() or 1, task_count))
 
@@ -2069,7 +2074,12 @@ def _run_parallel_task(job: tuple[str, int]) -> Any:
         return False, str(exc)
 
 
-def _parallel_map(function: Callable[..., Any], task_args: list[tuple[Any, ...]]) -> list[Any] | None:
+def _parallel_map(
+    function: Callable[..., Any],
+    task_args: list[tuple[Any, ...]],
+    *,
+    min_tasks: int | None = None,
+) -> list[Any] | None:
     """Run independent exact checks in forked workers, results in task order.
 
     Returns None when the work is too small or fork is unavailable; the caller
@@ -2077,7 +2087,7 @@ def _parallel_map(function: Callable[..., Any], task_args: list[tuple[Any, ...]]
     by a task comes back as its result so the caller can replay budgets in order.
     """
     global _PARALLEL_TASK_ARGS
-    workers = _parallel_worker_count(len(task_args))
+    workers = _parallel_worker_count(len(task_args), min_tasks)
     if workers <= 1:
         return None
     _PARALLEL_TASK_ARGS = task_args
@@ -2462,23 +2472,33 @@ def _validate_perceptual_overlaps(
     channel_keys = [
         (asset_id, label, samples) for asset_id, channels in channels_by_asset.items() for label, samples in channels
     ]
-    # Each channel may use at most the whole budget; replaying the running
-    # remainder below rejects exactly where a sequential build would.
-    channel_budget = min(CORRELATION_MAX_LANDMARK_EVENTS, CORRELATION_MAX_LANDMARK_POSTINGS)
-    built_postings = _parallel_map(
-        _landmark_postings_task,
-        [(samples, channel_budget) for _asset_id, _label, samples in channel_keys],
-    )
+    # Channels are built in batches. Every channel in a batch may use at most
+    # the allowance left when the batch starts, so one batch can overshoot the
+    # global budget by at most its size before the replay below rejects it, and
+    # the replay rejects exactly where a sequential build would.
+    built_postings: list[Any] = []
     for channel_index, (asset_id, label, samples) in enumerate(channel_keys):
         remaining = min(
             CORRELATION_MAX_LANDMARK_EVENTS - landmark_events,
             CORRELATION_MAX_LANDMARK_POSTINGS - landmark_postings,
         )
+        batch_offset = channel_index % CORRELATION_PARALLEL_POSTINGS_BATCH
+        if batch_offset == 0:
+            batch = channel_keys[channel_index : channel_index + CORRELATION_PARALLEL_POSTINGS_BATCH]
+            built_postings = (
+                _parallel_map(
+                    _landmark_postings_task,
+                    [(batch_samples, remaining) for _asset_id, _label, batch_samples in batch],
+                    # The whole pack decides; a short last batch still runs in parallel.
+                    min_tasks=2 if len(channel_keys) >= CORRELATION_PARALLEL_MIN_TASKS else len(channel_keys) + 1,
+                )
+                or []
+            )
         try:
-            if built_postings is None:
+            if not built_postings:
                 index, event_count = _build_landmark_postings(samples, maximum_events=remaining)
             else:
-                built = built_postings[channel_index]
+                built = built_postings[batch_offset]
                 if isinstance(built, OverflowError) or len(built[0].records) > remaining:
                     raise OverflowError("perceptual-overlap landmark-event budget exceeded")
                 index, event_count = built
