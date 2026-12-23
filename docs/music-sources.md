@@ -38,10 +38,20 @@ The single authority is
 source and derivative hashes, ISRC, duration, license, attribution, acquisition
 evidence, and modification notice. Runtime track metadata, listener credits,
 package checks, and release proof derive from that manifest; there is no second
-hand-maintained starter list.
+hand-maintained starter list. One small file beside it, `air_window.json`, only
+says which silence the radio skips. It names a song by its hash in the manifest.
 
 The distributed files are normalized and transcoded for Mamma Mi Radio with no
-musical edits. A release must prove all of the following:
+musical edits.
+
+One song is shortened when it plays: the radio skips about 30 seconds of silence
+at the end of the song by Smallest in the list above. The packaged file still
+contains that silence. The music credits in the player mark the song as shortened, as its
+license requires changes to be indicated. Every other song plays in full.
+`air_window.json` may only leave out silence, never music, a quiet intro or a
+fade.
+
+A release must prove all of the following:
 
 - exactly 12 approved derivatives and no undeclared packaged tracks;
 - at least 45 minutes total and no more than 75 MiB;
@@ -295,14 +305,16 @@ remain shout-outs instead of hidden downloads.
 
 The listener's **Music credits** dialog shows the current track separately from
 the complete included catalog. Bundled music links to its own source — Incompetech
-under CC BY 4.0, Jamendo under CC BY 3.0 — with the modification notice. Jamendo shows provider-reported public source
+under CC BY 4.0, Jamendo under CC BY 3.0 — with the modification notice. A song
+the radio shortens is marked as shortened in both places. Jamendo shows provider-reported public source
 and license links. Local files show the operator-responsibility statement.
 Unsafe or missing URLs render as neutral text without an anchor.
 
 Only a complete, single bundled-track window is eligible for music sharing.
 Jamendo, local, mixed, partial, and unknown windows return
-`403 music_share_unavailable`. This restriction does not turn an eligible clip
-into a broader legal clearance.
+`403 music_share_unavailable`. A shortened song counts as complete once it has
+played to its last sound; the shared clip is the whole file, silence included.
+This restriction does not turn an eligible clip into a broader legal clearance.
 
 Maintainers changing the starter collection must follow
 [Bundled starter media](../CONTRIBUTING.md#bundled-starter-media) and run both
