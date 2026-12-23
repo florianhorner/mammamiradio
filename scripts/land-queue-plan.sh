@@ -203,7 +203,7 @@ while IFS="$GATHER_SEP" read -r number head is_main merge_state is_draft held sk
       <<<"$(classify_pr "$number" "$head" "$merge_state" "$is_draft" "$held" "$skipped")"
   else
     state="EXEMPT"
-    reason="$lane lane — keeps its own merge path, never queues behind feature work"
+    reason="$lane lane — not part of this queue"
   fi
 
   if [ "$HEAD_DECIDED" -eq 0 ] && [ "$lane" = "feature" ]; then
