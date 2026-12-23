@@ -4551,6 +4551,100 @@ async def test_auth_failure_is_memoized_and_skips_repeated_anthropic_calls(confi
     assert state.anthropic_auth_failures == 1
 
 
+def _anthropic_health(config, state) -> dict:
+    from mammamiradio.web.streamer import _provider_health_snapshot
+
+    return _provider_health_snapshot(config, state)["anthropic"]
+
+
+@pytest.mark.asyncio
+async def test_auth_rejection_stays_visible_after_backoff_until_key_changes(config, state, monkeypatch):
+    """A refused key must not read healthy once the 10-minute retry backoff ends."""
+    import time as time_module
+
+    from mammamiradio.hosts.scriptwriter import _ANTHROPIC_AUTH_BACKOFF_SECONDS, _generate_json_response
+
+    config.openai_api_key = "openai-key"
+    openai_client = _mock_openai_response(json.dumps({"ok": "fallback"}))
+    refused = _anthropic_status_error(
+        anthropic.AuthenticationError,
+        401,
+        message="invalid x-api-key",
+        error_type="authentication_error",
+    )
+    accepted = MagicMock()
+    accepted.content = [MagicMock(text=json.dumps({"ok": "anthropic"}))]
+    accepted.usage = None
+    mock_client = MagicMock()
+    mock_client.messages = MagicMock()
+    mock_client.messages.create = AsyncMock(side_effect=[refused, accepted])
+
+    real_time = time_module.time
+    offset = 0.0
+    monkeypatch.setattr(time_module, "time", lambda: real_time() + offset)
+
+    async def _generate():
+        return await _generate_json_response(
+            prompt="p", config=config, state=state, model="claude-test", max_tokens=100, caller="banter"
+        )
+
+    with (
+        patch("mammamiradio.hosts.scriptwriter._anthropic_client", None),
+        patch("mammamiradio.hosts.scriptwriter._openai_client", None),
+        patch("mammamiradio.hosts.scriptwriter.anthropic.AsyncAnthropic", MagicMock(return_value=mock_client)),
+        patch("mammamiradio.hosts.scriptwriter._get_openai_client", return_value=openai_client),
+    ):
+        assert await _generate() == {"ok": "fallback"}
+        assert state.anthropic_key_status == "rejected"
+        assert _anthropic_health(config, state)["degraded"] is True
+
+        # Well past the retry backoff, with no new generation: still not healthy.
+        offset = _ANTHROPIC_AUTH_BACKOFF_SECONDS + 60
+        health = _anthropic_health(config, state)
+        assert health["degraded"] is True
+        assert health["retry_after_s"] == 0
+        assert health["key_status"] == "rejected"
+
+        # A new key that Anthropic answers clears the verdict.
+        config.anthropic_api_key = "replacement-key"
+        assert await _generate() == {"ok": "anthropic"}
+
+    assert state.anthropic_key_status == "valid"
+    assert _anthropic_health(config, state)["degraded"] is False
+
+
+@pytest.mark.asyncio
+async def test_transient_overload_health_recovers_after_backoff(config, state, monkeypatch):
+    """A 429 pauses Anthropic briefly but never marks the key as refused."""
+    import time as time_module
+
+    from mammamiradio.hosts.scriptwriter import _generate_json_response
+
+    config.openai_api_key = "openai-key"
+    openai_client = _mock_openai_response(json.dumps({"ok": "fallback"}))
+    mock_client = MagicMock()
+    mock_client.messages = MagicMock()
+    mock_client.messages.create = AsyncMock(
+        side_effect=_anthropic_status_error(anthropic.RateLimitError, 429, error_type="rate_limit_error")
+    )
+
+    with (
+        patch("mammamiradio.hosts.scriptwriter._anthropic_client", None),
+        patch("mammamiradio.hosts.scriptwriter._openai_client", None),
+        patch("mammamiradio.hosts.scriptwriter.anthropic.AsyncAnthropic", MagicMock(return_value=mock_client)),
+        patch("mammamiradio.hosts.scriptwriter._get_openai_client", return_value=openai_client),
+    ):
+        await _generate_json_response(
+            prompt="p", config=config, state=state, model="claude-test", max_tokens=100, caller="banter"
+        )
+
+    assert state.anthropic_key_status == "unverified"
+    assert _anthropic_health(config, state)["degraded"] is True
+    real_time = time_module.time
+    monkeypatch.setattr(time_module, "time", lambda: real_time() + 3600)
+    assert _anthropic_health(config, state)["degraded"] is False
+
+
 @pytest.mark.asyncio
 async def test_model_not_found_is_memoized_and_skips_repeated_anthropic_calls(config, state):
     class NotFoundError(Exception):

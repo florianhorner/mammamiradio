@@ -10,6 +10,9 @@ Dates for published releases use Europe/Berlin.
 
 - OpenAI connection checks allow enough output for a short reply, avoiding false
   connection failures caused by the previous one-token limit.
+- A writing key that the AI service refuses during the show now stays marked as
+  not working until you replace it. Before, the control room and station status
+  went back to healthy after 10 minutes while every call still failed.
 
 ## [3.2.0] - 2026-12-21
 

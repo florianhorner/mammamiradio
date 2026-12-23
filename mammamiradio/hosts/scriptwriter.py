@@ -1040,6 +1040,11 @@ def _trip_anthropic_circuit_and_fallback(
     state.anthropic_last_error = f"{type(exc).__name__}: {exc}"
     if count_auth_failure:
         state.anthropic_auth_failures += 1
+        # The backoff only paces retries. The key verdict stays "rejected" until
+        # the key changes or Anthropic answers, so status never reads healthy
+        # while every call still fails authentication.
+        state.anthropic_key_status = "rejected"
+        state.anthropic_key_checked_at = time.time()
     if not config.openai_api_key:
         raise exc
     logger.warning(log_message, backoff_seconds, exc)
@@ -1125,6 +1130,11 @@ async def _generate_json_response(
             reset_provider_backoff()
             state.anthropic_disabled_until = 0.0
             state.anthropic_last_error = ""
+            # A rejection verdict belonged to the old key; the new one is unknown
+            # until it answers (or the key probe re-checks it).
+            if state.anthropic_key_status == "rejected":
+                state.anthropic_key_status = "unverified"
+                state.anthropic_key_checked_at = 0.0
 
         block_applies_to_model = not _anthropic_blocked_model or _anthropic_blocked_model == model
         blocked = (
@@ -1222,6 +1232,10 @@ async def _generate_json_response(
                             _anthropic_auth_blocked_key == config.anthropic_api_key
                             and (not _anthropic_blocked_model or _anthropic_blocked_model == model or block_expired)
                         )
+                        # Any answer proves the key itself is accepted, so a
+                        # rejection verdict from an earlier 401 no longer holds.
+                        state.anthropic_key_status = "valid"
+                        state.anthropic_key_checked_at = time.time()
                         if clears_current_block:
                             state.anthropic_disabled_until = 0.0
                             state.anthropic_last_error = ""
