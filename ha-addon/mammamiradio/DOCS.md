@@ -71,16 +71,32 @@ and remains off. After you confirm you heard the station on this device,
 from your home. Select **Keep Home private** without reading Home state, or
 **Set up AI and Home** after the scene (**Skip this example** goes straight
 there). In AI setup, add a writing key and select **Choose my Home details**,
-or select **Skip AI, choose Home details**; then select **Preview my Home**
-before **Share these details**. On a fresh install (3.0.0 and later), sharing is limited to
-daylight and one unambiguous weather source, with temperatures rounded to five
-degrees Celsius. Laundry and arrival sharing need later Home Profile support.
-The preview is a fresh, detached Home
-Assistant read: it is not published into host scripts and is not sent to an AI
-provider. A preview containing only generic daylight is disclosed as
-ambient-only and not meaningful personalization; keeping it private is the
-recommended path. For a useful preview, inspect the filtered entities and mute
-any entity locally if needed. Enabling requires that fresh preview.
+or select **Skip AI, choose Home details**; then select **Preview my Home**.
+You don't need a key to preview. The station
+reads Home Assistant for the preview without putting the result in host
+scripts or sending it to an AI provider. If the preview expires after five
+minutes, preview again before sharing.
+
+On a fresh install (3.0.0 and later), the hosts can use only:
+
+- **Daylight** from Home Assistant's sun information.
+- **Weather** if exactly one unmuted weather source remains. It must report a
+  supported condition and a valid temperature with a unit. The station rounds
+  the temperature to the nearest 5 °C. Two sources are ambiguous even if only
+  one has a reading.
+
+Missing, muted or unavailable information can leave the preview empty.
+Daylight alone tells the hosts little about your home. To opt in, select
+**Share these details**. In 3.1.0 you may see **Let the hosts use daylight
+only** instead. Both allow weather if it becomes available later. Choose
+**Keep Home private** if you don't want that.
+New installs cannot announce a finished timer or appliance, arrivals or room
+presence.
+
+Sharing lets a working AI writing service use filtered Home details. Stock
+lines don't use them, and a voice key alone isn't enough. The hosts may not
+mention a detail. If they do, everyone listening can hear it, and online
+speech services, including Edge, receive the text they speak.
 
 If that live privacy choice applies but the setup review cannot be saved, the
 choice is not rolled back. The private path offers **Save private choice again**
@@ -100,15 +116,21 @@ optional. Azure, for custom voices, is ready only when both its key and region
 are present; one without the other is reported as incomplete rather than ready.
 
 When Home context is enabled, casual host breaks use at most one safe rotating
-cue, while room-presence is a separate default-off **personal on-air moment**
-permission. Muted entities are kept out of future prompts, public Casa moments,
+cue. Only older installations with verified broader access can use room
+presence, and that needs a separate **personal on-air moment** permission
+that's off by default. Muted entities are kept out of future prompts, public Casa moments,
 reactive triggers, generated labels, and running-gag inputs; current audio
 finishes normally, while an unstarted queued host break carrying that entity's
 selected director fact is removed.
 
 Premium voice keys are optional and separate from the first AI-host unlock.
 
-The Home Assistant controls are separate too. **Enable Home Assistant Integration** is the master connection for entity publishing, optional host context, and timer interrupts. **Host home context** controls the filtered state and timer polling used for host programming; keep it off to retain the integration and entity publishing while suspending Home-state reads, timer interrupts, and Home-derived host work. The integration defaults on. On a fresh add-on install, Home context has no declared default and stays off until first audio is confirmed and the explicit First Listen choice is recorded; the prompt-context refresh interval defaults to 300 seconds once enabled.
+**Enable Home Assistant Integration** is the master connection. It's on by
+default so the station can publish entities. It doesn't authorize host
+access. Keep **Host home context** off to retain entity publishing without
+Home-state reads or Home-derived host work. This also stops timer polling
+and interrupts on older stations that have that access. Once enabled, host
+context refreshes every 300 seconds by default.
 
 The admin stores provider credentials in `/config/secrets.env` inside the add-on config folder. Supported keys are
 `ANTHROPIC_API_KEY` (AI banter and ads), `OPENAI_API_KEY` (AI banter and ads), `ELEVENLABS_API_KEY`
@@ -376,9 +398,11 @@ you repair generated speech.
 
 1. Integration access and Home sharing are separate. On a fresh install
    (3.0.0 and later), Home stays off until you confirm sound, select **Preview my Home**, and
-   explicitly choose **Share these details**.
-2. Fresh sharing covers daylight and one weather source. The preview may be
-   empty or contain only daylight; it does not unlock laundry or arrival cues.
+   opt in with the sharing button.
+2. Check the preview for daylight and weather. If weather is missing, check
+   for muted sources, missing readings or more than one unmuted weather
+   source. A preview is not a promise that a detail will air. New installs
+   cannot share laundry, timers or arrivals.
 3. A working Anthropic or OpenAI writing key is needed for new conversations.
    Without one, Home context is not sent to a writer.
 4. Inspect provider status in **Motore → Setup** and check for HA authentication
@@ -404,8 +428,8 @@ expected explanation.
 home map. Eligible installations can recover a matching profile together
 with its original installation evidence and database binding. Installing 3.0.0
 alone does not guarantee recovery for every older installation. Missing or
-conflicting evidence is never reconstructed; broader sharing for other older
-installations needs later Home Profile support.
+conflicting evidence is never reconstructed. A profile file, a saved setting
+or an AI key alone cannot restore broader sharing.
 
 When a profile cannot be verified, radio keeps playing with Home cues and
 background Home reads off. An old saved enabled option does not restore access.
@@ -415,8 +439,8 @@ a read failure does not change the saved scope. Keep Home private remains
 available and reports whether the disabled choice was fully saved.
 
 After a completed check finds no usable profile, confirm sound again and review
-a fresh narrow preview before sharing daylight
-and weather. That explicit choice records a permanent narrow scope, even if a
+a fresh preview before sharing daylight and any eligible weather.
+That explicit choice records a permanent narrow scope, even if a
 profile appears later. **Keep Home private** revokes access immediately and
 saves the disabled option; the panel reports any persistence failure. The narrow
 scope remains after revocation. Existing installations already using narrow
@@ -603,4 +627,4 @@ The dashboard shows one of three tiers based on your configuration:
 |------|--------------|---------------|
 | Demo Radio | Stock host copy and fallback voices over the offline attributed starter catalog | No key or network required for music |
 | Full AI Radio | Live AI banter and ads over starter/local music, with optional transient Jamendo tracks | `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in `/config/secrets.env`; Jamendo remains optional |
-| Connected Home | Above + home-aware banter | Working AI writing key + explicitly shared Home context; fresh installs share only daylight and weather |
+| Connected Home | Generated banter may mention shared details, limited to daylight and weather on new installs | An AI writing key and usable shared Home details. On new installs this tier needs weather. Daylight alone leaves the dashboard on Full AI Radio |

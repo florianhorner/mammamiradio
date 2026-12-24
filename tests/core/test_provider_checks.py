@@ -121,9 +121,7 @@ async def test_provider_check_classifies_anthropic_auth_and_openai_success(monke
 
 @pytest.mark.asyncio
 async def test_openai_chat_probe_uses_max_completion_tokens(monkeypatch):
-    """Regression: gpt-5.x rejects `max_tokens` with a 400. The chat probe must
-    send `max_completion_tokens`, otherwise a valid OpenAI key is falsely
-    reported as down by the provider/key check."""
+    """The chat probe must use the current token parameter with enough headroom."""
     config = load_config(TOML_PATH)
     config.anthropic_api_key = ""
     config.openai_api_key = "openai-secret"
@@ -132,11 +130,24 @@ async def test_openai_chat_probe_uses_max_completion_tokens(monkeypatch):
     config.elevenlabs_api_key = ""
 
     chat_payloads: list[dict] = []
+    ai_verdicts: list[dict] = []
     async_client = httpx.AsyncClient
 
     def handler(request: httpx.Request) -> httpx.Response:
         if str(request.url).endswith("/v1/chat/completions"):
-            chat_payloads.append(json.loads(request.content))
+            payload = json.loads(request.content)
+            chat_payloads.append(payload)
+            if payload.get("max_completion_tokens", 0) <= 1:
+                return httpx.Response(
+                    400,
+                    json={
+                        "error": {
+                            "type": "invalid_request_error",
+                            "message": "Could not finish the message because max_tokens or model output limit "
+                            "was reached. Please try again with higher max_tokens.",
+                        }
+                    },
+                )
             return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
         if str(request.url).endswith("/v1/audio/speech"):
             return httpx.Response(200, content=b"mp3", headers={"content-type": "audio/mpeg"})
@@ -150,12 +161,14 @@ async def test_openai_chat_probe_uses_max_completion_tokens(monkeypatch):
 
     monkeypatch.setattr(httpx, "AsyncClient", client_factory)
 
-    result = await check_provider_keys(config)
+    result = await check_provider_keys(config, on_ai_checked=ai_verdicts.append)
 
     assert result["providers"]["openai_chat"]["ok"] is True
+    assert len(ai_verdicts) == 1
+    assert ai_verdicts[0]["providers"]["openai_chat"]["ok"] is True
     assert chat_payloads, "expected at least one chat/completions probe"
     for payload in chat_payloads:
-        assert payload.get("max_completion_tokens") == 1
+        assert payload.get("max_completion_tokens") == 256
         assert "max_tokens" not in payload
 
 

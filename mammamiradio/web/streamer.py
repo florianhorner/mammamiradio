@@ -279,7 +279,7 @@ from mammamiradio.web.auth import (  # noqa: F401  facade re-export — routes/t
 )
 from mammamiradio.web.json_body import read_json_object
 from mammamiradio.web.media_sources import _media_error, safe_jamendo_status
-from mammamiradio.web.mp3_frames import _skip_id3_and_xing_header
+from mammamiradio.web.mp3_frames import _skip_id3_and_xing_header, constant_frame_air_window
 from mammamiradio.web.pages import _get_injected_html, _sanitize_ingress_prefix
 from mammamiradio.web.persistence import (
     _CREDENTIAL_ENV_TO_FIELD,
@@ -6103,6 +6103,44 @@ async def _broadcast_boundary_prelude(
     prelude.abort_reason = _boundary_abort_reason(state, skip_event, captured_epoch, captured_stop_revision)
 
 
+def _enter_starter_air_window(f, segment: Segment) -> int | None:
+    """Move a windowed starter song to its first audible frame and return where it ends.
+
+    Bundled starter files keep their approved bytes; the window in
+    ``assets/starter/air_window.json`` decides which whole frames air, so the
+    silence a file opens or closes with stays off the stream. A file without a
+    valid window plays in full, as before, and so does any file whose window
+    lookup fails: an error here must never end the playback loop.
+    """
+    if segment.type is not SegmentType.MUSIC:
+        return None
+    from mammamiradio.media.starter import starter_air_window
+
+    audio_start = f.tell()
+    try:
+        window = starter_air_window(segment.path)
+        if window is None:
+            return None
+        bounds = constant_frame_air_window(f, window.start_seconds, window.end_seconds)
+    except Exception:
+        logger.warning("Air window lookup failed for %s; playing the whole file", segment.path, exc_info=True)
+        f.seek(audio_start)
+        return None
+    if bounds is None:
+        logger.warning("Starter air window does not fit %s; playing the whole file", Path(segment.path).name)
+        return None
+    f.seek(bounds[0])
+    return bounds[1]
+
+
+def _read_programme_chunk(f, chunk_size: int, air_end: int | None) -> bytes:
+    """Read the next programme chunk, stopping at the end of an air window."""
+    if air_end is None:
+        return f.read(chunk_size)
+    remaining = air_end - f.tell()
+    return f.read(min(chunk_size, remaining)) if remaining > 0 else b""
+
+
 async def run_playback_loop(app) -> None:
     """Play queued segments on a single station timeline and fan out audio chunks."""
     # Producer admission and playback egress share the same privacy-generation
@@ -6681,10 +6719,11 @@ async def run_playback_loop(app) -> None:
             try:
                 with open(segment.path, "rb") as f:
                     _skip_id3_and_xing_header(f)
+                    air_end = _enter_starter_air_window(f, segment)
                     # Read the programme's first chunk before any cart. An empty
                     # or header-only file takes today's EOF path and never airs
                     # an orphan sting. The cart itself is not part of this read.
-                    retained_chunk = f.read(chunk_size)
+                    retained_chunk = _read_programme_chunk(f, chunk_size, air_end)
                     send_programme = True
                     if retained_chunk:
                         await _broadcast_boundary_prelude(
@@ -6763,7 +6802,7 @@ async def run_playback_loop(app) -> None:
                             chunk = pending_chunk
                             pending_chunk = None
                         else:
-                            chunk = f.read(chunk_size)
+                            chunk = _read_programme_chunk(f, chunk_size, air_end)
                         if not chunk:
                             send_completed_cleanly = True
                             terminal_reason = "eof"

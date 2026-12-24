@@ -512,7 +512,7 @@ def test_readme_preserves_existing_home_use_alongside_fresh_install_privacy() ->
     assert "Home context off under the default settings" in rendered
     assert "one unambiguous weather source" in rendered
     assert "temperature rounded to five-degree Celsius bands" in rendered
-    assert "Home Profile update will add per-category controls" in rendered
+    assert "New installs cannot announce a finished timer or appliance" in rendered
     assert "Household-aware banter on existing home-aware stations" in readme
 
 
