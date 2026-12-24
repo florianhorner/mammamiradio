@@ -10,8 +10,9 @@ One pass, run on every push to main, on arming, and on a schedule:
 
 1. Candidates: open, non-draft PRs into main with auto-merge armed, opened by
    a person, without the `hold`, `manual-land` or `skip-queue` label. A PR
-   opened by capy-ai[bot] counts too, but only if a person armed it. All other
-   bot PRs, Dependabot included, keep their own merge path. Oldest first.
+   opened by capy-ai[bot] counts too, but only if a person or capy-ai[bot]
+   itself armed it. All other bot PRs, Dependabot included, keep their own
+   merge path. Oldest first.
 2. If a candidate is already up to date and its required checks are still
    running, or it is ready to merge, that PR is in flight: do nothing.
 3. Otherwise update the oldest candidate that is behind, has no conflict and
@@ -39,7 +40,8 @@ from typing import Any
 
 BASE = "main"
 SKIP_LABELS = {"hold", "manual-land", "skip-queue"}
-# The one bot whose PRs the train may update, and only if a person armed them.
+# The one bot whose PRs the train may update, and only if a person or this bot
+# itself armed them.
 CAPY_LOGIN = "capy-ai[bot]"
 # Safety limit for paginated listings (100 per page); beyond it the train stops instead of guessing.
 MAX_PAGES = 50
@@ -146,17 +148,23 @@ def _all_pages(api: GhApi, path: str, key: str | None = None) -> list[dict]:
     raise RuntimeError(f"{path} has more than {MAX_PAGES * 100} entries; refusing to act on a partial list")
 
 
+def _is_capy(account: dict) -> bool:
+    """True only for capy-ai[bot] itself: login and account type must both match."""
+    return account.get("login") == CAPY_LOGIN and account.get("type") == "Bot"
+
+
 def _author_may_ride(pr: dict) -> bool:
-    """True for a person's PR, and for a capy-ai[bot] PR that a person armed.
+    """True for a person's PR, and for a capy-ai[bot] PR that a person or
+    capy-ai[bot] itself armed.
 
     GitHub names who armed a PR in auto_merge.enabled_by. If that is missing or
-    is not a person's account, the capy-ai[bot] PR is left alone.
+    is any other account, the capy-ai[bot] PR is left alone.
     """
     author = pr["user"]
-    if author.get("type") != "Bot":
+    if author.get("type") == "User":
         return True
     armed_by = (pr.get("auto_merge") or {}).get("enabled_by") or {}
-    return author.get("login") == CAPY_LOGIN and armed_by.get("type") == "User"
+    return _is_capy(author) and (armed_by.get("type") == "User" or _is_capy(armed_by))
 
 
 def eligible(pr: dict, repo: str) -> bool:
