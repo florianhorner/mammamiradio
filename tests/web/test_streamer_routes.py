@@ -4210,7 +4210,8 @@ async def test_blocked_playback_waiter_delivers_fresh_resume_runway(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_blocked_playback_waiter_reparks_runway_when_resume_marker_fails(tmp_path, caplog):
+@pytest.mark.timeout(30)
+async def test_blocked_playback_waiter_reparks_runway_when_resume_marker_fails(tmp_path, caplog, monkeypatch):
     """A failed Resume persistence commit cannot consume its parked runway."""
     app = _make_test_app()
     state = app.state.station_state
@@ -4247,17 +4248,25 @@ async def test_blocked_playback_waiter_reparks_runway_when_resume_marker_fails(t
         ),
     ]
     queue_wait_started = asyncio.Event()
+    playback_parked = asyncio.Event()
     original_queue_get = app.state.queue.get
+
+    class ObservedResumeEvent(asyncio.Event):
+        async def wait(self) -> Literal[True]:
+            playback_parked.set()
+            return await super().wait()
 
     async def _observed_queue_get():
         queue_wait_started.set()
         return await original_queue_get()
 
+    state.resume_event = ObservedResumeEvent()
     app.state.queue.get = _observed_queue_get
+    monkeypatch.setattr("mammamiradio.web.streamer.FIRST_BYTE_GRACE_SECONDS", None)
 
     task = asyncio.create_task(run_playback_loop(app))
     try:
-        await asyncio.wait_for(queue_wait_started.wait(), timeout=1.0)
+        await queue_wait_started.wait()
 
         with patch(
             "mammamiradio.web.streamer._continuity_reservation_segments",
@@ -4271,11 +4280,8 @@ async def test_blocked_playback_waiter_reparks_runway_when_resume_marker_fails(t
 
         assert stopped.status_code == 200
         assert resumed.status_code == 503
-        deadline = time.monotonic() + 1.0
-        while not any("Playback re-parked Resume runway" in record.message for record in caplog.records):
-            if time.monotonic() > deadline:
-                raise AssertionError("failed Resume runway was not re-parked")
-            await asyncio.sleep(0)
+        await playback_parked.wait()
+        assert any("Playback re-parked Resume runway" in record.message for record in caplog.records)
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -9217,6 +9223,7 @@ async def test_assetless_running_station_synthesizes_through_producer_queue_play
 
     with (
         patch("mammamiradio.scheduling.producer._DEMO_ASSETS_DIR", missing_assets),
+        patch("mammamiradio.scheduling.producer._canned_clip_cache", {}),
         patch("mammamiradio.web.streamer._DEMO_ASSETS_DIR", missing_assets),
         patch("mammamiradio.scheduling.producer._pick_canned_clip", return_value=None),
         patch("mammamiradio.scheduling.producer.select_norm_cache_rescue", return_value=None),
