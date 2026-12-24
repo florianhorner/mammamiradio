@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "rule": "Each row names the part of one bundled song that airs. A row may leave out silence only, never music, a quiet intro or a fade. The window ends 0.25 s after the last sound. Songs without a row play in full, and a song with a row is marked as shortened in the music credits.",
+  "windows": [
+    {
+      "title": "Smallest - Stories",
+      "sha256": "995e3edb34861eedc0b87b363930d35107c12feb02cc390634b947e4727ede76",
+      "start_seconds": 0.0,
+      "end_seconds": 217.69
+    }
+  ]
+}

@@ -348,6 +348,39 @@ def _parse_mpeg1_l3_header(frame_header: bytes) -> tuple[int, int] | None:
     return frame_length, sample_rate
 
 
+def constant_frame_air_window(f, start_seconds: float, end_seconds: float) -> tuple[int, int] | None:
+    """Return the byte range ``[start, end)`` of whole frames covering an air window.
+
+    ``f`` must sit on the first audio frame, as ``_skip_id3_and_xing_header``
+    leaves it. Offsets count whole frames from there, so the file must be a
+    constant-bitrate run without padding. Any other shape, a window outside
+    the file, or a range that does not land on frame headers returns None, so
+    the caller plays the file in full. The file position is restored either way.
+    """
+
+    audio_start = f.tell()
+    try:
+        first_header = f.read(4)
+        layout = _parse_mpeg1_l3_header(first_header)
+        if layout is None or (first_header[2] >> 1) & 0x01:
+            return None
+        frame_length, sample_rate = layout
+        frame_seconds = _MPEG1_L3_SAMPLES_PER_FRAME / sample_rate
+        total_frames = (os.fstat(f.fileno()).st_size - audio_start) // frame_length
+        first = math.floor(start_seconds / frame_seconds + 1e-9)
+        end = min(total_frames, math.ceil(end_seconds / frame_seconds - 1e-9))
+        if not 0 <= first < end <= total_frames:
+            return None
+        for ordinal in (first, end) if end < total_frames else (first,):
+            f.seek(audio_start + ordinal * frame_length)
+            header = f.read(4)
+            if _parse_mpeg1_l3_header(header) != layout or (header[2] >> 1) & 0x01:
+                return None
+        return audio_start + first * frame_length, audio_start + end * frame_length
+    finally:
+        f.seek(audio_start)
+
+
 def _leading_complete_frame_start(data: bytes) -> int:
     """Find one full first frame only inside a retained leading partial edge.
 

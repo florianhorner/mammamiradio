@@ -29,6 +29,7 @@ from mammamiradio.core.models import (
     Track,
 )
 from mammamiradio.core.spoken_assets import PACKAGED_BANTER_PREDECESSOR_STARTER_ID_KEY
+from mammamiradio.media import starter
 from mammamiradio.web import status_payload, streamer
 
 _MOVED_HELPERS = (
@@ -151,11 +152,13 @@ def test_public_starter_catalog_serializes_only_listener_credit_facts(monkeypatc
         official_piece_url="https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1400037",
         modification_notice="Pre-normalized for direct playback.",
         private_receipt="must not serialize",
+        path=Path("tracks/carefree.mp3"),
     )
     monkeypatch.setattr(
         "mammamiradio.media.starter.load_starter_catalog",
         lambda *, require_complete: SimpleNamespace(entries=(entry,)) if require_complete else None,
     )
+    monkeypatch.setattr(starter, "_air_windows", {})
 
     assert status_payload._public_starter_catalog() == [
         {
@@ -168,6 +171,30 @@ def test_public_starter_catalog_serializes_only_listener_credit_facts(monkeypatc
             "modification_notice": "Pre-normalized for direct playback.",
         }
     ]
+
+
+def test_public_starter_catalog_marks_exactly_the_shortened_songs(monkeypatch):
+    monkeypatch.setattr(starter, "_air_windows", None)
+    credits = status_payload._public_starter_catalog()
+    assert len(credits) == 12
+    assert [row["title"] for row in credits if row.get("silence_skipped")] == ["Smallest - Stories"]
+
+    monkeypatch.setattr(starter, "_air_windows", {})
+    assert not any("silence_skipped" in row for row in status_payload._public_starter_catalog())
+
+
+@pytest.mark.parametrize("error", [ValueError("too many digits"), RuntimeError("unexpected")])
+def test_public_starter_catalog_keeps_every_credit_when_the_window_table_fails(monkeypatch, error):
+    def _fail():
+        raise error
+
+    monkeypatch.setattr(starter, "_air_windows", None)
+    monkeypatch.setattr(starter, "load_starter_air_windows", _fail)
+
+    credits = status_payload._public_starter_catalog()
+
+    assert len(credits) == 12
+    assert not any("silence_skipped" in row for row in credits)
 
 
 def test_admin_track_id_prefers_trimmed_spotify_id_and_falls_back_to_cache_key():

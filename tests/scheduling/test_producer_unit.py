@@ -3723,6 +3723,8 @@ def test_source_exhaustion_is_isolated_across_mixed_sources(tmp_path):
 @pytest.mark.asyncio
 async def test_valid_local_recovery_reopens_a_session_denied_track(tmp_path):
     """A newly synced local file heals a denied source only after it validates."""
+    import os
+
     from mammamiradio.playlist.downloader import (
         clear_rejected_cache_keys,
         is_rejected_cache_key,
@@ -3754,6 +3756,17 @@ async def test_valid_local_recovery_reopens_a_session_denied_track(tmp_path):
         assert state.source_readiness.entries["local"].exhausted is True
 
         local_file.write_bytes(b"recovered audio")
+        boundary_ns = 1_700_000_000_000_000_000
+        os.utime(marker, ns=(boundary_ns, boundary_ns))
+        os.utime(local_file, ns=(boundary_ns, boundary_ns))
+        assert local_file.stat().st_mtime_ns == marker.stat().st_mtime_ns == boundary_ns
+        assert _select_accepted_music_track(state, config, asyncio.Queue()) is None
+        assert state.source_readiness.entries["local"].exhausted is True
+        assert is_rejected_cache_key(track.cache_key)
+
+        newer_ns = boundary_ns + 2_000_000_000
+        os.utime(local_file, ns=(newer_ns, newer_ns))
+        assert local_file.stat().st_mtime_ns > marker.stat().st_mtime_ns
         assert _select_accepted_music_track(state, config, asyncio.Queue()) is track
         assert state.source_readiness.entries["local"].exhausted is False
         assert is_rejected_cache_key(track.cache_key)

@@ -2296,21 +2296,32 @@ def test_fresh_concrete_track_source_allows_replaced_local_recovery_once(tmp_pat
         source="local",
     )
     local_file = music_dir / f"{track.cache_key}.mp3"
-    (cache_dir / f"_failed_{track.cache_key}.mp3").write_text("prior failure")
+    marker = cache_dir / f"_failed_{track.cache_key}.mp3"
+    marker.write_text("prior failure")
 
     assert not has_fresh_concrete_track_source(track, cache_dir, music_dir)
 
+    def assert_replacement_boundary(boundary_ns: int) -> None:
+        os.utime(marker, ns=(boundary_ns, boundary_ns))
+        os.utime(local_file, ns=(boundary_ns, boundary_ns))
+        assert local_file.stat().st_mtime_ns == marker.stat().st_mtime_ns == boundary_ns
+        assert not has_fresh_concrete_track_source(track, cache_dir, music_dir)
+
+        newer_ns = boundary_ns + 2_000_000_000
+        os.utime(local_file, ns=(newer_ns, newer_ns))
+        assert local_file.stat().st_mtime_ns > marker.stat().st_mtime_ns
+        assert has_fresh_concrete_track_source(track, cache_dir, music_dir)
+
     local_file.write_bytes(b"x" * 600_000)
-    assert has_fresh_concrete_track_source(track, cache_dir, music_dir)
+    assert_replacement_boundary(1_700_000_000_000_000_000)
 
     clear_rejected_cache_keys()
     try:
         reject_cached_download(cache_dir, track.cache_key, "local recovery was corrupt")
+        assert marker.stat().st_mtime_ns > local_file.stat().st_mtime_ns
         assert not has_fresh_concrete_track_source(track, cache_dir, music_dir)
 
-        marker_mtime = (cache_dir / f"_failed_{track.cache_key}.mp3").stat().st_mtime_ns
-        os.utime(local_file, ns=(marker_mtime + 1, marker_mtime + 1))
-        assert has_fresh_concrete_track_source(track, cache_dir, music_dir)
+        assert_replacement_boundary(local_file.stat().st_mtime_ns)
     finally:
         clear_rejected_cache_keys()
 
