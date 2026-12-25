@@ -8,6 +8,10 @@ Dates for published releases use Europe/Berlin.
 
 ## [Unreleased]
 
+- The radio no longer goes silent for half a minute after "Smallest - Stories",
+  one of the built-in songs.
+- When AI writes the ads, each pause it sets is now 3 seconds at most. Before,
+  there was no limit.
 - OpenAI connection checks allow enough output for a short reply, avoiding false
   connection failures caused by the previous one-token limit.
 
