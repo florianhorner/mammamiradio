@@ -653,7 +653,12 @@ async def test_built_in_songs_play_in_the_order_the_control_room_shows(control):
             resp = await client.post("/api/playlist/remove", json=_row_target(app, removed))
             assert resp.json()["ok"] is True
 
-    expected = [track for track in state.playlist if track is not first]
+    expected = list(state.playlist)
+    if control != "shuffle_then_remove":
+        expected.remove(first)
+    elif expected[0] is first:
+        # Removing a song starts the round over; the song on air still does not open it.
+        expected[:2] = reversed(expected[:2])
     played = []
     for index in range(len(expected)):
         track = state.select_next_track()

@@ -1652,7 +1652,8 @@ def test_rearranging_the_list_before_the_first_song_sets_the_first_lap(loaded_by
 def test_removing_a_song_keeps_the_order_an_operator_chose() -> None:
     tracks = [_starter_track(index) for index in range(8)]
     state = StationState(playlist=tracks, playlist_source=PlaylistSource(kind="starter"))
-    _play_next(state)
+    with patch("mammamiradio.core.models.random.shuffle"):
+        assert _play_next(state) is tracks[0]
     state.playlist = list(reversed(state.playlist))
     on_air = _play_next(state)
 
@@ -1663,11 +1664,13 @@ def test_removing_a_song_keeps_the_order_an_operator_chose() -> None:
         assert state.reserve_music_admission(f"queue-{index}", track) is True
         queued.append(track)
 
-    assert queued == [*(track for track in state.playlist if track is not on_air), on_air]
+    assert state.playlist[0] is on_air
+    assert queued == [state.playlist[1], on_air, *state.playlist[2:]]
 
 
+@pytest.mark.parametrize("queued_ahead", [False, True])
 @pytest.mark.parametrize("still_queued", [0, 2])
-def test_rearranging_the_list_too_late_for_this_lap_sets_the_next_one(still_queued: int) -> None:
+def test_rearranging_the_list_too_late_for_this_lap_sets_the_next_one(still_queued: int, queued_ahead: bool) -> None:
     tracks = [_starter_track(index) for index in range(6)]
     state = StationState(playlist=tracks, playlist_source=PlaylistSource(kind="starter"))
     queued = []
@@ -1686,8 +1689,16 @@ def test_rearranging_the_list_too_late_for_this_lap_sets_the_next_one(still_queu
     for index in range(6 - still_queued, 6):
         assert state.commit_music_admission(f"queue-{index}") is True
 
-    assert _play_next(state) is state.playlist[1], "the song that just played must not open the next lap"
-    assert [_play_next(state) for _ in range(5)] == [last, *state.playlist[2:]]
+    next_lap = []
+    for index in range(6):
+        track = state.select_next_track()
+        assert state.reserve_music_admission(f"next-{index}", track) is True
+        if not queued_ahead:
+            assert state.commit_music_admission(f"next-{index}") is True
+        next_lap.append(track)
+
+    assert next_lap[0] is not last, "the song that just played must not open the next lap"
+    assert next_lap == [state.playlist[1], last, *state.playlist[2:]]
 
 
 def test_adding_local_music_keeps_the_lap_order() -> None:

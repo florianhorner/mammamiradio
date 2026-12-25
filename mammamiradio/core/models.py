@@ -3375,8 +3375,12 @@ class StationState:
                 # rather than skipping an entry.
                 order = self.starter_lap_order or self.starter_listed_order
                 ready = sorted(pool, key=lambda track: order.index(track.cache_key))
-                # The song that just played waits, so that no lap opens with it.
-                if len(ready) > 1 and ready[0].cache_key == self.starter_last_admitted:
+                # The song that just played waits, so that no lap opens with it. In a
+                # lap that follows the playlist it waits for the opener only, and
+                # the rest keeps the order the operator sees.
+                opening = not self.starter_cycle_reserved and self.starter_cycle_remaining == starter_catalog
+                waits = bool(self.starter_lap_order) or opening
+                if waits and len(ready) > 1 and ready[0].cache_key == self.starter_last_admitted:
                     return ready[1]
                 return ready[0]
 
