@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import itertools
 import re
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
@@ -1288,7 +1289,9 @@ def test_starter_reservations_fill_lookahead_without_counting_as_air() -> None:
         state.select_next_track()
 
     assert state.commit_music_admission("queue-11") is True
-    assert state.select_next_track().cache_key == tracks[0].cache_key
+    next_lap = state.select_next_track()
+    assert next_lap.cache_key in {track.cache_key for track in tracks}
+    assert next_lap.cache_key != reserved[-1].cache_key
 
 
 def test_starter_reservation_rollback_restores_identity_without_advancing_cycle() -> None:
@@ -1517,16 +1520,217 @@ def test_mixed_starter_local_pool_uses_weighted_selector_not_bag_order() -> None
     assert local_weight == pytest.approx(starter_weight * 2.0)
 
 
-def test_starter_only_pool_keeps_bag_order() -> None:
+def test_starter_only_pool_walks_the_lap_order() -> None:
     first = _starter_track(0)
     second = _starter_track(1)
     state = StationState(playlist=[first, second], playlist_source=PlaylistSource(kind="starter"))
 
-    with patch("mammamiradio.core.models.random.choices") as choices:
+    with (
+        patch("mammamiradio.core.models.random.shuffle", side_effect=lambda order: order.reverse()),
+        patch("mammamiradio.core.models.random.choices") as choices,
+    ):
         picked = state.select_next_track()
 
     choices.assert_not_called()
-    assert picked is first
+    assert picked is second
+    assert state.starter_lap_order == [second.cache_key, first.cache_key]
+
+
+def _play_lap(state: StationState, lap: int) -> list[str]:
+    order = []
+    for index in range(len(state.playlist)):
+        track = state.select_next_track()
+        assert state.reserve_music_admission(f"lap-{lap}-{index}", track) is True
+        order.append(track.cache_key)
+    with pytest.raises(StarterCycleReservationPendingError):
+        state.select_next_track()
+    for index in range(len(state.playlist)):
+        assert state.commit_music_admission(f"lap-{lap}-{index}") is True
+    return order
+
+
+def test_real_catalog_laps_reshuffle_without_a_repeat_at_the_lap_change() -> None:
+    from mammamiradio.media.starter import load_starter_tracks
+
+    tracks = load_starter_tracks()
+    assert len(tracks) == 12
+    keys = {track.cache_key for track in tracks}
+    state = StationState(playlist=tracks, playlist_source=PlaylistSource(kind="starter"))
+
+    laps = [_play_lap(state, lap) for lap in range(3)]
+
+    for lap in laps:
+        assert sorted(lap) == sorted(keys)
+    for earlier, later in itertools.pairwise(laps):
+        assert later != earlier
+        assert later[0] != earlier[-1]
+    assert list(state.playlist) == tracks
+
+
+def test_new_lap_never_opens_with_the_song_a_pin_made_last() -> None:
+    tracks = [_starter_track(index) for index in range(4)]
+    state = StationState(playlist=tracks, playlist_source=PlaylistSource(kind="starter"))
+    first = state.select_next_track()
+    assert state.reserve_music_admission("a", first) is True
+    assert state.commit_music_admission("a") is True
+    lap_end = state.starter_lap_order[-1]
+    pinned = next(track for track in tracks if track.cache_key == lap_end)
+    state.set_pinned_track(pinned)
+    played = [first.cache_key]
+    for index in range(3):
+        track = state.select_next_track()
+        assert state.reserve_music_admission(f"b{index}", track) is True
+        assert state.commit_music_admission(f"b{index}") is True
+        played.append(track.cache_key)
+    assert played[1] == lap_end
+    last_aired = played[-1]
+    assert last_aired != lap_end
+
+    with patch(
+        "mammamiradio.core.models.random.shuffle",
+        side_effect=lambda order: order.sort(key=lambda key: key != last_aired),
+    ):
+        opener = state.select_next_track()
+
+    assert state.starter_lap_order[0] == last_aired
+    assert opener.cache_key == state.starter_lap_order[1]
+
+
+def test_identical_lap_is_redrawn() -> None:
+    tracks = [_starter_track(index) for index in range(3)]
+    state = StationState(playlist=tracks, playlist_source=PlaylistSource(kind="starter"))
+    state.starter_lap_order = sorted(track.cache_key for track in tracks)
+    draws = iter([lambda order: None, lambda order: order.reverse()])
+
+    with patch("mammamiradio.core.models.random.shuffle", side_effect=lambda order: next(draws)(order)):
+        state._shuffle_starter_lap({track.cache_key for track in tracks})
+
+    assert state.starter_lap_order == sorted((track.cache_key for track in tracks), reverse=True)
+
+
+def _play_next(state: StationState) -> Track:
+    track = state.select_next_track()
+    assert state.reserve_music_admission("next", track) is True
+    assert state.commit_music_admission("next") is True
+    return track
+
+
+def test_rearranging_the_list_sets_the_rest_of_the_lap_only() -> None:
+    tracks = [_starter_track(index) for index in range(6)]
+    state = StationState(playlist=tracks, playlist_source=PlaylistSource(kind="starter"))
+    played = [_play_next(state) for _ in range(2)]
+    state.playlist = list(reversed(state.playlist))
+
+    rest = [_play_next(state) for _ in range(4)]
+
+    assert rest == [track for track in state.playlist if track not in played]
+
+    with patch("mammamiradio.core.models.random.shuffle") as shuffle:
+        next_lap = [_play_next(state) for _ in range(6)]
+
+    shuffle.assert_called()
+    assert sorted(track.cache_key for track in next_lap) == sorted(track.cache_key for track in tracks)
+    assert next_lap[0] is not rest[-1]
+
+
+@pytest.mark.parametrize("loaded_by", ["startup", "source switch", "refill of an empty list"])
+def test_rearranging_the_list_before_the_first_song_sets_the_first_lap(loaded_by: str) -> None:
+    tracks = [_starter_track(index) for index in range(6)]
+    source = PlaylistSource(kind="starter")
+    if loaded_by == "startup":
+        state = StationState(playlist=list(tracks), playlist_source=source)
+    else:
+        state = StationState(playlist=[], playlist_source=source)
+        state._sync_starter_cycle()
+        load = state.switch_playlist if loaded_by == "source switch" else state.restore_playlist_if_still_empty
+        load(list(tracks), source)
+    state.playlist.insert(0, state.playlist.pop())
+
+    assert [_play_next(state) for _ in range(6)] == [tracks[5], *tracks[:5]]
+
+
+def test_removing_a_song_keeps_the_order_an_operator_chose() -> None:
+    tracks = [_starter_track(index) for index in range(8)]
+    state = StationState(playlist=tracks, playlist_source=PlaylistSource(kind="starter"))
+    with patch("mammamiradio.core.models.random.shuffle"):
+        assert _play_next(state) is tracks[0]
+    state.playlist = list(reversed(state.playlist))
+    on_air = _play_next(state)
+
+    state.playlist = [track for track in state.playlist if track is not tracks[3]]
+    queued = []
+    for index in range(7):
+        track = state.select_next_track()
+        assert state.reserve_music_admission(f"queue-{index}", track) is True
+        queued.append(track)
+
+    assert state.playlist[0] is on_air
+    assert queued == [state.playlist[1], on_air, *state.playlist[2:]]
+
+
+@pytest.mark.parametrize("queued_ahead", [False, True])
+@pytest.mark.parametrize("still_queued", [0, 2])
+def test_rearranging_the_list_too_late_for_this_lap_sets_the_next_one(still_queued: int, queued_ahead: bool) -> None:
+    tracks = [_starter_track(index) for index in range(6)]
+    state = StationState(playlist=tracks, playlist_source=PlaylistSource(kind="starter"))
+    queued = []
+    for index in range(6):
+        track = state.select_next_track()
+        assert state.reserve_music_admission(f"queue-{index}", track) is True
+        queued.append(track)
+    for index in range(6 - still_queued):
+        assert state.commit_music_admission(f"queue-{index}") is True
+
+    last = queued[-1]
+    state.playlist = [last, *(track for track in reversed(tracks) if track is not last)]
+    if still_queued:
+        with pytest.raises(StarterCycleReservationPendingError):
+            state.select_next_track()
+    for index in range(6 - still_queued, 6):
+        assert state.commit_music_admission(f"queue-{index}") is True
+
+    next_lap = []
+    for index in range(6):
+        track = state.select_next_track()
+        assert state.reserve_music_admission(f"next-{index}", track) is True
+        if not queued_ahead:
+            assert state.commit_music_admission(f"next-{index}") is True
+        next_lap.append(track)
+
+    assert next_lap[0] is not last, "the song that just played must not open the next lap"
+    assert next_lap == [state.playlist[1], last, *state.playlist[2:]]
+
+
+def test_adding_local_music_keeps_the_lap_order() -> None:
+    tracks = [_starter_track(index) for index in range(6)]
+    state = StationState(playlist=list(tracks), playlist_source=PlaylistSource(kind="starter"))
+    state.select_next_track()
+    lap = list(state.starter_lap_order)
+    local = Track(
+        title="Operator Local",
+        artist="Operator",
+        duration_ms=180_000,
+        source="local",
+        local_path=Path("/music/local.mp3"),
+    )
+
+    state.playlist.insert(0, local)
+    state.select_next_track()
+
+    assert state.starter_lap_order == lap
+
+
+def test_source_switch_clears_the_lap_order() -> None:
+    tracks = [_starter_track(index) for index in range(3)]
+    state = StationState(playlist=tracks, playlist_source=PlaylistSource(kind="starter"))
+    state.select_next_track()
+    assert state.starter_lap_order
+
+    state.switch_playlist([_starter_track(index) for index in range(3, 5)], PlaylistSource(kind="starter"))
+
+    assert state.starter_lap_order == []
+    picked = state.select_next_track()
+    assert picked.cache_key in state.starter_lap_order
 
 
 def test_restrict_to_source_limits_mixed_pool_to_starters() -> None:

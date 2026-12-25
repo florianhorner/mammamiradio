@@ -19,6 +19,7 @@ from fastapi import FastAPI
 from mammamiradio.audio.stream_format import stream_audio_metadata
 from mammamiradio.core.config import load_config
 from mammamiradio.core.models import PlaylistSource, Segment, SegmentType, StationState, Track
+from mammamiradio.media.starter import load_starter_tracks
 from mammamiradio.playlist.blocklist import load_blocklist
 from mammamiradio.playlist.downloader import YtdlpSearchOutcome
 from mammamiradio.playlist.local_library import initial_local_library_status
@@ -627,6 +628,44 @@ async def test_move_track_rejects_non_integer_indices_without_mutating_playlist(
     assert resp.json()["ok"] is False
     assert resp.json()["reason"] == "invalid_target"
     assert [t.spotify_id for t in app.state.station_state.playlist] == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("control", ["shuffle", "move", "shuffle_then_remove"])
+async def test_built_in_songs_play_in_the_order_the_control_room_shows(control):
+    app = _make_test_app()
+    state = app.state.station_state
+    state.playlist = load_starter_tracks()
+    state.playlist_source = PlaylistSource(kind="starter")
+    first = state.select_next_track()
+    assert state.reserve_music_admission("first", first) is True
+    assert state.commit_music_admission("first") is True
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        if control == "move":
+            resp = await client.post("/api/playlist/move", json=_move_target(app, 11, 0))
+        else:
+            resp = await client.post("/api/shuffle")
+        assert resp.json()["ok"] is True
+        if control == "shuffle_then_remove":
+            removed = next(index for index, track in enumerate(state.playlist) if track is not first)
+            resp = await client.post("/api/playlist/remove", json=_row_target(app, removed))
+            assert resp.json()["ok"] is True
+
+    expected = list(state.playlist)
+    if control != "shuffle_then_remove":
+        expected.remove(first)
+    elif expected[0] is first:
+        # Removing a song starts the round over; the song on air still does not open it.
+        expected[:2] = reversed(expected[:2])
+    played = []
+    for index in range(len(expected)):
+        track = state.select_next_track()
+        assert state.reserve_music_admission(f"rest-{index}", track) is True
+        played.append(track)
+
+    assert played == expected
 
 
 # ---------------------------------------------------------------------------
