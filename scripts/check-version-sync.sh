@@ -5,7 +5,7 @@ set -euo pipefail
 
 # Check if any version file is staged
 STAGED=$(git diff --cached --name-only 2>/dev/null || true)
-if ! echo "$STAGED" | grep -qE '(ha-addon/mammamiradio/config\.yaml|pyproject\.toml|custom_components/mammamiradio/manifest\.json)'; then
+if ! grep -qE '(ha-addon/mammamiradio/config\.yaml|pyproject\.toml|custom_components/mammamiradio/manifest\.json)' <<< "$STAGED"; then
     exit 0
 fi
 

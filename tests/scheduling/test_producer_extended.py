@@ -1459,8 +1459,9 @@ async def test_banter_after_session_resume_uses_expected_duration_context(tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.timeout(30)
 @pytest.mark.parametrize("packaged_available", [False, True])
-async def test_ad_quality_reject_preserves_owed_break_and_continues(tmp_path, live_ad_config, packaged_available):
+async def test_ad_quality_reject_preserves_owed_break_and_continues(live_ad_config, packaged_available, monkeypatch):
     state = _make_state()
     state.songs_since_ad = 9
     config = live_ad_config
@@ -1468,6 +1469,8 @@ async def test_ad_quality_reject_preserves_owed_break_and_continues(tmp_path, li
     config.ads.voices = [AdVoice(name="VoiceGuy", voice="it-IT-DiegoNeural", style="energetic")]
     config.pacing.ad_spots_per_break = 1
     queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=8)
+    monkeypatch.setattr(f"{MODULE}._canned_clip_cache", {})
+    monkeypatch.setattr(f"{MODULE}._known_invalid_packaged_ads", set())
     fallback = await _packaged_ad_segment(config, state) if packaged_available else None
     if packaged_available:
         assert fallback and fallback.path.is_file() and fallback.playback_start_callback()
@@ -1510,9 +1513,16 @@ async def test_ad_quality_reject_preserves_owed_break_and_continues(tmp_path, li
         patch(f"{MODULE}.shutil.copy2"),
         patch(f"{MODULE}.fetch_home_context", new_callable=AsyncMock),
     ):
-        await _run_until_queued(queue, state, config)
+        task = asyncio.create_task(run_producer(queue, state, config))
+        try:
+            seg = await queue.get()
+        finally:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
-    seg = queue.get_nowait()
     assert rejected_paths and all(not path.exists() for path in rejected_paths)
     if packaged_available:
         assert seg is fallback
