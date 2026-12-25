@@ -10502,7 +10502,8 @@ async def test_drain_bridge_queues_starter_music_when_norm_cache_is_cold(tmp_pat
     from mammamiradio.scheduling import producer
 
     state = _make_starter_state()
-    tracks = state.playlist
+    state._sync_starter_cycle()
+    lap_opener = state.starter_lap_order[0]
     config = _make_config()
     config.cache_dir = tmp_path
     config.tmp_dir = tmp_path
@@ -10555,8 +10556,8 @@ async def test_drain_bridge_queues_starter_music_when_norm_cache_is_cold(tmp_pat
     assert segment.metadata.get("music_reservation_id") == segment.metadata.get("queue_id")
     assert state.chaos_pending is ChaosSubtype.URGENT_INTERRUPT
     assert state.interrupt_slot is not None
-    assert state.played_tracks[-1].cache_key == tracks[0].cache_key
-    assert state.music_admission_reservations[segment.metadata["queue_id"]].cache_key == tracks[0].cache_key
+    assert state.played_tracks[-1].cache_key == lap_opener
+    assert state.music_admission_reservations[segment.metadata["queue_id"]].cache_key == lap_opener
     assert [(event["bridge_type"], event["source"]) for event in state.bridge_events] == [("drain", "starter_catalog")]
 
 
@@ -10806,7 +10807,8 @@ async def test_starter_bridge_preserves_pin_and_uses_starter_from_mixed_pool(tmp
     state.playlist_revision += 1
     state.set_pinned_track(pinned)
     pinned_revision = state.pinned_track_revision
-    starter = state.playlist[0]
+    state._sync_starter_cycle()
+    starter = next(track for track in state.playlist if track.cache_key == state.starter_lap_order[0])
     rendered_path = tmp_path / "starter.mp3"
     rendered_path.write_bytes(b"verified starter")
     rendered = producer.RenderedMusicTrack(

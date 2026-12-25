@@ -339,7 +339,12 @@ receipt, and the same manifest row together; never leave one of the three at a
 new revision. Discarding an unapproved ignored candidate changes no packaged
 state. The starter shuffle bag derives its cycle identity from the manifest
 digest, plays all twelve before repeating, and starts a fresh complete cycle
-when a new catalog is loaded; do not add or edit separate cycle-reset state.
+when a new catalog is loaded. That bag only sets the order in which the songs
+are loaded. While the station runs, `StationState` in `core/models.py` decides
+what plays next: `_sync_starter_cycle` shuffles the songs for each new lap, unless
+an operator has just rearranged the playlist, and `select_next_track` keeps a new
+lap from opening with the song that just played. Do not add or edit other
+cycle-reset state.
 
 A bundled-media change also updates the root changelog's Unreleased section; the
 add-on changelog receives the note in the release cut.

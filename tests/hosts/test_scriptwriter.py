@@ -2036,7 +2036,7 @@ async def test_write_news_flash_normal_mode_fallback_after_all_italian_repair_is
     ):
         _host, text, category = await write_news_flash(state, config, category="breaking")
 
-    assert "breaking news" in text.lower()
+    assert text in scriptwriter_module._NEWS_FLASH_STOCK["en"]
     assert "notizia" not in text.lower()
     assert category == "breaking"
 
@@ -2068,7 +2068,7 @@ async def test_write_news_flash_does_not_retire_callback_when_final_language_gua
     ):
         _host, text, _category = await write_news_flash(state, config, category="breaking", callback_gag="callback")
 
-    assert "breaking news" in text.lower()
+    assert text in scriptwriter_module._NEWS_FLASH_STOCK["en"]
     assert state.pending_callback_landed is False
 
     assert (state.language_guard_rejections, state.language_guard_failures) == (0, 1)
@@ -7044,29 +7044,20 @@ async def test_write_news_flash_english_station_without_english_arc_falls_back(c
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("super_italian", "expected", "forbidden"),
-    [(True, "notizia", "breaking news"), (False, "breaking news", "notizia")],
-)
-async def test_write_news_flash_no_llm_fallback_follows_spoken_mode(config, state, super_italian, expected, forbidden):
+@pytest.mark.parametrize(("super_italian", "language"), [(True, "it"), (False, "en")])
+async def test_write_news_flash_no_llm_fallback_follows_spoken_mode(config, state, super_italian, language):
     """The no-LLM stock line follows the live spoken mode, not just station language."""
     config.anthropic_api_key = ""  # force the no-LLM fallback path
     config.super_italian_mode = super_italian
 
     _host, text, _category = await write_news_flash(state, config)
 
-    assert expected in text.lower()
-    assert forbidden not in text.lower()
+    assert text in scriptwriter_module._NEWS_FLASH_STOCK[language]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("super_italian", "expected", "forbidden"),
-    [(True, "notizia", "breaking news"), (False, "breaking news", "notizia")],
-)
-async def test_write_news_flash_exception_fallback_follows_spoken_mode(
-    config, state, super_italian, expected, forbidden
-):
+@pytest.mark.parametrize(("super_italian", "language"), [(True, "it"), (False, "en")])
+async def test_write_news_flash_exception_fallback_follows_spoken_mode(config, state, super_italian, language):
     """The EXCEPTION fallback path is mode-driven too, matching no-LLM fallback."""
     config.super_italian_mode = super_italian
 
@@ -7077,8 +7068,7 @@ async def test_write_news_flash_exception_fallback_follows_spoken_mode(
     ):
         _host, text, category = await write_news_flash(state, config, category="sports")
 
-    assert expected in text.lower()
-    assert forbidden not in text.lower()
+    assert text in scriptwriter_module._NEWS_FLASH_STOCK[language]
     assert category == "sports"
 
 
@@ -7395,10 +7385,7 @@ async def test_super_italian_non_italian_stock_fallbacks_use_english(config, sta
 
     assert scriptwriter_module._spoken_fallback_language(config) == "en"
     assert transition == "Stay close, amici — a quick word from our sponsors."
-    assert (
-        scriptwriter_module._news_flash_fallback(config)
-        == "And in breaking news: everything's fine, amici. More or less."
-    )
+    assert scriptwriter_module._news_flash_fallback(config) in scriptwriter_module._NEWS_FLASH_STOCK["en"]
     assert scriptwriter_module._ad_fallback_text(brand, config) == "FallbackBrand. Because you deserve it, amici."
 
 
@@ -8310,7 +8297,7 @@ async def test_write_news_flash_degrades_to_stock_copy_when_registry_unavailable
     ):
         _host, text, _category = await write_news_flash(state, config)
 
-    assert "breaking news" in text.lower()
+    assert text in scriptwriter_module._NEWS_FLASH_STOCK["en"]
 
 
 # --- Concurrent auth-flood prevention ---

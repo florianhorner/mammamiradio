@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -69,6 +70,23 @@ def test_shipped_manifest_is_valid_and_declares_reviewed_spoken_assets():
     assert sum(entry.special for entry in banter) == 3
     assert is_approved_spoken_asset(recovery[0]) is True
     assert is_approved_spoken_asset(first_listen[0]) is True
+
+
+@pytest.mark.parametrize(
+    "readme",
+    ["README.md", "ha-addon/mammamiradio/README.md", "ha-addon/mammamiradio-edge/README.md"],
+)
+def test_readmes_give_the_packaged_breaks_and_ads_of_each_mode(readme):
+    text = " ".join((Path(__file__).resolve().parents[2] / readme).read_text(encoding="utf-8").split())
+    stated = {
+        "banter": re.findall(r"(\d+) (?:prerecorded )?(?:Demo Radio )?breaks", text),
+        "ads": re.findall(r"(\d+) (?:finished fictional )?ads", text),
+    }
+
+    for subdir, numbers in stated.items():
+        entries = approved_spoken_asset_entries(subdir)
+        packaged = [sum(entry.mode == mode for entry in entries) for mode in ("normal", "super_italian")]
+        assert [int(number) for number in numbers] == packaged
 
 
 def test_missing_manifest_and_unlisted_audio_fail_closed(tmp_path):
