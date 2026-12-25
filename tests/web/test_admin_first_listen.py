@@ -400,10 +400,13 @@ def test_privacy_preview_is_explicit_and_independent_of_writing() -> None:
     assert "home_moments" in html
     assert "We won’t request Home details unless you ask for a preview." in html
     assert "Nothing goes to a writing service until you agree." in html
-    assert "Preview the details. You decide what goes on air." in html
+    assert "Preview the details. You decide whether to share." in html
+    assert "Listen and preview without a key." in html and "A voice key alone won’t do." in html
+    assert "one supported weather source" in html and "including weather if it becomes available later" in html
+    assert "Their next conversation" not in html and "Let the hosts use daylight only" not in html
     assert "apiResponse('POST','/api/setup/home-context-preview',{},FIRST_LISTEN_TIMEOUTS.preview)" in html
     assert (
-        "apiResponse('PATCH','/api/setup/home-context-choice',{enabled:requestedEnabled},FIRST_LISTEN_TIMEOUTS.privacy)"
+        "apiResponse('PATCH','/api/setup/home-context-choice',{enabled:requestedEnabled},FIRST_LISTEN_TIMEOUTS.privacy,previewHeaders)"
         in html
     )
     assert "Keep Home private" in html
@@ -413,6 +416,7 @@ def test_privacy_preview_is_explicit_and_independent_of_writing() -> None:
     keep_private = _function("chooseFirstListenPrivacy", "renderHomeContextPreviewGate")
     assert "loadHomeContextPreview" not in keep_private
     assert "requestedEnabled&&!_firstListenUi.privacyPreviewValid" in keep_private
+    assert "requestedEnabled?{'X-Home-Preview':homePreviewId}:{}" in keep_private
     preview = _function("loadHomeContextPreview", "loadCachedHomeContextDiagnostics")
     assert "_firstListenUi.privacyPreviewValid=false" in preview
     assert "_firstListenUi.privacyPreviewValid=true" in preview
@@ -464,8 +468,11 @@ def test_first_listen_distinguishes_configured_unchecked_sources() -> None:
 
 def test_privacy_choice_invalidates_the_client_preview_proof() -> None:
     choice = _function("chooseFirstListenPrivacy", "renderHomeContextPreviewGate")
-    assert "_firstListenUi.privacyPreviewValid=false" in choice
-    assert "_firstListenUi.privacyPreview='untouched'" in choice
+    discard = _function("discardHomePreview", "loadHomeContextPreview")
+    assert choice.count("discardHomePreview()") >= 4
+    assert "_firstListenUi.privacyPreviewValid=false" in discard
+    assert "_firstListenUi.privacyPreview='untouched'" in discard
+    assert "homePreviewId=''" in discard and "replaceChildren()" in discard
     assert "if(receiptRepairAccepted)" in choice
     assert "else if(code==='preview_required')" in choice
     assert "_firstListenUi.privacyReceiptChoice=requestedEnabled" in choice
@@ -525,7 +532,7 @@ def test_first_listen_actions_fail_closed_on_http_or_payload_errors() -> None:
         (
             "chooseFirstListenPrivacy",
             "renderHomeContextPreviewGate",
-            "apiResponse('PATCH','/api/setup/home-context-choice',{enabled:requestedEnabled},FIRST_LISTEN_TIMEOUTS.privacy)",
+            "apiResponse('PATCH','/api/setup/home-context-choice',{enabled:requestedEnabled},FIRST_LISTEN_TIMEOUTS.privacy,previewHeaders)",
             "_firstListenUi.privacyChoice=requestedEnabled",
         ),
     )

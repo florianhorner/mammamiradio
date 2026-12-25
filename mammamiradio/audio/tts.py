@@ -86,6 +86,7 @@ _XML_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 # returns "Invalid voice" or a cloud provider returns a non-retryable auth/voice
 # error. Reset via reset_voice_failures().
 _failed_edge_voices: set[str] = set()
+_unrecovered_edge_voices: set[tuple[str, str]] = set()  # (requested engine, requested voice)
 _failed_cloud_voices: set[tuple[str, str, str, str]] = set()
 # Provider-wide failures (timeouts, 5xx, revoked credentials) are broader than
 # one voice. The route breaker keeps later parts on Edge until the route is
@@ -188,9 +189,14 @@ def _configured_openai_tts_model() -> str | None:
     return load_model_registry(Path(MODEL_REGISTRY_FILENAME)).tts_model("openai")
 
 
+def edge_has_failed_voices() -> bool:
+    return bool(_unrecovered_edge_voices)
+
+
 def reset_voice_failures() -> None:
     """Clear memoized voice and route failures (tests, and a credential save)."""
     _failed_edge_voices.clear()
+    _unrecovered_edge_voices.clear()
     with _cloud_voice_state_lock:
         _failed_cloud_voices.clear()
         _failed_cloud_routes.clear()
@@ -525,6 +531,9 @@ async def _run_cloud_route_attempt(
             _resolve_unfinished_cloud_route_probe(route_key, expected_generation=generation)
 
 
+KEYLESS_EDGE_REASON = "Runtime TTS fallback: elevenlabs=missing_credentials"
+
+
 def _record_tts_runtime_state(
     state: StationState | None,
     *,
@@ -575,7 +584,9 @@ def _record_tts_runtime_state(
             active = [(engine, reason or "fallback active")] if fallback_active else []
             prior_fallback_reason = ""
         aggregate_active = bool(active) or bool(prior_fallback_reason)
-        if active:
+        if active == [("elevenlabs", "missing_credentials")]:
+            aggregate_reason = prior_fallback_reason or KEYLESS_EDGE_REASON
+        elif active:
             aggregate_reason = "Runtime TTS fallback: " + "; ".join(
                 f"{provider}={details}" for provider, details in active
             )
@@ -1438,7 +1449,7 @@ async def synthesize(
         voice = fallback_voice
 
     edge_voice = _coerce_edge_voice(voice, edge_fallback_voice=edge_fallback_voice)
-    if not fallback_reason and edge_voice != voice:
+    if fallback_reason in ("", "missing_credentials") and edge_voice != voice:
         fallback_reason = "invalid_edge_voice"
 
     # Honour runtime memoization: if this voice already failed once this
@@ -1450,7 +1461,9 @@ async def synthesize(
             fallback_voice,
         )
         edge_voice = fallback_voice
-        fallback_reason = fallback_reason or "edge_voice_disabled_session"
+        _unrecovered_edge_voices.add((requested_engine, requested_voice))
+        if fallback_reason in ("", "missing_credentials"):
+            fallback_reason = "edge_voice_disabled_session"
 
     if fallback_reason:
         _record_tts_fallback(
@@ -1474,6 +1487,8 @@ async def synthesize(
             )
             _unlink_many([raw_path])
 
+            if fallback_reason in ("", "missing_credentials"):
+                _unrecovered_edge_voices.discard((requested_engine, requested_voice))
             if fallback_reason:
                 character = f" character={host_name}" if host_name else ""
                 logger.info(
@@ -1494,7 +1509,8 @@ async def synthesize(
             final_error = e
             # Memoize the failure so subsequent segments skip this voice.
             _failed_edge_voices.add(edge_voice)
-            if not fallback_reason:
+            _unrecovered_edge_voices.add((requested_engine, requested_voice))
+            if fallback_reason in ("", "missing_credentials"):
                 fallback_reason = "edge_voice_failure"
                 _record_tts_fallback(
                     state,

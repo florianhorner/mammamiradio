@@ -159,10 +159,10 @@ Then, in **First Listen** (the automatic fresh-install landing):
 6. Select **Keep Home private** without opening the preview. Confirm
    First Listen says that no Home Assistant data was requested and that AI
    hosts remain optional.
-7. Reset the radio-only flow, preview Home context, and verify that generic
-   daylight is disclosed as ambient-only and not meaningful personalization,
-   with **Keep Home private** recommended. Do not enable it for the
-   acceptance path.
+7. Reset the radio-only flow, preview Home context, and verify that a
+   daylight-only preview says it won't tell the hosts much about your home, and
+   that **Check again** and **Keep Home private** stay available. Do not enable
+   sharing for the acceptance path.
 
 First Listen proof here is browser playback in `/admin` plus human audible
 confirmation. Step 5 additionally exercises `media_player.play_media`, the
