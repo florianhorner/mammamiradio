@@ -1908,6 +1908,7 @@ body[data-sticky-onair="true"] .producer-sticky-strip {
 .mmr-air-badge{font-family:var(--font-mono);font-size:10px;letter-spacing:.1em;text-transform:uppercase}
 .mmr-status-freshness{max-width:100%;letter-spacing:.04em;text-transform:none;overflow-wrap:anywhere}
 .mmr-status-freshness[hidden]{display:none}
+#pipelineAiCheck[hidden]{display:none}
 .mmr-console.is-idle .mmr-air-title{font-size:16px;font-style:normal;color:var(--muted);margin-top:4px}
 .mmr-console.is-idle .mmr-air-artist{display:none}
 .mmr-console.is-idle .mmr-air-progress{display:none}
@@ -2808,8 +2809,10 @@ body[data-first-listen-entry="complete"] #first-listen-panel{display:none!import
                   <div class="setup-home-preview-section" id="homeContextPreviewSection">
                     <p class="setup-note" id="homeCompatibilityNotice" role="status" hidden></p>
                     <div class="semantic-visual permission-primer">
-                      <div class="home-inspiration" aria-hidden="true"><span>☀<small>Daylight</small></span><span>☁<small>Weather</small></span><span>♫<small>Their next conversation</small></span></div>
-                      <p class="privacy-promise" id="firstListenHomePromise">Preview the details. You decide what goes on air.</p>
+                      <div class="home-inspiration" aria-hidden="true"><span>☀<small>Daylight</small></span><span>☁<small>Weather</small></span><span>♫<small>Host inspiration</small></span></div>
+                      <p class="privacy-promise" id="firstListenHomePromise">Preview the details. You decide whether to share.</p>
+                      <p class="privacy-promise"><strong>Listen and preview without a key.</strong> To mention these details, the hosts need a working AI writing connection. A voice key alone won’t do.</p>
+                      <p class="privacy-promise">Daylight comes from Home Assistant’s sun information. Weather needs one supported weather source, such as the Met.no integration. If you just added it, check again.</p>
                     </div>
                     <details class="first-listen-explanation permission-explanation">
                       <summary>Why does the preview come first?</summary>
@@ -2820,11 +2823,12 @@ body[data-first-listen-entry="complete"] #first-listen-panel{display:none!import
                       </div>
                     </details>
                     <div class="ha-preview" id="haContextPreview" role="region" aria-label="Your Home preview" tabindex="-1"><div class="empty">No Home Assistant data has been requested for this preview.</div></div>
+                    <p class="privacy-promise" id="firstListenSharingScope" hidden>Sharing covers eligible details as they change, including weather if it becomes available later. The hosts need AI writing to use them.</p>
                     <template id="haPreviewActionTemplate"><button type="button" class="btn btn-util ha-preview-action" data-stopped-exempt></button></template>
                     <p class="setup-note" id="firstListenHomeUnavailable" hidden>Home Assistant isn’t connected yet. Keep listening, then connect it from Station controls whenever you’re ready.</p>
                     <div class="first-listen-actions">
                       <button type="button" class="btn btn-trigger setup-home-preview-action" id="firstListenPreviewBtn" data-stopped-exempt onclick="loadHomeContextPreview(this)" disabled>Preview my Home</button>
-                      <button type="button" class="btn btn-util first-listen-action" id="firstListenEnableContextBtn" data-stopped-exempt onclick="chooseFirstListenPrivacy(true,this)" disabled hidden>Share these details</button>
+                      <button type="button" class="btn btn-util first-listen-action" id="firstListenEnableContextBtn" aria-describedby="firstListenSharingScope" data-stopped-exempt onclick="chooseFirstListenPrivacy(true,this)" disabled hidden>Share these details</button>
                       <button type="button" class="btn btn-util first-listen-action" id="firstListenKeepOffBtn" data-stopped-exempt onclick="chooseFirstListenPrivacy(false,this)" disabled>Keep Home private</button>
                     </div>
                     <button type="button" class="btn btn-util connection-back" data-stopped-exempt onclick="showFirstListenConnection('writing')">Back to writing</button>
@@ -3583,8 +3587,9 @@ function nowTypeStatus(type){
 }
 
 async function api(m,p,b,timeoutMs){const o={method:m,headers:H()};if(b)o.body=JSON.stringify(b);let _t=null;if(timeoutMs){const c=new AbortController();o.signal=c.signal;_t=setTimeout(()=>c.abort(),timeoutMs);}try{return(await fetch(_base+p,o)).json()}finally{if(_t)clearTimeout(_t);}}
-async function apiResponse(m,p,b,timeoutMs){
+async function apiResponse(m,p,b,timeoutMs,headers={}){
   const options={method:m,headers:H()};
+  Object.assign(options.headers,headers);
   if(b)options.body=JSON.stringify(b);
   let deadline=null;
   if(timeoutMs){
@@ -3718,6 +3723,10 @@ function showAdminTab(name,{render=true,persist=true}={}){
   const setupContext=document.getElementById('firstListenSetupContext');
   const setupTab=document.getElementById('tab-setup'),setupPanel=document.getElementById('first-listen-panel');
   const restoreFocus=name!=='setup'&&_activeTab==='setup'&&(setupContext?.contains(document.activeElement)||document.activeElement===setupTab||document.activeElement===setupPanel);
+  if(name!==_activeTab&&(_activeTab==='setup'||_activeTab==='motore')&&_firstListenUi.privacyPreview!=='untouched'){
+    discardHomePreview();
+    renderFirstListenProgress();
+  }
   delete document.body.dataset.firstListenSetupView;
   setFirstListenSetupView();
   if(name!=='setup'&&_firstListenUi.restarting){
@@ -4774,6 +4783,9 @@ function statusDot(state,label,title=''){
 }
 function stationRuntimeVerdict(st,caps){
   const runtime=st?.runtime_status||{};
+  const freeVoices=runtime.presentation_reason==='keyless_edge';
+  const degraded=runtime.health_state==='degraded'&&!freeVoices;
+  const detail=freeVoices?'Recorded hosts · Free voices · Edge (online)':runtime.health_explanation;
   const fastGoldenPath=st?.golden_path;
   const goldenPath=fastGoldenPath||caps?.golden_path||{};
   const guidedStream=caps?.guided_setup?.stream||{};
@@ -4787,11 +4799,10 @@ function stationRuntimeVerdict(st,caps){
     return {state:'working',label:'Starting',detail:runtime.health_explanation||'Stream Engine is rebuilding listener-audible audio.'};
   }
   if(runtime.station_on_air===true){
-    const degraded=runtime.health_state==='degraded';
     return {
       state:degraded?'degraded':'ready',
       label:degraded?'On air with backup':'On air',
-      detail:runtime.health_explanation||'Stream Engine is on air.',
+      detail:detail||'Stream Engine is on air.',
     };
   }
   if(goldenPath.blocking===true||(!fastGoldenPath&&guidedStream.status==='blocked')){
@@ -4801,11 +4812,10 @@ function stationRuntimeVerdict(st,caps){
     if(activeListenerCount(st)>0){
       return {state:'working',label:'Starting',detail:runtime.health_explanation||'Stream Engine is preparing audio for the listener.'};
     }
-    const degraded=runtime.health_state==='degraded';
     return {
       state:degraded?'degraded':'ready',
       label:degraded?'Ready with backup':'Ready',
-      detail:runtime.health_explanation||'Stream Engine is ready for the next listener.',
+      detail:detail||'Stream Engine is ready for the next listener.',
     };
   }
   if(guidedStream.status==='ready'||fastGoldenPath?.blocking===false){
@@ -4824,6 +4834,7 @@ function pipelineHostStatus(c){
   const anthropicConfigured=Boolean(c?.anthropic_key);
   const openaiConfigured=Boolean(c?.openai);
   if(!anthropicConfigured&&!openaiConfigured){
+    if(c?.script_llm!==false||c.anthropic_key!==false||c.openai!==false)return checkingAiHosts;
     return{
       state:'ready',
       label:'Demo Radio · ready',
@@ -4899,7 +4910,7 @@ function updatePipelineStatus(caps,st){
 function statusRow(title,state,label,detail){
   return `<div class="status-row"><div class="status-copy"><div class="status-title">${esc(title)}</div><div class="status-detail">${esc(detail)}</div></div>${statusChip(state,label)}</div>`;
 }
-function runtimeProviderRow(title,item,stationOnAir){
+function runtimeProviderRow(title,item,stationOnAir,freeVoices=false){
   const latest=item?.latest_observation||null;
   const operational=latest||item;
   let state,label;
@@ -4909,6 +4920,9 @@ function runtimeProviderRow(title,item,stationOnAir){
   }else if(operational?.recovery_mode==='transient'){
     state='working';
     label='Auto-recovering';
+  }else if(freeVoices){
+    state='ready';
+    label='Free voices · Edge';
   }else{
     state=operational?.fallback_active?'degraded':'ready';
     label=operational?.fallback_active?'Fallback':'Primary';
@@ -4926,7 +4940,7 @@ function runtimeProviderRow(title,item,stationOnAir){
     :'';
   const detail=[
     observationLabel+': '+(item?.current_label||item?.current_provider||'—'),
-    currentReason,
+    freeVoices&&latest?'':currentReason,
     'Primary: '+(item?.primary_label||item?.primary_provider||'—'),
     latestLine,
     guidanceLine,
@@ -5025,6 +5039,7 @@ function updateRuntimeStatus(st){
     const providers=rs.providers||{};
     const failoverEvents=rs.failover_events||[];
     const lastFailover=failoverEvents[0];
+    const failoverState=lastFailover&&lastFailover.presentation_reason!=='keyless_edge'?'degraded':'idle';
     const eventLine=lastFailover
       ? `${lastFailover.provider_class_label||'Provider'}: ${lastFailover.from_provider_label||'—'} → ${lastFailover.to_provider_label||'—'} · ${lastFailover.reason||''} · ${fmtRuntimeTs(lastFailover.timestamp)}`
       : (rs.no_failover_message||'No failover in current session.');
@@ -5140,13 +5155,13 @@ function updateRuntimeStatus(st){
       statusRow('Current health',headerState,headerLabel,headerDetail),
       runtimeProviderRow('Audio source',providers.audio_source,stationOnAir),
       runtimeProviderRow('Script provider',providers.script_provider,stationOnAir),
-      runtimeProviderRow('TTS provider',providers.tts_provider,stationOnAir),
+      runtimeProviderRow('TTS provider',providers.tts_provider,stationOnAir,rs.presentation_reason==='keyless_edge'),
       continuityRow,
       rescueRow,
       rotationRow,
       wasteRow,
       timingRow,
-      statusRow('Recent failover',lastFailover?'degraded':'idle',lastFailover?'Recorded':'None',eventLine)
+      statusRow('Recent failover',failoverState,lastFailover?'Recorded':'None',eventLine)
     ].join('');
   }catch(e){
     console.error('status_card_render_errors',{event:'status_card_render_errors',error:String(e)});
@@ -5582,6 +5597,7 @@ function openSetupPanel(focus=''){
 function firstListenRestartBusy(){return _firstListenUi.busy||_firstListenUi.keySaving||_firstListenUi.receiptSaving||_firstListenUi.privacySaving||_firstListenUi.privacyPreview==='previewing';}
 function restartFirstListen(){
   if(firstListenRestartBusy())return;
+  discardHomePreview();
   _firstListenUi.connectionStage='invite';
   cancelFirstListenHandoff();stopFirstListenGuide();
   Object.assign(_firstListenUi,{restarting:true,selectionDirty:true,retestPending:true,selectedEntityId:'',selectedName:'',attemptId:'',dispatch:'ready',verification:'awaiting',privacyChoice:null,privacyReceiptChoice:null,privacyPreview:'untouched',privacyPreviewValid:false,privacyPreviewUseful:false,householdProof:'ready',householdExample:'',householdExamplesHeard:[],repairOpen:false,reviewStep:'',optionalStep:'',reviewTrigger:null,showSuccess:false,successAnnounced:false,activationStartedAt:0,activationMs:null,firstUnresolvedRenderedAt:performance.now()});
@@ -5659,12 +5675,22 @@ function renderGuidedSetupStrip(setup){
   strip.classList.toggle('show',show);
   if(!entries.length){chips.innerHTML='';actions.innerHTML='';return;}
   chips.innerHTML=entries.map(item=>{
+    const optional=setup.guided_setup.ai_hosts?.status==='missing';
+    if(optional&&item.id==='ai_hosts'&&item.status==='missing'){
+      return '<span class="setup-strip-chip status-inline idle" data-s="idle">AI writing: Optional</span>';
+    }
+    if(optional&&item.id==='home_context'&&item.status==='waiting_ai'){
+      const privacy=setup.guided_setup.privacy;
+      const access=setup.guided_setup.home_context?.homeassistant_access;
+      const choice=privacy?.enabled?'Sharing on':privacy?.enabled===false?'Private':'Review choice';
+      return `<span class="setup-strip-chip status-inline idle" data-s="idle">Home: ${choice}${access===false?' · Not connected':''}</span>`;
+    }
     const state=setupStripVisualState(item.status);
     return `<span class="setup-strip-chip status-inline ${state}" data-s="${state}">${esc(item.label||'Setup')}: ${esc(item.display_status||item.status||'checking')}</span>`;
   }).join('');
   const primary=stripData.primary_action||{};
   const primaryKind=primary.kind||'review_setup';
-  const primaryLabel=primary.label||'Review setup';
+  const primaryLabel=primaryKind==='add_ai_key'?'Review setup':primary.label||'Review setup';
   const primaryTarget=primary.target||(primaryKind==='open_listener'?'listen':'setup');
   const primaryFocus=primary.focus||'';
   const primaryHandler=(primaryTarget==='listen'||primaryKind==='open_listener')
@@ -5796,6 +5822,7 @@ function focusFirstListenStep(key){
   return false;
 }
 function closeFirstListenExpansion({restoreFocus=true}={}){
+  discardHomePreview();
   const trigger=_firstListenUi.reviewTrigger;
   _firstListenUi.reviewStep='';
   _firstListenUi.optionalStep='';
@@ -5815,9 +5842,7 @@ function toggleFirstListenReview(key,trigger){
   _firstListenUi.reviewTrigger=trigger||null;
   if(key==='privacy'){
     _firstListenUi.connectionStage='home';
-    _firstListenUi.privacyPreview='untouched';
-    _firstListenUi.privacyPreviewValid=false;
-    _firstListenUi.privacyPreviewUseful=false;
+    discardHomePreview();
     renderHomeContextPreview({ok:true,status:'review',entities:[]});
   }
   renderFirstListenProgress();
@@ -5829,6 +5854,7 @@ function toggleFirstListenOptional(key,trigger){
   _firstListenUi.connectionStage='writing';
   _keysEditMode=false;
   stopFirstListenGuide();
+  discardHomePreview();
   _firstListenUi.optionalStep=key;
   _firstListenUi.reviewStep='';
   _firstListenUi.reviewTrigger=trigger||null;
@@ -5838,6 +5864,7 @@ function toggleFirstListenOptional(key,trigger){
 function showFirstListenConnection(stage){
   const projection=firstListenProjection();
   if(!projection.privacyUnlocked||_firstListenUi.keySaving||_firstListenUi.privacySaving)return;
+  if(stage!=='home')discardHomePreview();
   stopFirstListenGuide();
   _firstListenUi.keySaveRefused='';
   _firstListenUi.connectionStage=stage;
@@ -5939,7 +5966,7 @@ function renderFirstListenConnection(){
   document.getElementById('firstListenPrivacySummary').hidden=home&&!p.privacyReviewed;
   document.getElementById('firstListenPrivacyChip').hidden=home&&!p.privacyReviewed&&!p.privacyEnabled;
   document.querySelector('.home-inspiration').hidden=p.legacy||p.first.install_origin==='existing';
-  document.getElementById('firstListenHomePromise').textContent=p.privacyEnabled?'Your saved sharing is on. Review exactly what the hosts may receive.':'Preview the details. Nothing goes to a writing service until you agree.';
+  document.getElementById('firstListenHomePromise').textContent=p.privacyEnabled?'Your saved sharing is on. Review what the hosts may receive.':'Preview the details. Nothing goes to a writing service until you agree.';
   document.querySelectorAll('[data-connection-stage]').forEach(pane=>{pane.hidden=pane.dataset.connectionStage!==(stage==='voices'?'voices':'writing');});
   const provider=document.getElementById('firstListenWritingProvider').value;
   const keyLink=document.getElementById('firstListenKeyLink');
@@ -6639,9 +6666,9 @@ function renderFirstListenProgress(){
   const privacyReceiptFailed=_firstListenUi.privacyReceiptChoice!==null;
   if(previewBtn){
     previewBtn.disabled=!projection.privacyUnlocked||!projection.haAccess||_firstListenUi.privacySaving||_firstListenUi.privacyPreview==='previewing';
-    previewBtn.hidden=_firstListenUi.privacyPreviewValid||!projection.haAccess;
-    firstListenSetActionTone(previewBtn,true);
-    previewBtn.textContent=_firstListenUi.privacyPreview==='previewing'?'Preparing preview…':privacyReceiptFailed&&pendingPrivacyChoice===true?'Preview my Home again':'Preview my Home';
+    previewBtn.hidden=!projection.haAccess&&_firstListenUi.privacyPreview==='untouched';
+    firstListenSetActionTone(previewBtn,!_firstListenUi.privacyPreviewValid);
+    previewBtn.textContent=_firstListenUi.privacyPreview==='previewing'?'Preparing preview…':_firstListenUi.privacyPreview==='untouched'?'Preview my Home':'Check again';
   }
   if(keepOffBtn){
     keepOffBtn.disabled=!projection.privacyUnlocked;
@@ -6654,12 +6681,13 @@ function renderFirstListenProgress(){
     enableBtn.hidden=!_firstListenUi.privacyPreviewValid;
     enableBtn.disabled=!projection.privacyUnlocked||!_firstListenUi.privacyPreviewValid||(projection.privacyEnabled&&!receiptRetry&&!_firstListenUi.privacySaving);
     enableBtn.setAttribute('aria-disabled',_firstListenUi.privacySaving?'true':'false');
-    enableBtn.textContent=receiptRetry?(privacyReceiptFailed?'Save shared choice again':'Save shared choice'):_firstListenUi.privacyPreview==='ambient_only'?'Let the hosts use daylight only':'Share these details';
+    enableBtn.textContent=receiptRetry?(privacyReceiptFailed?'Save shared choice again':'Save shared choice'):'Share these details';
     firstListenSetActionTone(enableBtn,true);
   }
   const previewVisible=_firstListenUi.privacyPreview!=='untouched';
   if(previewBox)previewBox.hidden=!previewVisible;
   if(permissionPrimer)permissionPrimer.hidden=_firstListenUi.privacyPreviewValid;
+  document.getElementById('firstListenSharingScope').hidden=!_firstListenUi.privacyPreviewValid;
   const privacyStep=document.getElementById('firstListenPrivacyStep');
   if(privacyStep)privacyStep.setAttribute('aria-busy',_firstListenUi.privacySaving||_firstListenUi.privacyPreview==='previewing'?'true':'false');
   const privacySummary=document.getElementById('firstListenPrivacySummary');
@@ -6677,11 +6705,11 @@ function renderFirstListenProgress(){
     if(privacySummary)privacySummary.textContent='Home context is on. See what the hosts would receive, then save your choice.';
   }else if(projection.privacyUnlocked){
     if(_firstListenUi.privacyPreview==='ambient_only'){
-      firstListenSetChip('firstListenPrivacyChip','degraded','Nothing useful yet');
-      if(privacySummary)privacySummary.textContent='Home Assistant only found daylight. Turning on Home context would not make the show more personal yet.';
+      firstListenSetChip('firstListenPrivacyChip','idle','Daylight');
+      if(privacySummary)privacySummary.textContent='Only daylight is available right now. Weather may become available later.';
     }else if(_firstListenUi.privacyPreviewValid&&_firstListenUi.privacyPreviewUseful){
       firstListenSetChip('firstListenPrivacyChip','ready','Preview ready');
-      if(privacySummary)privacySummary.textContent='You can see exactly what the hosts would receive. Nothing was sent to an AI service.';
+      if(privacySummary)privacySummary.textContent='These details can change. The preview sent nothing to a writing service.';
     }else if(_firstListenUi.privacyPreviewValid){
       firstListenSetChip('firstListenPrivacyChip','degraded','Nothing useful yet');
       if(privacySummary)privacySummary.textContent='Home Assistant found no details the hosts could use. Keep Home context off, or check again later.';
@@ -6730,7 +6758,7 @@ function renderHomeContextPreview(data,targetId='haContextPreview'){
   if(!data||data.ok===false){
     const empty=document.createElement('div');
     empty.className='empty';
-    empty.textContent='The preview is unavailable right now. Home context stays off.';
+    empty.textContent='The preview is unavailable right now. Check again. Your sharing choice hasn’t changed.';
     box.appendChild(empty);
     return;
   }
@@ -6752,19 +6780,19 @@ function renderHomeContextPreview(data,targetId='haContextPreview'){
   if(!rows.length){
     const empty=document.createElement('div');
     empty.className='empty';
-    empty.textContent=payload.status==='checking'?'Home Assistant is still gathering the details.':'Home Assistant found no details the hosts could use. The hosts received nothing.';
+    empty.textContent=payload.status==='checking'?'Home Assistant is still gathering the details.':'No details are available right now. Check again after adding a weather source.';
     box.appendChild(empty);
     return;
   }
-  const ambientOnly=payload.status==='ambient_only'||payload.context_value==='ambient_only'||payload.useful_context===false;
+  const ambientOnly=payload.context_value==='ambient_only'||(!payload.context_value&&payload.status==='ambient_only');
   let rowMount=box;
   if(ambientOnly){
     const note=document.createElement('div');
     note.className='ha-preview-value-note';
     const title=document.createElement('strong');
-    title.textContent='Nothing worth putting on air yet.';
+    title.textContent='Only daylight is available right now.';
     const copy=document.createElement('span');
-    copy.textContent=' Home Assistant only found daylight. You can inspect it below, but turning on Home context would not change what you hear.';
+    copy.textContent=' With AI writing, it may come up in conversation, but it won’t tell the hosts much about your home.';
     note.append(title,copy);
     const details=document.createElement('details');
     details.className='ha-preview-details';
@@ -6827,7 +6855,7 @@ function renderHomeContextPreview(data,targetId='haContextPreview'){
       actions.appendChild(personal);
     }
     wrapper.append(copy,actions);
-    rowMount.appendChild(wrapper);
+    (muted?box:rowMount).appendChild(wrapper);
   }
 }
 function firstListenStationAudio(){return document.getElementById('firstListenStationAudio')}
@@ -7201,9 +7229,24 @@ async function verifyFirstListen(heard,el){
     renderFirstListenProgress();
   }
 }
+let homePreviewGeneration=0,homePreviewId='';
+function discardHomePreview(){
+  homePreviewGeneration++;
+  homePreviewId='';
+  const hadPreview=_firstListenUi.privacyPreview!=='untouched';
+  _firstListenUi.privacyPreview='untouched';
+  _firstListenUi.privacyPreviewValid=false;
+  _firstListenUi.privacyPreviewUseful=false;
+  document.getElementById('firstListenPreviewBtn').removeAttribute('aria-busy');
+  document.getElementById('haContextPreview').replaceChildren();
+  if(hadPreview)firstListenSetStatus('firstListenPrivacyStatus','');
+}
 async function loadHomeContextPreview(el){
   const projection=firstListenProjection();
   if(!projection.privacyUnlocked||_firstListenUi.privacySaving||_firstListenUi.privacyPreview==='previewing')return;
+  discardHomePreview();
+  const generation=homePreviewGeneration;
+  const restoreFocus=el&&document.activeElement===el;
   _firstListenUi.privacyPreview='previewing';
   _firstListenUi.privacyPreviewValid=false;
   _firstListenUi.privacyPreviewUseful=false;
@@ -7212,8 +7255,10 @@ async function loadHomeContextPreview(el){
   firstListenSetStatus('firstListenPrivacyStatus','Preparing a fresh preview of your Home details…');
   try{
     const {response,payload}=await apiResponse('POST','/api/setup/home-context-preview',{},FIRST_LISTEN_TIMEOUTS.preview);
+    if(generation!==homePreviewGeneration)return;
+    const previewId=response.headers?.get('X-Home-Preview');
     const resp=payload&&typeof payload==='object'?payload:{};
-    const detachedPreview=response.ok===true&&resp?.ok===true&&resp?.fresh===true&&Array.isArray(resp?.sent_now)&&resp.sent_now.length===0&&['useful','ambient_only','empty'].includes(resp?.context_value);
+    const detachedPreview=response.ok===true&&resp?.ok===true&&resp?.fresh===true&&Array.isArray(resp?.sent_now)&&resp.sent_now.length===0&&['useful','ambient_only','empty'].includes(resp?.context_value)&&previewId;
     if(!detachedPreview){
       _firstListenUi.privacyPreview='unavailable';
       _firstListenUi.privacyPreviewUseful=false;
@@ -7226,24 +7271,31 @@ async function loadHomeContextPreview(el){
     const contextValue=resp.context_value;
     const ambientOnly=contextValue==='ambient_only';
     const useful=resp?.useful_context===true||contextValue==='useful'||(rows.length>0&&!ambientOnly&&resp?.useful_context!==false);
-    _firstListenUi.privacyPreview=ambientOnly?'ambient_only':rows.length?'populated':'empty';
+    _firstListenUi.privacyPreview=ambientOnly?'ambient_only':contextValue==='useful'?'populated':'empty';
+    homePreviewId=previewId;
     _firstListenUi.privacyPreviewValid=true;
     _firstListenUi.privacyPreviewUseful=useful;
     renderHomeContextPreview(resp);
     firstListenSetStatus(
       'firstListenPrivacyStatus',
-      ambientOnly?'Only daylight is available. The hosts received nothing, and turning on Home context would sound the same.':useful?'These are the exact Home details Marco and Giulia would receive. They received nothing yet.':'Home Assistant found no details the hosts could use. The hosts received nothing.',
-      ambientOnly?'degraded':'ready'
+      'Preview complete. This check sent nothing to a writing service.',
+      'ready'
     );
   }catch(error){
+    if(generation!==homePreviewGeneration)return;
     console.error('first_listen_home_preview',error);
+    homePreviewId='';
+    _firstListenUi.privacyPreviewValid=false;
     _firstListenUi.privacyPreview='unavailable';
     _firstListenUi.privacyPreviewUseful=false;
     renderHomeContextPreview(null);
     firstListenSetStatus('firstListenPrivacyStatus',firstListenErrorMessage({error:{code:'preview_unavailable'}}),'blocked');
   }finally{
-    if(el)el.removeAttribute('aria-busy');
-    renderFirstListenProgress();
+    if(generation===homePreviewGeneration){
+      if(el)el.removeAttribute('aria-busy');
+      renderFirstListenProgress();
+      if(restoreFocus&&document.activeElement===document.body)el.focus();
+    }
   }
 }
 async function loadCachedHomeContextDiagnostics(el){
@@ -7268,12 +7320,14 @@ async function chooseFirstListenPrivacy(enabled,el){
   const continuityAvailable=firstListenSourceState(projection).continuityAvailable;
   const celebrate=!projection.privacyReviewed&&projection.heard&&!priorInstall&&!reviewingPrivacy&&continuityAvailable;
   let focusTarget='';
+  const previewHeaders=requestedEnabled?{'X-Home-Preview':homePreviewId}:{};
+  if(!requestedEnabled)discardHomePreview();
   _firstListenUi.privacySaving=true;
   renderFirstListenProgress();
   if(el)el.setAttribute('aria-busy','true');
   firstListenSetStatus('firstListenPrivacyStatus','Saving your choice…');
   try{
-    const {response,payload}=await apiResponse('PATCH','/api/setup/home-context-choice',{enabled:requestedEnabled},FIRST_LISTEN_TIMEOUTS.privacy);
+    const {response,payload}=await apiResponse('PATCH','/api/setup/home-context-choice',{enabled:requestedEnabled},FIRST_LISTEN_TIMEOUTS.privacy,previewHeaders);
     const resp=payload&&typeof payload==='object'?payload:{};
     const code=String(resp?.error?.code||'');
     const enabledMatches=typeof resp?.enabled==='boolean'&&resp.enabled===requestedEnabled;
@@ -7282,6 +7336,8 @@ async function chooseFirstListenPrivacy(enabled,el){
     const choiceSaved=response.ok===true&&resp?.ok===true&&resp?.persisted===true&&resp?.privacy_reviewed===true&&enabledMatches;
     if(response.ok&&!choiceSaved)throw new Error('The privacy save could not be confirmed');
     if(!choiceSaved){
+      discardHomePreview();
+      focusTarget=requestedEnabled?'firstListenPreviewBtn':'firstListenKeepOffBtn';
       if(receiptRepairAccepted){
         _firstListenUi.privacyReceiptChoice=requestedEnabled;
         _firstListenUi.privacyPreviewValid=false;
@@ -7294,19 +7350,17 @@ async function chooseFirstListenPrivacy(enabled,el){
         _firstListenUi.privacyPreviewValid=false;
         _firstListenUi.privacyPreviewUseful=false;
         const receiptChoice=_firstListenUi.privacyReceiptChoice;
-        _firstListenUi.privacyPreview=receiptChoice===null?'untouched':'review_retry';
+        _firstListenUi.privacyPreview=receiptChoice===null?'expired':'review_retry';
         renderHomeContextPreview(receiptChoice===null?{ok:true,status:'expired',entities:[]}:{ok:true,status:'review_retry',enabled:receiptChoice,entities:[]});
         focusTarget='firstListenPreviewBtn';
       }
       const safeError=code==='privacy_receipt_unavailable'&&!receiptRepairAccepted?{error:{code:'persistence_failed'}}:resp;
-      firstListenSetStatus('firstListenPrivacyStatus',firstListenErrorMessage(safeError),receiptRepairAccepted?'degraded':'blocked');
+      firstListenSetStatus('firstListenPrivacyStatus',firstListenErrorMessage(safeError)+(requestedEnabled&&code==='privacy_persist_failed'?' Preview your Home again first.':''),receiptRepairAccepted?'degraded':'blocked');
       return;
     }
     _firstListenUi.privacyChoice=requestedEnabled;
     _firstListenUi.privacyReceiptChoice=null;
-    _firstListenUi.privacyPreviewValid=false;
-    _firstListenUi.privacyPreviewUseful=false;
-    _firstListenUi.privacyPreview='untouched';
+    discardHomePreview();
     _firstListenUi.reviewStep='';
     _firstListenUi.optionalStep='';
     _firstListenUi.reviewTrigger=null;
@@ -7328,12 +7382,11 @@ async function chooseFirstListenPrivacy(enabled,el){
     // A lost response may follow a committed save. Use the last server evidence.
     _firstListenUi.privacyChoice=null;
     _firstListenUi.privacyReceiptChoice=null;
-    _firstListenUi.privacyPreviewValid=false;
-    _firstListenUi.privacyPreviewUseful=false;
-    _firstListenUi.privacyPreview='untouched';
+    discardHomePreview();
     _firstListenUi.reviewStep='privacy';
     firstListenSetStatus('firstListenPrivacyStatus',firstListenErrorMessage({error:{code:'privacy_save_unconfirmed'}}),'blocked');
   }finally{
+    homePreviewId='';
     _firstListenUi.privacySaving=false;
     // Polls during the save skip hydration; the same payload must render again.
     _lastSetupJson=null;
@@ -7347,14 +7400,16 @@ function renderHomeContextPreviewGate(setup){
   if(section)section.classList.toggle('show',shouldShowHomeContextPreview(setup)||_firstListenUi.verification==='heard'||_firstListenUi.privacyChoice!==null);
 }
 async function setHaEntityMuted(entityId, muted, el){
+  const generation=homePreviewGeneration;
   flash(el);
   const resp=await api('PATCH','/api/homeassistant/entity-policy',{entity_id:entityId,muted:Boolean(muted)});
   if(!resp.ok){toast(wayOut('update home context'));return}
   toast(Boolean(muted)?('Home entity muted'+(Number(resp.purged_pending_banter_count||0)?`; removed ${Number(resp.purged_pending_banter_count)} queued host break(s)`:'') ):'Home entity unmuted');
-  await loadHomeContextPreview();
+  if(generation===homePreviewGeneration||_firstListenUi.privacyPreviewValid)await loadHomeContextPreview();
   await refreshFast();
 }
 async function setHaPersonalMoment(entityId, enabled, el){
+  const generation=homePreviewGeneration;
   flash(el);
   const resp=await api('PATCH','/api/homeassistant/entity-policy',{entity_id:entityId,personal_moment_enabled:Boolean(enabled)});
   if(!resp.ok){toast(wayOut('update personal on-air moment'));return}
@@ -7362,7 +7417,7 @@ async function setHaPersonalMoment(entityId, enabled, el){
   // like a mute — surface that count so the toast matches setHaEntityMuted.
   const purged=Number(resp.purged_pending_banter_count||0);
   toast(Boolean(enabled)?'Personal on-air moment enabled':('Personal on-air moment disabled'+(purged?`; removed ${purged} queued host break(s)`:'')));
-  await loadHomeContextPreview();
+  if(generation===homePreviewGeneration||_firstListenUi.privacyPreviewValid)await loadHomeContextPreview();
   await refreshFast();
 }
 document.addEventListener('click',event=>{
@@ -7687,17 +7742,11 @@ function updateSystems(caps,st){
     return;
   }
 
-  const recentBanter=[...(st?.stream_log||[])].reverse().find(e=>e.type==='banter'&&e.metadata&&Object.prototype.hasOwnProperty.call(e.metadata,'canned'));
-  let aiState='working',aiLabel='Checking',aiDetail='No AI diagnostics available.';
-  if(!c.script_llm){
-    aiState='blocked';aiLabel='Error';aiDetail='No AI key for scripts. The station uses clips or local copy.';
-  }else if(recentBanter&&recentBanter.metadata?.canned===false){
-    aiState='ready';aiLabel='Ready';aiDetail='The last banter was generated live.';
-  }else if((st?.consumption?.api_calls||0)>0){
-    aiState='ready';aiLabel='Ready';aiDetail=`${st.consumption.api_calls} AI calls this session.`;
-  }else{
-    aiState='working';aiLabel='Checking';aiDetail='AI key present, but no fresh break detected.';
-  }
+  const hosts=pipelineHostStatus(c);
+  const recorded=c.script_llm===false&&c.anthropic_key===false&&c.openai===false;
+  const aiState=hosts.state;
+  const aiLabel=recorded?'Recorded hosts':hosts.label;
+  const aiDetail=recorded?'A writing key is optional. Add one for new conversations.':hosts.detail;
 
   const sourceLabel=st?.current_source?.label||st?.playlist_source?.label||'No playlist source';
   const needsMusicSource=gp.stage==='needs_music_source';
@@ -9346,7 +9395,7 @@ function updateEngineRoom(st,caps){
         voiceLines.push(label+' '+statusInline('idle','configured','No cloud voice failure is currently recorded'));
       }
     }
-    const voicesLine=voiceLines.length?voiceLines.join(' · '):statusInline('idle','Edge only');
+    const voicesLine=voiceLines.length?voiceLines.join(' · '):st.runtime_status?.presentation_reason==='keyless_edge'?statusInline('ready','Free voices · Edge','Online voices. A voice key is optional.'):statusInline('idle','Edge only');
     ce.innerHTML=[
       'Tier: <strong>'+(caps.tier_label||caps.tier||'—')+'</strong>',
       'Anthropic: '+anthropicLine,

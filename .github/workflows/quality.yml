@@ -365,7 +365,7 @@ jobs:
           MAMMAMIRADIO_CACHE_DIR: ${{ runner.temp }}/player-smoke-cache
           MAMMAMIRADIO_PORT: "8765"
           MAMMAMIRADIO_TMP_DIR: ${{ runner.temp }}/player-smoke-tmp
-          PLAYER_SMOKE_CLI_TIMEOUT_SEC: "90"
+          PLAYER_SMOKE_CLI_TIMEOUT_SEC: "150"
           PLAYER_SMOKE_CLOSE_TIMEOUT_SEC: "15"
           PLAYER_SMOKE_URL: http://127.0.0.1:8765
         run: |

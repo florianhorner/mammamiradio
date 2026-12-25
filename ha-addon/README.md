@@ -107,8 +107,8 @@ before enabling it.
    exactly one unmuted source with usable readings. The station rounds the
    temperature to the nearest 5 °C. The preview can be empty or show only
    daylight. In that case, consider keeping Home private. To opt in, select
-   **Share these details** (in 3.1.0 you may see **Let the hosts use daylight
-   only**). Both allow weather if it becomes available later. The hosts need
+   **Share these details** (in versions up to 3.2.0 you may see **Let the hosts
+   use daylight only**). Both allow weather if it becomes available later. The hosts need
    a working AI writing connection to mention these details and might not
    use them at all.
    New installs cannot announce timers, appliances, room presence or arrivals.

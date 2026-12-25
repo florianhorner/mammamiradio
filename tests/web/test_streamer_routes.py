@@ -21,6 +21,7 @@ import re
 import subprocess
 import threading
 import time
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
@@ -31,6 +32,7 @@ import pytest
 from fastapi import FastAPI
 
 from mammamiradio.audio.norm_cache import recent_music_identity_keys, select_norm_cache_rescue
+from mammamiradio.audio.tts import _record_tts_runtime_state
 from mammamiradio.core.config import load_config
 from mammamiradio.core.first_listen import (
     FirstListenInstallOriginStatus,
@@ -4210,7 +4212,8 @@ async def test_blocked_playback_waiter_delivers_fresh_resume_runway(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_blocked_playback_waiter_reparks_runway_when_resume_marker_fails(tmp_path, caplog):
+@pytest.mark.timeout(30)
+async def test_blocked_playback_waiter_reparks_runway_when_resume_marker_fails(tmp_path, caplog, monkeypatch):
     """A failed Resume persistence commit cannot consume its parked runway."""
     app = _make_test_app()
     state = app.state.station_state
@@ -4247,17 +4250,25 @@ async def test_blocked_playback_waiter_reparks_runway_when_resume_marker_fails(t
         ),
     ]
     queue_wait_started = asyncio.Event()
+    playback_parked = asyncio.Event()
     original_queue_get = app.state.queue.get
+
+    class ObservedResumeEvent(asyncio.Event):
+        async def wait(self) -> Literal[True]:
+            playback_parked.set()
+            return await super().wait()
 
     async def _observed_queue_get():
         queue_wait_started.set()
         return await original_queue_get()
 
+    state.resume_event = ObservedResumeEvent()
     app.state.queue.get = _observed_queue_get
+    monkeypatch.setattr("mammamiradio.web.streamer.FIRST_BYTE_GRACE_SECONDS", None)
 
     task = asyncio.create_task(run_playback_loop(app))
     try:
-        await asyncio.wait_for(queue_wait_started.wait(), timeout=1.0)
+        await queue_wait_started.wait()
 
         with patch(
             "mammamiradio.web.streamer._continuity_reservation_segments",
@@ -4271,11 +4282,8 @@ async def test_blocked_playback_waiter_reparks_runway_when_resume_marker_fails(t
 
         assert stopped.status_code == 200
         assert resumed.status_code == 503
-        deadline = time.monotonic() + 1.0
-        while not any("Playback re-parked Resume runway" in record.message for record in caplog.records):
-            if time.monotonic() > deadline:
-                raise AssertionError("failed Resume runway was not re-parked")
-            await asyncio.sleep(0)
+        await playback_parked.wait()
+        assert any("Playback re-parked Resume runway" in record.message for record in caplog.records)
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -7802,6 +7810,133 @@ async def test_legacy_fallback_norm_cache_reaches_the_admin_as_norm_cache():
         assert "fallback_norm_cache" not in provider["current_label"]
 
 
+def _local_client(app, **options):
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    return httpx.AsyncClient(transport=transport, base_url="http://testserver", **options)
+
+
+async def _runtime_status(client):
+    return (await client.get("/status")).json()["runtime_status"]
+
+
+def _observe_keyless_voice(state, reason):
+    _record_tts_runtime_state(state, engine="elevenlabs", current_provider="edge", fallback_active=True, reason=reason)
+
+
+@pytest.mark.asyncio
+async def test_only_expected_keyless_edge_gets_demo_presentation(monkeypatch):
+    app = _make_test_app()
+    config = app.state.config
+    assert not any((config.anthropic_api_key, config.openai_api_key, config.elevenlabs_api_key))
+    state = app.state.station_state
+    async with _local_client(app) as client:
+        runtime = partial(_runtime_status, client)
+        observe = partial(_observe_keyless_voice, state)
+        status = await runtime()
+        assert status["health_state"] == "degraded" and status["fallback_active"]
+        assert status["presentation_reason"] == "keyless_edge"
+        assert "presentation_reason" not in (await client.get("/public-status")).text
+        for name, fault in (("_runtime_health", "silence_with_listeners"), ("_bridge_health", "unhealthy")):
+            with monkeypatch.context() as scoped:
+                scoped.setattr(f"mammamiradio.web.streamer.{name}_snapshot", lambda _source, fault=fault: {fault: True})
+                failing = await runtime()
+                assert not failing["presentation_reason"]
+                assert name != "_runtime_health" or failing["health_state"] == "blocked"
+        observe("missing_credentials")
+        assert (await runtime())["presentation_reason"] == "keyless_edge"
+        for field in ("session_stopped", "force_recovery_active"):
+            setattr(state, field, True)
+            waiting = await runtime()
+            assert waiting["presentation_reason"] == "keyless_edge" and "key missing" not in str(waiting)
+            setattr(state, field, False)
+        for name, fault in (("edge_has_failed_voices", True), ("cloud_tts_health", {"elevenlabs": {"cooldown": True}})):
+            with monkeypatch.context() as scoped:
+                scoped.setattr(f"mammamiradio.web.streamer.{name}", lambda fault=fault: fault)
+                faulty = await runtime()
+                assert not faulty["presentation_reason"] and "Add the key" not in str(faulty)
+                isolated = "isn't working" in faulty["providers"]["tts_provider"]["current_reason"]
+                assert isolated is (name == "edge_has_failed_voices")
+        for name, saved in (
+            ("audio_source", {"last_audible_provider": "norm_cache", "last_audible_fallback_active": True}),
+            ("script_provider", {"current_provider": "anthropic"}),
+            ("tts:elevenlabs", {"last_audible_provider": "elevenlabs"}),
+        ):
+            with monkeypatch.context() as scoped:
+                before = state.runtime_provider_state.get(name, {})
+                scoped.setitem(state.runtime_provider_state, name, {**before, **saved})
+                assert not (await runtime())["presentation_reason"], name
+        for key in ("elevenlabs_api_key", "anthropic_api_key", "openai_api_key"):
+            setattr(config, key, "synthetic")
+            assert not (await runtime()).get("presentation_reason")
+            setattr(config, key, "")
+        config.hosts[0].engine = "azure"
+        assert not (await runtime()).get("presentation_reason")
+        config.hosts[0].engine = "elevenlabs"
+        observe("edge_voice_failure")
+        assert not (await runtime()).get("presentation_reason")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_reason", ["missing_credentials", "edge_voice_failure"])
+async def test_keyless_bulletin_history_distinguishes_optional_voices_from_real_failures(tmp_path, first_reason):
+    app = _make_test_app()
+    state = app.state.station_state
+
+    def bulletin(reason):
+        scope = state.bind_runtime_provider_observation_scope("news")
+        _observe_keyless_voice(state, reason)
+        state.reset_runtime_provider_observation_scope(scope)
+        return Segment(
+            type=SegmentType.NEWS_FLASH,
+            path=tmp_path / "news.mp3",
+            runtime_provider_observations=state.take_runtime_provider_observations("news"),
+        )
+
+    async with _local_client(app) as client:
+        runtime = partial(_runtime_status, client)
+        first = bulletin(first_reason)
+        state.on_stream_segment_selected(first)
+        assert not (await runtime())["failover_events"]
+        assert state.on_stream_segment_audible(first)
+        initial = await runtime()
+        events = initial["failover_events"]
+        assert events == initial["recent_events"]
+        routes = [("tts_provider", "mixed_tts"), ("tts:elevenlabs", "elevenlabs")]
+        assert [(e["provider_class"], e["from_provider"]) for e in events] == routes
+        assert all(e["to_provider"] == "edge" and e["fallback_active"] for e in events)
+        raw = [f"Runtime TTS fallback: elevenlabs={first_reason}", first_reason]
+        assert [e["diagnostic_reason"] for e in events] == raw
+        if first_reason == "edge_voice_failure":
+            assert not initial["presentation_reason"]
+            recovered = bulletin("missing_credentials")
+            state.on_stream_segment_selected(recovered)
+            assert state.on_stream_segment_audible(recovered)
+        song = Segment(type=SegmentType.MUSIC, path=tmp_path / "song.mp3", metadata={"audio_source": "starter"})
+        state.on_stream_segment_selected(song)
+        assert state.on_stream_segment_audible(song)
+        after = await runtime()
+        assert after["station_on_air"] and after["fallback_active"] and after["health_state"] == "degraded"
+        assert after["presentation_reason"] == "keyless_edge"
+        voice = after["providers"]["tts_provider"]
+        assert voice["current_provider"] == voice["latest_observation"]["current_provider"] == "edge"
+        assert voice["last_switch_timestamp"] == events[0]["timestamp"] == events[1]["timestamp"]
+        assert after["failover_events"] == events
+        assert [e.reason for e in reversed(state.runtime_events) if e.fallback_active] == raw
+        for observation in (voice, voice["latest_observation"]):
+            assert "optional" in observation["current_reason"]
+        assert voice["switch_reason"] == events[0]["reason"]
+        if first_reason == "missing_credentials":
+            assert all(e["presentation_reason"] == "keyless_edge" and "free" in e["reason"] for e in events)
+            assert "Add the key" not in str(after)
+            app.state.config.hosts[0].engine = "azure"
+            mixed = await runtime()
+            assert not mixed["presentation_reason"]
+            for event in mixed["failover_events"]:
+                assert not event.get("presentation_reason") and "Add the key" in event["reason"]
+        else:
+            assert all(not e.get("presentation_reason") and "house voice" in e["reason"] for e in events)
+
+
 @pytest.mark.asyncio
 async def test_admin_provider_rows_ignore_newer_unheard_generation_observations():
     app = _make_test_app()
@@ -9217,6 +9352,7 @@ async def test_assetless_running_station_synthesizes_through_producer_queue_play
 
     with (
         patch("mammamiradio.scheduling.producer._DEMO_ASSETS_DIR", missing_assets),
+        patch("mammamiradio.scheduling.producer._canned_clip_cache", {}),
         patch("mammamiradio.web.streamer._DEMO_ASSETS_DIR", missing_assets),
         patch("mammamiradio.scheduling.producer._pick_canned_clip", return_value=None),
         patch("mammamiradio.scheduling.producer.select_norm_cache_rescue", return_value=None),
@@ -14055,7 +14191,7 @@ async def test_fresh_empty_home_preview_unlocks_enable_without_publishing_contex
             headers=ACTIVE_SETUP_HEADERS,
         ) as client:
             preview = await client.post("/api/setup/home-context-preview", json={})
-            enabled = await client.patch("/api/setup/home-context-choice", json={"enabled": True})
+            enabled = await _share_home(client, preview)
 
     assert preview.status_code == 200
     assert preview.json()["fresh"] is True
@@ -14067,6 +14203,106 @@ async def test_fresh_empty_home_preview_unlocks_enable_without_publishing_contex
     assert app.state.config.homeassistant.context_enabled is True
     assert (await app.state.first_listen_store.load()).privacy_complete is True
     persist.assert_awaited_once_with(app.state.config, True)
+
+
+@pytest.mark.asyncio
+async def test_home_preview_binds_enable_to_latest_snapshot_even_across_tabs(tmp_path, monkeypatch):
+    from mammamiradio.home.ha_context import HomeContext, HomeContextPreviewResult
+    from mammamiradio.web import streamer
+
+    app = _make_test_app()
+    app.state.config.cache_dir = tmp_path
+    app.state.config.homeassistant.enabled = True
+    app.state.config.ha_token = "synthetic"
+    fresh = HomeContextPreviewResult(kind="fresh", context=HomeContext(timestamp=time.time()), duration_seconds=0.01)
+    persist = AsyncMock()
+    monkeypatch.setattr(streamer, "_persist_home_context_choice", persist)
+    monkeypatch.setattr(streamer, "fetch_home_context_preview", AsyncMock(side_effect=[fresh, fresh, None, fresh]))
+    ingress = {**ACTIVE_SETUP_HEADERS, "X-Ingress-Path": "/api/hassio_ingress/example"}
+    async with _local_client(app, headers=ingress) as client:
+
+        async def enable(headers):
+            return await client.patch("/api/setup/home-context-choice", json={"enabled": True}, headers=headers)
+
+        first = await client.post("/api/setup/home-context-preview", json={})
+        second = await client.post("/api/setup/home-context-preview", json={})
+        assert first.headers["cache-control"] == "no-store"
+        assert first.headers["x-home-preview"] != second.headers["x-home-preview"]
+        assert first.headers["x-home-preview"] not in first.text
+        for headers in ({}, _preview_headers(first), {"X-Home-Preview": b"\xe9"}):
+            assert (await enable(headers)).json()["error"]["code"] == "preview_required"
+        duplicate = list(_preview_headers(second).items()) * 2
+        assert (await enable(duplicate)).status_code == 409
+        assert (await client.post("/api/setup/home-context-preview", json={})).status_code == 503
+        assert (await enable(_preview_headers(second))).status_code == 409
+        persist.assert_not_awaited()
+        current = await client.post("/api/setup/home-context-preview", json={})
+        assert (await enable(_preview_headers(current))).status_code == 200
+        assert (await enable(_preview_headers(current))).status_code == 409
+        persist.assert_awaited_once()
+
+
+def _preview_headers(response):
+    return {"X-Home-Preview": response.headers["x-home-preview"]}
+
+
+def _share_home(client, preview):
+    return client.patch("/api/setup/home-context-choice", json={"enabled": True}, headers=_preview_headers(preview))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["private", "new_access", "reading_receipt"])
+async def test_late_home_preview_cannot_replace_newer_choice_or_snapshot(tmp_path, monkeypatch, change):
+    from mammamiradio.home.ha_context import HomeContext, HomeContextPreviewResult
+    from mammamiradio.web import streamer
+
+    app = _make_test_app()
+    config = app.state.config
+    config.cache_dir = tmp_path
+    config.homeassistant.enabled = True
+    config.ha_token = "first"
+    entered, release, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def audio_gate(_app_state):
+        if change == "reading_receipt":
+            entered.set()
+            await release.wait()
+        return True
+
+    async def fetch(_url, credential, **kwargs):
+        assert change != "reading_receipt"
+        if credential == "first":
+            entered.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                await release.wait()
+        return HomeContextPreviewResult(kind="fresh", context=HomeContext(timestamp=time.time()), duration_seconds=0.01)
+
+    persist = AsyncMock()
+    monkeypatch.setattr(streamer, "_first_listen_audio_gate_open", audio_gate)
+    monkeypatch.setattr(streamer, "fetch_home_context_preview", fetch)
+    monkeypatch.setattr(streamer, "_persist_home_context_choice", persist)
+    async with _local_client(app, headers=ACTIVE_SETUP_HEADERS) as client:
+        first = asyncio.create_task(client.post("/api/setup/home-context-preview", json={}))
+        await asyncio.wait_for(entered.wait(), 2)
+        try:
+            if change != "new_access":
+                off = await asyncio.wait_for(client.patch("/api/setup/home-context-choice", json={"enabled": False}), 2)
+                assert off.status_code == 200 and off.json()["enabled"] is False
+                persist.assert_awaited_once_with(config, False)
+                assert cancelled.is_set() is (change == "private")
+                expected = None
+            else:
+                config.ha_token = "second"
+                expected = (await client.post("/api/setup/home-context-preview", json={})).headers["x-home-preview"]
+                persist.assert_not_awaited()
+        finally:
+            release.set()
+        stale = await first
+        assert stale.status_code == 503 and "x-home-preview" not in stale.headers
+        assert getattr(app.state.home_context_preview_proof, "preview_id", None) == expected
 
 
 @pytest.mark.asyncio
@@ -14122,6 +14358,7 @@ async def test_home_context_preview_shares_one_bounded_in_flight_fetch(tmp_path)
 
     assert first_response.status_code == 200
     assert second_response.status_code == 200
+    assert _preview_headers(first_response) == _preview_headers(second_response)
     assert fetch.await_count == 1
 
 
@@ -14213,10 +14450,12 @@ async def test_enabled_home_context_can_retry_privacy_receipt_after_a_fresh_prev
             base_url="http://testserver",
             headers=ACTIVE_SETUP_HEADERS,
         ) as client:
-            assert (await client.post("/api/setup/home-context-preview", json={})).status_code == 200
-            first = await client.patch("/api/setup/home-context-choice", json={"enabled": True})
-            assert (await client.post("/api/setup/home-context-preview", json={})).status_code == 200
-            second = await client.patch("/api/setup/home-context-choice", json={"enabled": True})
+            preview = await client.post("/api/setup/home-context-preview", json={})
+            assert preview.status_code == 200
+            first = await _share_home(client, preview)
+            preview = await client.post("/api/setup/home-context-preview", json={})
+            assert preview.status_code == 200
+            second = await _share_home(client, preview)
 
     assert first.status_code == 503
     assert first.json()["error"]["code"] == "privacy_receipt_unavailable"
@@ -14737,7 +14976,7 @@ async def test_home_context_enable_rejects_preview_after_policy_revision_changes
         ) as client:
             preview = await client.post("/api/setup/home-context-preview", json={})
             set_entity_muted(tmp_path, "weather.example_weather", True)
-            enabled = await client.patch("/api/setup/home-context-choice", json={"enabled": True})
+            enabled = await _share_home(client, preview)
 
     assert preview.status_code == 200
     assert enabled.status_code == 409
@@ -14791,7 +15030,7 @@ async def test_home_context_enable_compensates_policy_change_while_choice_persis
             headers=ACTIVE_SETUP_HEADERS,
         ) as client:
             preview = await client.post("/api/setup/home-context-preview", json={})
-            enable_task = asyncio.create_task(client.patch("/api/setup/home-context-choice", json={"enabled": True}))
+            enable_task = asyncio.create_task(_share_home(client, preview))
             await asyncio.wait_for(persist_started.wait(), timeout=1)
             try:
                 widened_policy = await asyncio.to_thread(
@@ -14860,7 +15099,7 @@ async def test_home_context_enable_serializes_entity_policy_widening(tmp_path):
             headers=ACTIVE_SETUP_HEADERS,
         ) as client:
             preview = await client.post("/api/setup/home-context-preview", json={})
-            enable_task = asyncio.create_task(client.patch("/api/setup/home-context-choice", json={"enabled": True}))
+            enable_task = asyncio.create_task(_share_home(client, preview))
             await asyncio.wait_for(persist_started.wait(), timeout=1)
             widening_task = asyncio.create_task(
                 client.patch(
@@ -14967,7 +15206,7 @@ async def test_home_context_enable_rejects_stale_preview_proof(tmp_path, invalid
             else:
                 app.state.station_state.home_authorization = HomeAuthorization.legacy(SYNTHETIC_BINDINGS)
 
-            enabled = await client.patch("/api/setup/home-context-choice", json={"enabled": True})
+            enabled = await _share_home(client, preview)
 
     assert enabled.status_code == 409
     assert enabled.json()["error"]["code"] == "preview_required"
@@ -15663,6 +15902,30 @@ async def _post_resume(app):
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         return await client.post("/api/resume")
+
+
+@pytest.mark.asyncio
+async def test_keyless_station_restarted_while_stopped_plays_and_never_asks_for_a_key(tmp_path):
+    """Post-restart: the stop survived, a listener connects, and Start brings audio without asking for a key."""
+    from mammamiradio.web.streamer import _audio_generator
+
+    app, state = _stopped_starter_app(tmp_path)
+    app.state.playback_task = asyncio.create_task(run_playback_loop(app))
+    stream = _audio_generator(MagicMock(app=app, is_disconnected=AsyncMock(return_value=False)), prelude=False)
+    heard = asyncio.create_task(anext(stream))
+    try:
+        async with _local_client(app) as client:
+            stopped = await _runtime_status(client)
+            assert state.session_stopped and stopped["presentation_reason"] == "keyless_edge"
+            assert (await client.post("/api/resume")).status_code == 200
+            assert await asyncio.wait_for(heard, timeout=10)
+            shown = str([stopped, await _runtime_status(client)])
+            assert "key missing" not in shown and "Add the key" not in shown
+    finally:
+        for task in (heard, app.state.playback_task):
+            task.cancel()
+        await asyncio.gather(heard, app.state.playback_task, return_exceptions=True)
+        await stream.aclose()
 
 
 @pytest.mark.asyncio

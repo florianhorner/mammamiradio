@@ -127,7 +127,7 @@ def choice_app(database, monkeypatch):
         station_state=state,
         home_context_choice_lock=asyncio.Lock(),
         preview_valid=True,
-        home_context_preview_proof=object(),
+        home_context_preview_proof=SimpleNamespace(preview_id="current"),
         first_listen_receipt=None,
         first_listen_store=SimpleNamespace(
             record_privacy_reviewed=AsyncMock(return_value=FirstListenReceiptV1(privacy_reviewed_at=100.0))
@@ -167,7 +167,7 @@ async def test_enable_order_option_preview_consent_runtime(choice_app, database,
         real_save(path, granted=granted)
 
     monkeypatch.setattr(streamer, "save_ambient_consent", save)
-    result = await streamer._apply_home_context_choice(choice_app, enabled=True)
+    result = await streamer._apply_home_context_choice(choice_app, enabled=True, preview_id="current")
     assert result["enabled"]
     assert load_ambient_consent(database).granted
     assert choice_app.config.homeassistant.context_enabled
@@ -185,7 +185,7 @@ async def test_unresolved_evidence_blocks_enable_and_never_persists_a_cap(choice
     choice_app.home_compatibility_result = HomeCompatibility(HomeAuthorization.narrow(), status)
     save = Mock(wraps=streamer.save_ambient_consent)
     monkeypatch.setattr(streamer, "save_ambient_consent", save)
-    result = await streamer._apply_home_context_choice(choice_app, enabled=True)
+    result = await streamer._apply_home_context_choice(choice_app, enabled=True, preview_id="current")
     assert result.status_code == 409
     assert json.loads(result.body)["error"]["code"] == "home_check_pending"
     assert choice_app.writes == []
@@ -205,7 +205,7 @@ async def test_stale_preview_after_option_write_cannot_grant(choice_app, databas
         choice_app.preview_valid = False
 
     monkeypatch.setattr(streamer, "_persist_home_context_choice", persist)
-    result = await streamer._apply_home_context_choice(choice_app, enabled=True)
+    result = await streamer._apply_home_context_choice(choice_app, enabled=True, preview_id="current")
     assert result.status_code == 409
     assert not choice_app.option and not load_ambient_consent(database).granted
     assert not choice_app.config.homeassistant.context_enabled
@@ -239,7 +239,9 @@ async def test_cancelled_request_keeps_lock_until_choice_and_following_off_finis
 
     monkeypatch.setattr(streamer, "_persist_home_context_choice", persist)
     monkeypatch.setattr(streamer, "_strict_setup_json", AsyncMock(return_value=({"enabled": True}, None)))
-    request = SimpleNamespace(app=SimpleNamespace(state=choice_app))
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=choice_app), headers=SimpleNamespace(getlist=lambda _name: ["current"])
+    )
     enabling = asyncio.create_task(streamer.setup_home_context_choice(request))
     await entered.wait()
     enabling.cancel()
@@ -309,7 +311,7 @@ async def test_enable_failure_revokes_before_runtime(choice_app, database, monke
 
     monkeypatch.setattr(streamer, "_persist_home_context_choice", persist)
     monkeypatch.setattr(streamer, "save_ambient_consent", save)
-    result = await streamer._apply_home_context_choice(choice_app, enabled=True)
+    result = await streamer._apply_home_context_choice(choice_app, enabled=True, preview_id="current")
     assert result.status_code >= 400
     assert choice_app.writes == [True, False]
     assert not choice_app.option and not choice_app.config.homeassistant.context_enabled

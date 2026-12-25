@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -160,6 +163,22 @@ def test_public_examples_require_synthetic_identity(tmp_path: Path, domain: str)
         "See [workspace](conductor://prompt=private-canary-123&path=%2FUsers%2Fexample).",
         "Release notes.\n\n[proof]: conductor://prompt=private-canary-123&path=%2FUsers%2Fexample",
         "ConDuCtOr://prompt=private-canary-123&path=%2FUsers%2Fexample",
+        "See [notes](https://claude.ai/code/project/private-canary-123?thread=example).",
+        "https://claude.ai/code/session_private-canary-123",
+        "https://CLAUDE.AI/code?session=private-canary-123",
+        "https://claude.ai/project/private-canary-123",
+        "https://claude.ai/session/private-canary-123",
+        "https://claude.ai/chat/private-canary-123",
+        '<!-- claude-projects-attribution: {"github_login":"private-canary-123"} -->',
+        "_Requested by **private-canary-123** · [project thread](https://example.com)_",
+        "Co-authored-by: Claude",
+        "Co-Authored-By: Claude <private-canary-123@example.com>",
+        *(
+            f"Co-Authored-By: Claude {name} <private-canary-123@example.com>"
+            for name in ("Opus 1", "Sonnet 1", "Haiku 1", "Fable 1", "1")
+        ),
+        "Co-Authored-By: private-canary-123 <noreply@anthropic.com>",
+        "Claude-Session: private-canary-123",
     ],
 )
 def test_publication_checks_reject_workspace_metadata_without_echoing_it(
@@ -188,6 +207,11 @@ def test_publication_checks_preserve_public_links_and_attribution(tmp_path: Path
         "API guide: https://app.conductor.build/workspace-api.\n"
         "Music credit: Example Artist.\n"
         "Co-authored-by: Example Contributor <contributor@example.com>\n"
+        "Co-authored-by: Claude Example <claude@example.com>\n"
+        "Co-authored-by: Claude-Marie Example <claude-marie@example.com>\n"
+        "Co-authored-by: claude42 <claude42@example.com>\n"
+        "The hosts use Claude through Anthropic's API. I wrote this with Claude (https://claude.ai/code).\n"
+        "Requested by listeners in #12.\n"
     )
     result = subprocess.run(
         ["bash", str(ROOT / f"scripts/check-{surface}-body-lint.sh"), str(body)],
@@ -197,6 +221,155 @@ def test_publication_checks_preserve_public_links_and_attribution(tmp_path: Path
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+UNFINISHED_CHECKS = [
+    "- Player QA: deferred",
+    "- Admin QA: deferred to release candidate",
+    "- _Player QA_: **deferred** until the next build",
+    "- Player QA (browser): deferred",
+    "- Player QA result: deferred",
+    "- Admin QA status: deferred",
+    "Why this QA scope is deferred: a short run can't show it.",
+    *(
+        f"- Player QA: deferred {word} the next build."
+        for word in ("to", "until", "for", "pending", "because of", "per", "as", "since", "before", "by")
+    ),
+    "- Player QA: not run, deferred",
+    "QA performed: DEFERRED",
+    *(
+        f"Player and Admin QA {verb} deferred."
+        for verb in ("is", "was", "are", "remain", "remains", "still", "has been")
+    ),
+    "Playback on a speaker is deferred to the release candidate.",
+    "Classification: Deferred",
+    "Classification: Both, deferred to the release candidate",
+    "**Classification:** None (deferred)",
+    "Not done yet: the slow path.",
+    "- **Not done yet:** the slow path.",
+    "Unverified: playback on a real speaker.",
+    "- **Unverified:** playback on a real speaker.",
+    "Unverified until the next build: playback on a real speaker.",
+    "## Unverified",
+]
+
+
+@pytest.mark.parametrize("body", UNFINISHED_CHECKS)
+def test_only_the_pr_check_rejects_notes_about_unfinished_checks(tmp_path: Path, body: str) -> None:
+    path = tmp_path / "body.md"
+    path.write_text(f"The dial no longer sticks.\n\n{body}\n")
+    codes = {
+        surface: subprocess.run(
+            ["bash", str(ROOT / f"scripts/check-{surface}-body-lint.sh"), str(path)],
+            capture_output=True,
+            check=False,
+        ).returncode
+        for surface in ("pr", "issue")
+    }
+    assert codes == {"pr": 1, "issue": 0}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "- Player QA: run. The deferred skip now lands after the song.",
+        "- Player QA: not applicable\n- Admin QA: reused from #12",
+        "Classification: Player. A deferred restart no longer cuts the song.",
+        "Local folders are deferred to a later version.",
+        "While the download is not done yet, the station plays another song.",
+        "The key status can be `valid`, `rejected` or `unverified`:",
+        "- unverified: nobody has used the key.",
+        "Unverified keys show a grey dot.",
+        "- Player QA: deferred skips now land after the song.",
+    ],
+)
+def test_pr_check_accepts_the_same_words_in_ordinary_sentences(tmp_path: Path, body: str) -> None:
+    path = tmp_path / "body.md"
+    path.write_text(body)
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/check-pr-body-lint.sh"), str(path)], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    ("footer", "code"),
+    [
+        ("---\n_Generated by [Claude Code](https://claude.ai/code)_\n", 0),
+        ("---\n_Generated by [Claude Code](https://claude.ai/code/session_example123)_\n", 1),
+        ("---\n_Generated by [Claude Code](https://claude.ai/code)_\n\nMore text.\n", 1),
+        ("_Generated by [Claude Code](https://claude.ai/code)_\n", 1),
+    ],
+)
+def test_pr_check_skips_only_the_automatic_footer_without_a_session(
+    tmp_path: Path, footer: str, code: int, newline: str
+) -> None:
+    path = tmp_path / "body.md"
+    path.write_bytes(f"The dial no longer sticks.\n\n{footer}".replace("\n", newline).encode())
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/check-pr-body-lint.sh"), str(path)], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == code, result.stdout + result.stderr
+
+
+def test_pr_check_reads_a_file_name_with_an_equals_sign(tmp_path: Path) -> None:
+    (tmp_path / "body=pr.md").write_text("Claude-Session: example")
+    command = ["bash", str(ROOT / "scripts/check-pr-body-lint.sh"), "body=pr.md"]
+    assert subprocess.run(command, cwd=tmp_path, capture_output=True, check=False).returncode == 1
+
+
+def test_pr_check_reports_its_own_failure_as_an_error(tmp_path: Path) -> None:
+    (tmp_path / "body.md").write_text("The dial no longer sticks.")
+    command = ["bash", str(ROOT / "scripts/check-pr-body-lint.sh"), str(tmp_path / "body.md")]
+    broken = tmp_path / "mktemp"
+    broken.write_text("#!/bin/sh\nexit 1\n")
+    broken.chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
+    assert subprocess.run(command, env=env, capture_output=True, check=False).returncode == 2
+
+
+def test_shared_claude_settings_turn_off_attribution() -> None:
+    settings = json.loads((ROOT / ".claude/settings.json").read_text())
+    assert settings["attribution"] == {"commit": "", "pr": "", "sessionUrl": False}
+
+
+def test_pr_template_passes_its_own_check() -> None:
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/check-pr-body-lint.sh"), str(ROOT / ".github/pull_request_template.md")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+# CI never runs scripts/check-pr-body-lint.sh. The shared workflow sets TARGET,
+# loads its own patterns and then sources scripts/lint-patterns.sh.
+@pytest.mark.parametrize(("workflow", "strict"), [("pr-body-lint", True), ("issue-body-lint", False)])
+def test_shared_check_in_ci_gets_the_right_patterns(tmp_path: Path, workflow: str, strict: bool) -> None:
+    text = (ROOT / f".github/workflows/{workflow}.yml").read_text()
+    settings = dict(re.findall(r"^      (target|extra_patterns): (\S+)$", text, re.M))
+    patterns = tmp_path / "patterns"
+    script = (
+        "set -euo pipefail\n"
+        "LINT_PLATFORM_FOOTER_LINE='claude[.]ai/code(/session_[A-Za-z0-9]+)?'\n"
+        'source "$1"\n'
+        'printf "%s\\n" "${LINT_PATTERNS[@]}" > "$2"\n'
+        'printf "%s" "$LINT_PLATFORM_FOOTER_LINE"'
+    )
+    loaded = subprocess.run(
+        ["bash", "-c", script, "bash", str(ROOT / settings["extra_patterns"]), str(patterns)],
+        env={**os.environ, "TARGET": settings["target"]},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    footer = "_Generated by [Claude Code](https://claude.ai/code/session_example123)_"
+    assert subprocess.run(["grep", "-qE", loaded.stdout], input=footer, text=True, check=False).returncode == 1
+    for body in UNFINISHED_CHECKS:
+        found = subprocess.run(["grep", "-qE", "-f", str(patterns)], input=body, text=True, check=False)
+        assert (found.returncode == 0) is strict, body
 
 
 @pytest.mark.parametrize(

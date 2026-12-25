@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import itertools
 import json
 import logging
 import threading
@@ -1555,6 +1556,23 @@ async def test_shipped_edge_ident_airs_the_house_voice_when_isabella_fails(tmp_p
     assert segment.path.exists()
     assert _keyless_edge_speech.edge_voices == ["it-IT-IsabellaNeural", tts_mod._EDGE_DEFAULT_FALLBACK_VOICE]
     _keyless_edge_speech.cloud_client.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_keyless_station_without_clips_cache_or_voices_airs_the_tone(tmp_path, _keyless_edge_speech, monkeypatch):
+    """Empty fallback: nothing recorded or cached. The sweeper is tried, the tone airs and the voice fault shows."""
+    import mammamiradio.audio.tts as tts_mod
+    from mammamiradio.scheduling import producer
+
+    offline = AsyncMock(side_effect=ConnectionError("offline"))
+    monkeypatch.setattr(tts_mod.edge_tts, "Communicate", lambda *_args, **_kwargs: MagicMock(save=offline))
+    for rung in ("_pick_recovery_clip", "select_norm_cache_rescue", "_get_last_music_file"):
+        monkeypatch.setattr(producer, rung, MagicMock(return_value=None))
+
+    segment = await producer._producer_error_recovery_segment(_make_state(), _shipped_ident_config(tmp_path))
+
+    assert offline.await_count == 2 and tts_mod.edge_has_failed_voices()
+    assert segment.path.exists() and segment.metadata["audio_source"] == "emergency_tone"
 
 
 @pytest.mark.asyncio
@@ -3121,6 +3139,114 @@ def test_pick_canned_banter_obeys_mode_context_and_special_frequency(tmp_path):
         producer._recently_played_clips.clear()
 
 
+def test_packaged_breaks_start_a_new_round_once_every_evergreen_break_aired():
+    """Real Normal Mode bank: every round uses all ten evergreen breaks, without a back-to-back repeat."""
+    from mammamiradio.scheduling import producer
+
+    producer._canned_clip_cache.clear()
+    producer._recently_played_clips.clear()
+    state = StationState()
+    evergreen = {
+        Path(entry.relative_path).name
+        for entry in producer.declared_spoken_asset_entries("banter", assets_root=producer._DEMO_ASSETS_DIR)
+        if entry.mode == "normal" and not entry.required_previous_starter_id and not entry.special
+    }
+    assert len(evergreen) == 10
+
+    picks = []
+    for _ in range(3 * len(evergreen)):
+        path = _pick_canned_clip("banter", state=state, mode="normal", allow_special=False)
+        assert path is not None
+        picks.append(path.name)
+
+    rounds = [picks[:10], picks[10:20], picks[20:]]
+    for round_picks in rounds:
+        assert set(round_picks) == evergreen
+    assert all(first != second for first, second in itertools.pairwise(picks))
+
+
+def test_a_new_round_keeps_the_other_modes_memory(tmp_path, monkeypatch):
+    from mammamiradio.scheduling import producer
+
+    declarations = []
+    for name, mode in (("n1.mp3", "normal"), ("n2.mp3", "normal"), ("i1.mp3", "super_italian")):
+        audio = (name.encode() + b" reviewed ") * 200
+        (tmp_path / "banter").mkdir(exist_ok=True)
+        (tmp_path / "banter" / name).write_bytes(audio)
+        declarations.append(
+            {
+                "path": f"banter/{name}",
+                "sha256": hashlib.sha256(audio).hexdigest(),
+                "kind": "speech",
+                "language": "it" if mode == "super_italian" else "en",
+                "transcript": "Studio B keeps its own careful records.",
+                "mode": mode,
+                "required_previous_starter_id": "",
+                "special": False,
+            }
+        )
+    (tmp_path / "spoken_assets.json").write_text(
+        json.dumps({"schema_version": 1, "assets": declarations}), encoding="utf-8"
+    )
+    original_root = producer._DEMO_ASSETS_DIR
+    producer._DEMO_ASSETS_DIR = tmp_path
+    producer._canned_clip_cache.clear()
+    producer._recently_played_clips.clear()
+    try:
+        producer._recently_played_clips.extend(["i1.mp3", "n1.mp3", "n2.mp3"])
+        # The last pool entry is n2, so allowing the latest break would pick it.
+        monkeypatch.setattr(f"{PRODUCER_MODULE}.random.choice", lambda pool: pool[-1])
+        assert _pick_canned_clip("banter", state=StationState(), mode="normal", allow_special=False).name == "n1.mp3"
+        assert list(producer._recently_played_clips) == ["i1.mp3", "n1.mp3"]
+        assert _pick_canned_clip("banter", state=StationState(), mode="normal", allow_special=False).name == "n2.mp3"
+        # The only Italian break may return after English ones, but not right after itself.
+        italian = {"state": StationState(), "mode": "super_italian", "allow_special": False}
+        assert _pick_canned_clip("banter", **italian).name == "i1.mp3"
+        assert _pick_canned_clip("banter", **italian) is None
+    finally:
+        producer._DEMO_ASSETS_DIR = original_root
+        producer._canned_clip_cache.clear()
+        producer._recently_played_clips.clear()
+
+
+def test_switching_modes_keeps_every_round_complete():
+    """Real banks, alternating modes: each keeps its own full rounds and never opens one with its latest break."""
+    from mammamiradio.scheduling import producer
+
+    producer._canned_clip_cache.clear()
+    producer._recently_played_clips.clear()
+    entries = producer.declared_spoken_asset_entries("banter", assets_root=producer._DEMO_ASSETS_DIR)
+    picks: dict[str, list[str]] = {"normal": [], "super_italian": []}
+    try:
+        for _ in range(20):
+            for mode, names in picks.items():
+                path = _pick_canned_clip("banter", state=StationState(), mode=mode, allow_special=False)
+                assert path is not None
+                names.append(path.name)
+    finally:
+        producer._canned_clip_cache.clear()
+        producer._recently_played_clips.clear()
+
+    for mode, names in picks.items():
+        evergreen = {
+            Path(entry.relative_path).name
+            for entry in entries
+            if entry.mode == mode and not entry.required_previous_starter_id and not entry.special
+        }
+        size = len(evergreen)
+        assert all(set(names[at : at + size]) == evergreen for at in range(0, len(names), size))
+        assert all(first != second for first, second in itertools.pairwise(names))
+
+
+def test_a_new_round_still_stops_at_the_trial_limit():
+    from mammamiradio.scheduling import producer
+
+    producer._recently_played_clips.clear()
+    state = StationState()
+    state.canned_clips_streamed = SHAREWARE_CANNED_LIMIT
+    assert _pick_canned_clip("banter", state=state, mode="normal", allow_special=False) is None
+
+
 def test_exact_banter_requires_a_proven_queue_tail_starter():
     from mammamiradio.scheduling.producer import _queued_predecessor_starter_id
 
@@ -3723,6 +3849,8 @@ def test_source_exhaustion_is_isolated_across_mixed_sources(tmp_path):
 @pytest.mark.asyncio
 async def test_valid_local_recovery_reopens_a_session_denied_track(tmp_path):
     """A newly synced local file heals a denied source only after it validates."""
+    import os
+
     from mammamiradio.playlist.downloader import (
         clear_rejected_cache_keys,
         is_rejected_cache_key,
@@ -3754,6 +3882,17 @@ async def test_valid_local_recovery_reopens_a_session_denied_track(tmp_path):
         assert state.source_readiness.entries["local"].exhausted is True
 
         local_file.write_bytes(b"recovered audio")
+        boundary_ns = 1_700_000_000_000_000_000
+        os.utime(marker, ns=(boundary_ns, boundary_ns))
+        os.utime(local_file, ns=(boundary_ns, boundary_ns))
+        assert local_file.stat().st_mtime_ns == marker.stat().st_mtime_ns == boundary_ns
+        assert _select_accepted_music_track(state, config, asyncio.Queue()) is None
+        assert state.source_readiness.entries["local"].exhausted is True
+        assert is_rejected_cache_key(track.cache_key)
+
+        newer_ns = boundary_ns + 2_000_000_000
+        os.utime(local_file, ns=(newer_ns, newer_ns))
+        assert local_file.stat().st_mtime_ns > marker.stat().st_mtime_ns
         assert _select_accepted_music_track(state, config, asyncio.Queue()) is track
         assert state.source_readiness.entries["local"].exhausted is False
         assert is_rejected_cache_key(track.cache_key)
@@ -10363,7 +10502,8 @@ async def test_drain_bridge_queues_starter_music_when_norm_cache_is_cold(tmp_pat
     from mammamiradio.scheduling import producer
 
     state = _make_starter_state()
-    tracks = state.playlist
+    state._sync_starter_cycle()
+    lap_opener = state.starter_lap_order[0]
     config = _make_config()
     config.cache_dir = tmp_path
     config.tmp_dir = tmp_path
@@ -10416,8 +10556,8 @@ async def test_drain_bridge_queues_starter_music_when_norm_cache_is_cold(tmp_pat
     assert segment.metadata.get("music_reservation_id") == segment.metadata.get("queue_id")
     assert state.chaos_pending is ChaosSubtype.URGENT_INTERRUPT
     assert state.interrupt_slot is not None
-    assert state.played_tracks[-1].cache_key == tracks[0].cache_key
-    assert state.music_admission_reservations[segment.metadata["queue_id"]].cache_key == tracks[0].cache_key
+    assert state.played_tracks[-1].cache_key == lap_opener
+    assert state.music_admission_reservations[segment.metadata["queue_id"]].cache_key == lap_opener
     assert [(event["bridge_type"], event["source"]) for event in state.bridge_events] == [("drain", "starter_catalog")]
 
 
@@ -10667,7 +10807,8 @@ async def test_starter_bridge_preserves_pin_and_uses_starter_from_mixed_pool(tmp
     state.playlist_revision += 1
     state.set_pinned_track(pinned)
     pinned_revision = state.pinned_track_revision
-    starter = state.playlist[0]
+    state._sync_starter_cycle()
+    starter = next(track for track in state.playlist if track.cache_key == state.starter_lap_order[0])
     rendered_path = tmp_path / "starter.mp3"
     rendered_path.write_bytes(b"verified starter")
     rendered = producer.RenderedMusicTrack(

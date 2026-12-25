@@ -24,6 +24,7 @@ import time
 import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import urlparse
@@ -69,7 +70,7 @@ from mammamiradio.audio.normalizer import (
     probe_duration_sec,
 )
 from mammamiradio.audio.stream_format import stream_audio_metadata
-from mammamiradio.audio.tts import cloud_tts_health
+from mammamiradio.audio.tts import KEYLESS_EDGE_REASON, cloud_tts_health, edge_has_failed_voices
 from mammamiradio.core.capabilities import capabilities_to_dict, get_capabilities
 from mammamiradio.core.config import (
     DEFAULT_STATION_NAME,
@@ -279,7 +280,7 @@ from mammamiradio.web.auth import (  # noqa: F401  facade re-export — routes/t
 )
 from mammamiradio.web.json_body import read_json_object
 from mammamiradio.web.media_sources import _media_error, safe_jamendo_status
-from mammamiradio.web.mp3_frames import _skip_id3_and_xing_header
+from mammamiradio.web.mp3_frames import _skip_id3_and_xing_header, constant_frame_air_window
 from mammamiradio.web.pages import _get_injected_html, _sanitize_ingress_prefix
 from mammamiradio.web.persistence import (
     _CREDENTIAL_ENV_TO_FIELD,
@@ -380,6 +381,7 @@ _FIRST_LISTEN_HELP_URL = (
 )
 _HOME_PREVIEW_PROOF_TTL_SECONDS = 5 * 60.0
 _HOME_PREVIEW_TOTAL_TIMEOUT_SECONDS = 16.0
+_HOME_PREVIEW_HEADER = "X-Home-Preview"
 
 
 @dataclass(frozen=True)
@@ -392,6 +394,7 @@ class _HomeContextPreviewProof:
     policy_revision: int
     context_generation: int
     binding_identity: str = ""
+    preview_id: str = dataclass_field(default_factory=lambda: secrets.token_urlsafe(24), repr=False)
 
 
 _SETUP_ERRORS: dict[str, tuple[str, str, bool, str, int]] = {
@@ -3705,7 +3708,7 @@ def _tts_single_reason_label(reason: str) -> str:
     return "A cloud voice route is unavailable; Edge voice is carrying the show."
 
 
-def _tts_runtime_reason_label(reason: str) -> str:
+def _tts_runtime_reason_label(reason: str, *, keyless: bool = False) -> str:
     """Turn internal TTS route reasons into calm operator-facing copy.
 
     The raw reason remains in the runtime log (and in ``diagnostic_reason``
@@ -3719,6 +3722,8 @@ def _tts_runtime_reason_label(reason: str) -> str:
     """
     if not reason.strip():
         return ""
+    if keyless and reason in (KEYLESS_EDGE_REASON, "missing_credentials"):
+        return _KEYLESS_EDGE_LABEL
     if reason.startswith(_TTS_RUNTIME_FALLBACK_PREFIX):
         segments = reason[len(_TTS_RUNTIME_FALLBACK_PREFIX) :].split("; ")
         labeled = []
@@ -3750,7 +3755,15 @@ def _provider_class_label(provider_class: str) -> str:
     return _PROVIDER_CLASS_LABELS.get(provider_class, provider_class.replace("_", " ").strip() or "Provider")
 
 
-def _display_runtime_event(event) -> dict:
+_KEYLESS_EDGE_ROUTES = {
+    "tts:elevenlabs": ("elevenlabs", "missing_credentials"),
+    "tts_provider": ("mixed_tts", KEYLESS_EDGE_REASON),
+}
+_KEYLESS_EDGE_LABEL = "Demo Radio uses free online voices. A voice key is optional."
+_KEYLESS_EDGE_FAULT = "A free online voice isn't working. If this stays, check the internet and restart the station."
+
+
+def _display_runtime_event(event, *, keyless_edge: bool = False) -> dict:
     """Project runtime events for the admin UI without losing diagnostics."""
     payload = event.to_dict()
     provider_class = str(payload.get("provider_class") or "")
@@ -3761,7 +3774,14 @@ def _display_runtime_event(event) -> dict:
     elif provider_class == "tts_provider" or provider_class.startswith("tts:"):
         raw_reason = str(payload.get("reason") or "")
         payload["diagnostic_reason"] = raw_reason
-        payload["reason"] = _tts_runtime_reason_label(raw_reason)
+        payload["reason"] = _tts_runtime_reason_label(raw_reason, keyless=keyless_edge)
+        if (
+            keyless_edge
+            and event.fallback_active
+            and event.to_provider == "edge"
+            and _KEYLESS_EDGE_ROUTES.get(provider_class) == (event.from_provider, raw_reason)
+        ):
+            payload["presentation_reason"] = "keyless_edge"
     # The failover line is the last provider surface that still read as machine
     # output ("audio_source: charts → norm_cache"). Labels ride alongside the raw
     # keys so diagnostics keep working.
@@ -3998,7 +4018,7 @@ def _tts_provider_status(config, state: StationState, *, use_runtime_observation
                     "OpenAI voices are switched off in this release, so those voices use the free voices. "
                     "Pin a speech model in model_registry.toml to bring them back"
                 )
-            reason = ". ".join(notes)
+            reason = _KEYLESS_EDGE_LABEL if _keyless_cast(config) else ". ".join(notes)
         else:
             current = primary
             fallback_active = False
@@ -4037,10 +4057,50 @@ def _tts_provider_status(config, state: StationState, *, use_runtime_observation
     )
     runtime_reason = str(runtime_tts.get("reason") or "")
     if status["switch_reason"]:
-        status["switch_reason"] = _tts_runtime_reason_label(str(status["switch_reason"]))
+        status["switch_reason"] = _tts_runtime_reason_label(str(status["switch_reason"]), keyless=_keyless_cast(config))
     if runtime_reason and reason == runtime_reason:
-        status["current_reason"] = _tts_runtime_reason_label(runtime_reason)
+        status["current_reason"] = _tts_runtime_reason_label(runtime_reason, keyless=_keyless_cast(config))
     return status
+
+
+def _keyless_cast(config) -> bool:
+    keys = (config.anthropic_api_key, config.openai_api_key, config.elevenlabs_api_key)
+    return not any(keys) and cast_cloud_speech_engines(config) == ["elevenlabs"]
+
+
+def _expected_keyless_edge(config, state: StationState, providers: dict, health: dict) -> bool:
+    script = providers["script_provider"]
+    voice = providers["tts_provider"]
+    if (
+        not _keyless_cast(config)
+        or providers["audio_source"]["fallback_active"]
+        or script["current_provider"] != "stock"
+        or script["primary_provider"] != "stock"
+        or script["fallback_active"]
+        or not voice["fallback_active"]
+        or voice["current_provider"] != "edge"
+        or edge_has_failed_voices()
+    ):
+        return False
+    for name in ("openai_speech", "azure_speech", "elevenlabs"):
+        if any(health.get(name, {}).get(key) for key in ("cooldown", "disabled", "failed_voices")):
+            return False
+    for name, saved in state.runtime_provider_state.items():
+        if name == "script_provider" and (saved.get("fallback_active") or saved.get("current_provider") != "stock"):
+            return False
+        if name.startswith("tts:") or name == "tts_provider":
+            for prefix in ("", "last_audible_"):
+                provider = saved.get(prefix + "provider" if prefix else "current_provider")
+                if prefix and not provider:
+                    continue
+                route = (saved.get(prefix + "primary_provider"), saved.get(prefix + "reason"))
+                if (
+                    provider != "edge"
+                    or not saved.get(prefix + "fallback_active")
+                    or _KEYLESS_EDGE_ROUTES.get(name) != route
+                ):
+                    return False
+    return True
 
 
 def _runtime_status_snapshot(
@@ -4152,7 +4212,7 @@ def _runtime_status_snapshot(
         tts_status,
         state,
         station_on_air=station_on_air,
-        reason_formatter=_tts_runtime_reason_label,
+        reason_formatter=functools.partial(_tts_runtime_reason_label, keyless=_keyless_cast(config)),
     )
     providers = {
         "audio_source": audio_status,
@@ -4163,6 +4223,16 @@ def _runtime_status_snapshot(
     bridge_health = _bridge_health_snapshot(state)
     bridge_unhealthy = bool(bridge_health.get("unhealthy"))
     generation_waste = _generation_waste_snapshot(state, config.models)
+    presentation_reason = None
+    if (
+        tasks_alive
+        and not bridge_unhealthy
+        and (state.session_stopped or not silence_with_listeners)
+        and _expected_keyless_edge(config, state, providers, provider_health)
+    ):
+        presentation_reason = "keyless_edge"
+    elif _keyless_cast(config) and edge_has_failed_voices():
+        tts_status["current_reason"] = _KEYLESS_EDGE_FAULT
     if not tasks_alive:
         health_state = "blocked"
         health_color = "red"
@@ -4226,13 +4296,15 @@ def _runtime_status_snapshot(
         )
 
     events_desc = list(reversed(state.runtime_events))
-    recent_events = [_display_runtime_event(e) for e in events_desc[:10]]
+    display_event = functools.partial(_display_runtime_event, keyless_edge=_keyless_cast(config))
+    recent_events = [display_event(e) for e in events_desc[:10]]
     last_switch = recent_events[0] if recent_events else None
-    failover_events = [_display_runtime_event(e) for e in events_desc if e.fallback_active][:10]
+    failover_events = [display_event(e) for e in events_desc if e.fallback_active][:10]
     return {
         "health_state": health_state,
         "health_color": health_color,
         "health_explanation": health_explanation,
+        "presentation_reason": presentation_reason,
         "station_on_air": station_on_air,
         "recovering": state.force_recovery_active,
         "fallback_active": fallback_active,
@@ -4647,6 +4719,8 @@ def _home_context_preview_proof_valid(app_state, proof: object) -> bool:
     authorization = state.home_authorization or HomeAuthorization.narrow()
     return bool(
         proof.expires_at > time.monotonic()
+        and app_state.config.homeassistant.enabled
+        and app_state.config.ha_token
         and proof.config_fingerprint == _home_access_fingerprint(app_state.config)
         and proof.authorization_mode == authorization.mode.value
         and proof.binding_identity == authorization.bindings.identity
@@ -4656,26 +4730,51 @@ def _home_context_preview_proof_valid(app_state, proof: object) -> bool:
     )
 
 
-async def _fetch_home_context_preview_singleflight(app_state, authorization: HomeAuthorization):
-    """Share one bounded detached preview for an unchanged privacy policy."""
-    lock = getattr(app_state, "_home_context_preview_lock", None)
+def _home_choice_lock(app_state) -> asyncio.Lock:
+    lock = getattr(app_state, "home_context_choice_lock", None)
     if lock is None:
         lock = asyncio.Lock()
-        app_state._home_context_preview_lock = lock
+        app_state.home_context_choice_lock = lock
+    return lock
+
+
+async def _fetch_home_context_preview_singleflight(app_state):
+    """Share a snapshot only while its original, bounded read is in flight."""
     config = app_state.config
     state = app_state.station_state
-    key = (
-        _home_access_fingerprint(config),
-        authorization.identity,
-        policy_revision(config.cache_dir),
-        getattr(state, "home_context_policy_generation", 0),
-    )
-    async with lock:
+    async with _home_choice_lock(app_state):
+        authorization = state.home_authorization or HomeAuthorization.narrow()
+        proof = _HomeContextPreviewProof(
+            expires_at=time.monotonic() + _HOME_PREVIEW_PROOF_TTL_SECONDS,
+            config_fingerprint=_home_access_fingerprint(config),
+            authorization_mode=authorization.mode.value,
+            binding_identity=authorization.bindings.identity,
+            policy_revision=policy_revision(config.cache_dir),
+            context_generation=state.home_context_policy_generation,
+        )
+        app_state.home_context_preview_proof = None
+        pending = getattr(app_state, "_home_context_preview_pending", None)
         task = getattr(app_state, "_home_context_preview_task", None)
-        task_key = getattr(app_state, "_home_context_preview_task_key", None)
-        if task is None or task.done() or task_key != key:
+        if task is not None and not task.done() and _home_context_preview_proof_valid(app_state, pending):
+            proof = pending
+        else:
             if task is not None and not task.done():
                 task.cancel()
+            app_state._home_context_preview_task = None
+            task = None
+        app_state._home_context_preview_pending = proof
+        if not home_compatibility_resolved(state.home_compatibility_status):
+            return _setup_error("home_check_pending")
+    if not await _first_listen_audio_gate_open(app_state):
+        return _setup_error("first_listen_required")
+    async with _home_choice_lock(app_state):
+        if not config.homeassistant.enabled or not config.ha_token:
+            return _setup_error("ha_access_missing", addon_mode=config.is_addon)
+        if app_state._home_context_preview_pending is not proof or not _home_context_preview_proof_valid(
+            app_state, proof
+        ):
+            return _setup_error("preview_unavailable")
+        if task is None:
             task = asyncio.create_task(
                 fetch_home_context_preview(
                     config.homeassistant.url,
@@ -4686,30 +4785,37 @@ async def _fetch_home_context_preview_singleflight(app_state, authorization: Hom
                 name="home-context-privacy-preview",
             )
             app_state._home_context_preview_task = task
-            app_state._home_context_preview_task_key = key
             app_state._home_context_preview_task_deadline = time.monotonic() + _HOME_PREVIEW_TOTAL_TIMEOUT_SECONDS
             _register_background_task(app_state, task)
-        deadline = float(
-            getattr(
-                app_state,
-                "_home_context_preview_task_deadline",
-                time.monotonic() + _HOME_PREVIEW_TOTAL_TIMEOUT_SECONDS,
-            )
-        )
+
+            def release(done):
+                if app_state._home_context_preview_task is done:
+                    app_state._home_context_preview_task = None
+
+            task.add_done_callback(release)
+        deadline = app_state._home_context_preview_task_deadline
     remaining = max(0.001, deadline - time.monotonic())
     try:
-        return await asyncio.wait_for(asyncio.shield(task), timeout=remaining)
+        result = await asyncio.wait_for(asyncio.shield(task), timeout=remaining)
     except TimeoutError:
-        # Do not start another worker behind a still-running projection. A later
-        # operator action joins this same bounded task until it completes.
-        return None
-    finally:
-        if task.done():
-            async with lock:
-                if getattr(app_state, "_home_context_preview_task", None) is task:
-                    app_state._home_context_preview_task = None
-                    app_state._home_context_preview_task_key = None
-                    app_state._home_context_preview_task_deadline = 0.0
+        return _setup_error("preview_unavailable")
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        if not task.cancelled() or (current and current.cancelling()):
+            raise
+        return _setup_error("preview_unavailable")
+    async with _home_choice_lock(app_state):
+        if (
+            app_state._home_context_preview_pending is not proof
+            or time.monotonic() >= deadline
+            or not _home_context_preview_proof_valid(app_state, proof)
+            or result is None
+        ):
+            return _setup_error("preview_unavailable")
+        if not result.is_fresh:
+            return _setup_error(result.error_code or "preview_unavailable")
+        app_state.home_context_preview_proof = proof
+        return _home_preview_response(result.context, config, proof)
 
 
 def _purge_global_home_segments(queue, state: StationState) -> int:
@@ -4790,6 +4896,10 @@ async def _disable_home_context_runtime(app_state) -> int:
     state.home_ambient_consent_granted = False
     app_state.home_consent_choice = False
     app_state.home_narrow_audio_confirmed = False
+    app_state._home_context_preview_pending = None
+    preview_task = getattr(app_state, "_home_context_preview_task", None)
+    if preview_task is not None and not preview_task.done():
+        preview_task.cancel()
     state.home_context_policy_generation = getattr(state, "home_context_policy_generation", 0) + 1
     # Invalidate/cancel post-air Home-derived memory tasks synchronously.  The
     # bounded drain happens below, but the epoch must advance before this
@@ -6103,6 +6213,44 @@ async def _broadcast_boundary_prelude(
     prelude.abort_reason = _boundary_abort_reason(state, skip_event, captured_epoch, captured_stop_revision)
 
 
+def _enter_starter_air_window(f, segment: Segment) -> int | None:
+    """Move a windowed starter song to its first audible frame and return where it ends.
+
+    Bundled starter files keep their approved bytes; the window in
+    ``assets/starter/air_window.json`` decides which whole frames air, so the
+    silence a file opens or closes with stays off the stream. A file without a
+    valid window plays in full, as before, and so does any file whose window
+    lookup fails: an error here must never end the playback loop.
+    """
+    if segment.type is not SegmentType.MUSIC:
+        return None
+    from mammamiradio.media.starter import starter_air_window
+
+    audio_start = f.tell()
+    try:
+        window = starter_air_window(segment.path)
+        if window is None:
+            return None
+        bounds = constant_frame_air_window(f, window.start_seconds, window.end_seconds)
+    except Exception:
+        logger.warning("Air window lookup failed for %s; playing the whole file", segment.path, exc_info=True)
+        f.seek(audio_start)
+        return None
+    if bounds is None:
+        logger.warning("Starter air window does not fit %s; playing the whole file", Path(segment.path).name)
+        return None
+    f.seek(bounds[0])
+    return bounds[1]
+
+
+def _read_programme_chunk(f, chunk_size: int, air_end: int | None) -> bytes:
+    """Read the next programme chunk, stopping at the end of an air window."""
+    if air_end is None:
+        return f.read(chunk_size)
+    remaining = air_end - f.tell()
+    return f.read(min(chunk_size, remaining)) if remaining > 0 else b""
+
+
 async def run_playback_loop(app) -> None:
     """Play queued segments on a single station timeline and fan out audio chunks."""
     # Producer admission and playback egress share the same privacy-generation
@@ -6681,10 +6829,11 @@ async def run_playback_loop(app) -> None:
             try:
                 with open(segment.path, "rb") as f:
                     _skip_id3_and_xing_header(f)
+                    air_end = _enter_starter_air_window(f, segment)
                     # Read the programme's first chunk before any cart. An empty
                     # or header-only file takes today's EOF path and never airs
                     # an orphan sting. The cart itself is not part of this read.
-                    retained_chunk = f.read(chunk_size)
+                    retained_chunk = _read_programme_chunk(f, chunk_size, air_end)
                     send_programme = True
                     if retained_chunk:
                         await _broadcast_boundary_prelude(
@@ -6763,7 +6912,7 @@ async def run_playback_loop(app) -> None:
                             chunk = pending_chunk
                             pending_chunk = None
                         else:
-                            chunk = f.read(chunk_size)
+                            chunk = _read_programme_chunk(f, chunk_size, air_end)
                         if not chunk:
                             send_completed_cleanly = True
                             terminal_reason = "eof"
@@ -8271,40 +8420,12 @@ async def setup_home_context_preview(request: Request, _: None = Depends(_requir
     _body, error = await _strict_setup_json(request, {})
     if error is not None:
         return error
-    app_state = request.app.state
-    if not home_compatibility_resolved(app_state.station_state.home_compatibility_status):
-        return _setup_error("home_check_pending")
-    if not await _first_listen_audio_gate_open(app_state):
-        return _setup_error("first_listen_required")
-    config = app_state.config
-    state = app_state.station_state
-    if not config.homeassistant.enabled or not config.ha_token:
-        return _setup_error("ha_access_missing", addon_mode=config.is_addon)
+    return await _fetch_home_context_preview_singleflight(request.app.state)
 
-    authorization = state.home_authorization or HomeAuthorization.narrow()
-    revision_before = policy_revision(config.cache_dir)
-    generation_before = getattr(state, "home_context_policy_generation", 0)
-    result = await _fetch_home_context_preview_singleflight(app_state, authorization)
-    if result is None or not result.is_fresh:
-        if result is None:
-            return _setup_error("preview_unavailable")
-        return _setup_error(result.error_code or "preview_unavailable")
-    if revision_before != policy_revision(config.cache_dir) or generation_before != getattr(
-        state, "home_context_policy_generation", 0
-    ):
-        return _setup_error("preview_unavailable")
 
-    proof = _HomeContextPreviewProof(
-        expires_at=time.monotonic() + _HOME_PREVIEW_PROOF_TTL_SECONDS,
-        config_fingerprint=_home_access_fingerprint(config),
-        authorization_mode=authorization.mode.value,
-        binding_identity=authorization.bindings.identity,
-        policy_revision=revision_before,
-        context_generation=generation_before,
-    )
-    app_state.home_context_preview_proof = proof
-    preview = _safe_detached_home_context_preview(result.context, config)
-    preview["proof_expires_in_seconds"] = int(_HOME_PREVIEW_PROOF_TTL_SECONDS)
+def _home_preview_response(context, config, proof: _HomeContextPreviewProof) -> JSONResponse:
+    preview = _safe_detached_home_context_preview(context, config)
+    preview["proof_expires_in_seconds"] = int(proof.expires_at - time.monotonic())
     if preview["context_value"] == "ambient_only":
         preview["message"] = (
             "Only generic daylight is available. It is disclosed below, but it would not make the station "
@@ -8316,7 +8437,7 @@ async def setup_home_context_preview(request: Request, _: None = Depends(_requir
         )
     else:
         preview["message"] = "Preview only — nothing here was promoted into host context or sent to an AI provider."
-    return preview
+    return JSONResponse(preview, headers={_HOME_PREVIEW_HEADER: proof.preview_id, "Cache-Control": "no-store"})
 
 
 @router.patch("/api/setup/home-context-choice")
@@ -8327,7 +8448,10 @@ async def setup_home_context_choice(request: Request, _: None = Depends(_require
         return error
     app_state = request.app.state
     enabled = bool(body["enabled"])
-    worker = asyncio.create_task(_apply_home_context_choice(app_state, enabled=enabled))
+    ids = request.headers.getlist(_HOME_PREVIEW_HEADER)
+    worker = asyncio.create_task(
+        _apply_home_context_choice(app_state, enabled=enabled, preview_id=ids[0] if len(ids) == 1 else "")
+    )
     try:
         return await asyncio.shield(worker)
     except asyncio.CancelledError:
@@ -8337,22 +8461,24 @@ async def setup_home_context_choice(request: Request, _: None = Depends(_require
         raise
 
 
-async def _apply_home_context_choice(app_state, *, enabled: bool):
-    lock = getattr(app_state, "home_context_choice_lock", None)
-    if lock is None:
-        lock = asyncio.Lock()
-        app_state.home_context_choice_lock = lock
-
-    async with lock:
+async def _apply_home_context_choice(app_state, *, enabled: bool, preview_id: str = ""):
+    async with _home_choice_lock(app_state):
         state = app_state.station_state
         if enabled and not home_compatibility_resolved(state.home_compatibility_status):
             return _setup_error("home_check_pending")
         if enabled and not await _first_listen_audio_gate_open(app_state):
             return _setup_error("first_listen_required")
         preview_proof = getattr(app_state, "home_context_preview_proof", None)
-        if enabled and not _home_context_preview_proof_valid(app_state, preview_proof):
+        if enabled and (
+            preview_proof is None
+            or not _home_context_preview_proof_valid(app_state, preview_proof)
+            or not preview_id.isascii()
+            or not secrets.compare_digest(preview_id, preview_proof.preview_id)
+        ):
             return _setup_error("preview_required")
 
+        app_state._home_context_preview_pending = None
+        app_state.home_context_preview_proof = None
         persisted = True
         purged = 0
         error_code = "privacy_persist_failed"
@@ -8401,7 +8527,6 @@ async def _apply_home_context_choice(app_state, *, enabled: bool):
             )
 
         app_state.home_context_choice_explicit = True
-        app_state.home_context_preview_proof = None
         try:
             receipt = await _first_listen_store(app_state).record_privacy_reviewed()
         except (FirstListenReceiptUnavailableError, OSError):
@@ -8673,10 +8798,7 @@ async def homeassistant_entity_policy(request: Request, _: None = Depends(_requi
             ),
         )
     loop = asyncio.get_running_loop()
-    choice_lock = getattr(request.app.state, "home_context_choice_lock", None)
-    if choice_lock is None:
-        choice_lock = asyncio.Lock()
-        request.app.state.home_context_choice_lock = choice_lock
+    choice_lock = _home_choice_lock(request.app.state)
     # The filtered-preview proof is bound to this policy's revision. Serialize
     # the durable mutation with Home-context enable so its proof cannot be
     # validated, followed by a concurrent unmute committing while the enabled

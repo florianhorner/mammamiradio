@@ -113,8 +113,8 @@ you can find First Listen under **Motore → Setup**.
    writing key and select **Choose my Home details**, or select **Skip AI,
    choose Home details**. Select **Preview my Home** to check what's available
    without a key. If the preview contains only generic daylight and no usable
-   weather, 3.1.0 may show **Let the hosts use daylight only** instead of
-   **Share these details**. The daylight label describes what's available now. Either
+   weather, versions up to 3.2.0 may show **Let the hosts use daylight only**
+   instead of **Share these details**. The daylight label describes what's available now. Either
    button allows weather too if it becomes available later. Select the
    sharing button to opt in, or choose **Keep Home private**.
 4. Select **Listen to the station** to enter the `/listen` station page, or
@@ -188,7 +188,7 @@ earlier backups stay where they are.
 
 | You add | The station adds |
 |---------|------------------|
-| Nothing | Twelve packaged, credited tracks, station imaging, the 15-second First Listen opening, 21 prerecorded Demo Radio breaks, and 11 finished fictional ads. Those assets make no provider call; other stock copy can use keyless online Edge TTS |
+| Nothing | Twelve packaged, credited tracks, station imaging, the 15-second First Listen opening, 15 prerecorded Demo Radio breaks, and 7 finished fictional ads. Super Italian Mode has its own 6 breaks and 4 ads. Those assets make no provider call; other stock copy can use keyless online Edge TTS |
 | `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` | Written-on-the-fly banter, news flashes, and ad breaks for forty fictional brands. Billed to you; the control room shows a running estimate |
 | `ELEVENLABS_API_KEY` | The premium cast on one key: Marco, Giulia, and most ad characters. Without it, every voice uses its free Edge double |
 | OpenAI or Azure Speech credentials | Cloud voices for custom voices you configure yourself; the shipped cast uses neither |

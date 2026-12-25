@@ -12,7 +12,8 @@
 #   94507d4cff9bd6d3f21dc6cdff38416857baa779: scripts/lint-patterns.sh,
 #   scripts/check-pr-body-lint.sh, scripts/check-issue-body-lint.sh,
 #   .github/workflows/pr-body-lint.yml, .github/workflows/issue-body-lint.yml,
-#   and .github/pull_request_template.md
+#   and .github/pull_request_template.md. The QA Impact values and the last two
+#   editorial bans were added on 2026-12-23.
 # - .github/workflows/verify-claims.yml, gh-workflows@v1.3
 #
 # Refresh this block deliberately when any of those sources change. Do not
@@ -188,7 +189,9 @@ BODY
 - Start with `## Summary` and explain what changed and why in user/operator
   language. Include `## Test plan` with the actual checks and results.
 - Include the repository's `## QA Impact` section for every PR, classifying
-  Player, Admin, Both, None, or Deferred and explaining the touched surfaces.
+  Player, Admin, Both, or None and explaining the touched surfaces. List
+  only QA that was run or reused, and write "not applicable" for a surface the
+  change can't affect.
 - If admin.html or listener.html changed, preserve `## Admin Panel Standards`
   and check the applicable items from the PR template.
 - End the body with a terminal `## Proof` section. Use checkbox lines such as
@@ -219,8 +222,13 @@ EDITORIAL LINT
   `local-only`, possessive references to the maintainer's machine,
   `abandoned attempt/stash/design/branch`, `adversarial verification`,
   `findings raised/confirmed/refuted`, or `untracked code/files`.
+- Do not include claude.ai project, session or chat links, the hidden
+  `claude-projects-attribution` comment, `Requested by ... project thread`,
+  `Co-Authored-By: Claude` or `Claude-Session:`.
 - The same editorial bans apply to maintainer-authored GitHub issue bodies,
   enforced by the issue-body lint workflow and a local pre-submit hook.
+- In a PR body only: do not give `deferred` as a QA result, and do not use `Not
+  done yet` or `Unverified:`.
 - Make claims only when the listed evidence proves the current PR head. Do not
   claim runtime, deployment, release, or QA work that did not happen.
 

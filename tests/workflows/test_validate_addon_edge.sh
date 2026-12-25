@@ -119,6 +119,34 @@ assert_accepts() {
 # Baseline: the committed stable/edge pair must pass before mutation coverage.
 assert_accepts "baseline stable/edge manifests"
 
+stage_file "ha-addon/mammamiradio/rootfs/run.sh"
+stage_file "ha-addon/mammamiradio/translations/en.yaml"
+stage_file "ha-addon/mammamiradio-edge/translations/en.yaml"
+python3 - <<'PY'
+from pathlib import Path
+
+keys = [f"example_{i:03d}_" + "x" * 750 for i in range(256)]
+schema_padding = ("  # " + "x" * 120 + "\n") * 9000
+for channel in ("mammamiradio", "mammamiradio-edge"):
+    addon = Path("ha-addon") / channel
+    config = addon / "config.yaml"
+    options, schema = config.read_text().split("\nschema:\n", 1)
+    anchor = "  ha_context_poll_interval:"
+    options = options.replace(anchor, "".join(f"  {key}: false\n" for key in keys) + anchor, 1)
+    extra_schema = "".join(f"  {key}: bool{'?' if i else ''}\n" for i, key in enumerate(keys))
+    schema = schema.replace(anchor, schema_padding + extra_schema + anchor, 1)
+    config.write_text(f"{options}\nschema:\n{schema}")
+    translations = addon / "translations/en.yaml"
+    translations.write_text(translations.read_text().replace(
+        "configuration:\n",
+        "configuration:\n" + "".join(f"  {key}:\n    name: Example\n" for key in keys),
+        1,
+    ))
+run = Path("ha-addon/mammamiradio/rootfs/run.sh")
+run.write_text(run.read_text() + "\n" + "".join(f"# {key}\n" for key in keys))
+PY
+assert_accepts "early option and schema matches in long lists"
+
 # Backup contract: common-mode changes must fail even when parity still holds.
 mutate_both 's/^backup: hot$/backup: cold/'
 assert_rejects "both backup modes cold" \

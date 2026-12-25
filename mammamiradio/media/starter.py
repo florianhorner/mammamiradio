@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import random
 import time
 from dataclasses import dataclass
@@ -19,9 +20,13 @@ from mammamiradio.core.models import MediaAttribution, PlaylistSource, Track
 
 STARTER_ROOT = Path(__file__).resolve().parents[1] / "assets" / "starter"
 CATALOG_PATH = STARTER_ROOT / "catalog.json"
+AIR_WINDOW_PATH = STARTER_ROOT / "air_window.json"
 STARTER_MINIMUM_DURATION_SECONDS = 45 * 60
 STARTER_MINIMUM_INTEGRATED_LOUDNESS_LUFS = -17.0
 STARTER_MAXIMUM_INTEGRATED_LOUDNESS_LUFS = -15.0
+AIR_WINDOW_END_TOLERANCE_SECONDS = 0.05
+
+logger = logging.getLogger(__name__)
 
 
 class StarterCatalogError(ValueError):
@@ -453,6 +458,73 @@ def resolve_starter_track(track: Track, *, catalog_path: Path = CATALOG_PATH) ->
         raise StarterCatalogError(f"runtime facts do not match starter manifest: {track.provider_track_id}")
     verify_starter_entry(entry)
     return entry
+
+
+@dataclass(frozen=True, slots=True)
+class StarterAirWindow:
+    """The audible part of one approved starter file, in seconds from its first frame."""
+
+    start_seconds: float
+    end_seconds: float
+
+
+def load_starter_air_windows(
+    window_path: Path = AIR_WINDOW_PATH,
+    catalog_path: Path = CATALOG_PATH,
+) -> dict[Path, StarterAirWindow]:
+    """Return the air windows, keyed by the approved file they belong to.
+
+    A row names its file by the catalog's derivative hash, so a replaced file
+    loses its window instead of inheriting one measured on other audio.
+    """
+
+    try:
+        data = json.loads(window_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as exc:
+        raise StarterCatalogError(f"starter air windows are unreadable: {exc}") from exc
+    if not isinstance(data, dict) or data.get("schema_version") != 1:
+        raise StarterCatalogError("starter air windows need schema_version 1")
+    rows = data.get("windows")
+    if not isinstance(rows, list):
+        raise StarterCatalogError("starter air windows need a windows list")
+    catalog = load_starter_catalog(catalog_path, require_complete=False, verify_all=False)
+    by_sha = {entry.sha256: entry for entry in catalog.entries}
+    windows: dict[Path, StarterAirWindow] = {}
+    for index, raw in enumerate(rows):
+        prefix = f"windows[{index}]"
+        row = _required_dict(raw, prefix)
+        sha = _required_text(row.get("sha256"), f"{prefix}.sha256")
+        entry = by_sha.get(sha)
+        if entry is None:
+            raise StarterCatalogError(f"{prefix}.sha256 names no approved starter file")
+        if entry.path in windows:
+            raise StarterCatalogError(f"{prefix} repeats a starter file")
+        start = row.get("start_seconds")
+        end = row.get("end_seconds")
+        if isinstance(start, bool) or not isinstance(start, int | float) or not start >= 0:
+            raise StarterCatalogError(f"{prefix}.start_seconds must be zero or more")
+        if isinstance(end, bool) or not isinstance(end, int | float) or not end > start:
+            raise StarterCatalogError(f"{prefix}.end_seconds must follow start_seconds")
+        if end > entry.duration_seconds + AIR_WINDOW_END_TOLERANCE_SECONDS:
+            raise StarterCatalogError(f"{prefix}.end_seconds lies past the end of {entry.path.name}")
+        windows[entry.path] = StarterAirWindow(start_seconds=float(start), end_seconds=float(end))
+    return windows
+
+
+_air_windows: dict[Path, StarterAirWindow] | None = None
+
+
+def starter_air_window(path: Path | str) -> StarterAirWindow | None:
+    """Return the air window for an approved starter file, or None to play it in full."""
+
+    global _air_windows
+    if _air_windows is None:
+        try:
+            _air_windows = load_starter_air_windows()
+        except Exception as exc:
+            logger.warning("Starter air windows ignored; starter songs play in full: %s", exc)
+            _air_windows = {}
+    return _air_windows.get(Path(path))
 
 
 def starter_source(track_count: int) -> PlaylistSource:

@@ -509,7 +509,9 @@ def test_runtime_provider_row_handles_recovery_mode() -> None:
     assert "retryLine" in block
     for title in ("Audio source", "Script provider", "TTS provider"):
         assert f"runtimeProviderRow('{title}',providers." in runtime
-    assert runtime.count(",stationOnAir)") == 3
+    assert runtime.count(",stationOnAir)") == 2
+    assert "providers.tts_provider,stationOnAir,rs.presentation_reason==='keyless_edge')" in runtime
+    assert "label='Free voices · Edge'" in block
 
 
 def test_stop_and_resume_require_http_and_json_success_then_refresh() -> None:
@@ -756,9 +758,11 @@ def test_system_health_rows_use_canonical_status_helpers() -> None:
 
     assert 'class="status-chip ${state}"' not in status_row
     assert "statusChip(state,label)" in status_row
-    assert "aiState='working'" in update_systems
-    assert "aiState='blocked'" in update_systems
-    assert "aiState='ready'" in update_systems
+    assert "const hosts=pipelineHostStatus(c)" in update_systems
+    assert "const aiState=hosts.state" in update_systems
+    assert "c.script_llm===false&&c.anthropic_key===false&&c.openai===false" in update_systems
+    assert "recorded?'Recorded hosts':hosts.label" in update_systems
+    assert "api_calls" not in update_systems
     assert "musicState='ready'" in update_systems
     assert "musicState='working'" in update_systems
     assert "musicState='blocked'" in update_systems

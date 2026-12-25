@@ -3814,10 +3814,52 @@ def _callback_block(callback_gag: str | None) -> str:
     )
 
 
-_NEWS_FLASH_FALLBACK = {
-    "it": "Notizia dell'ultima ora: tutto a posto. Più o meno.",
-    "en": "And in breaking news: everything's fine, amici. More or less.",
+# Stock bulletins for a flash nobody could write. The keyless path labels every
+# flash "breaking", so each line must read as general breaking news.
+_NEWS_FLASH_STOCK: dict[str, tuple[str, ...]] = {
+    "en": (
+        "And in breaking news: everything's fine, amici. More or less.",
+        "Breaking news from Studio B: the coffee machine has issued a statement. It declines to comment further.",
+        "This just in, amici: a pigeon has held the studio windowsill for three days. Negotiations continue.",
+        "News flash: the studio clock and the corridor clock disagree again. We side with whichever says lunch.",
+        "Breaking, amici: the queue for the vending machine now reaches the corridor. Allow extra time.",
+        "This just in, amici: someone looked out of the studio window. There is definitely an outside. "
+        "More as it develops.",
+        "Breaking news from Studio B: the spare microphone has been found in the biscuit tin. "
+        "Nobody is answering questions.",
+        "This just in, amici: the studio plant has grown one new leaf. The staff meeting is postponed to celebrate.",
+        "News flash: the lift is stuck between floors again, with only the sandwiches inside. "
+        "Rescue teams are hungry and determined.",
+        "Breaking, amici: the studio umbrella has left the building on its own. Witnesses describe it as confident.",
+        "This just in: the corridor light now flickers in time with the music. Engineers call it a feature.",
+        "Breaking news from Studio B: the last pen has run dry mid-sentence. The search for a pencil begins now.",
+    ),
+    "it": (
+        "Notizia dell'ultima ora: tutto a posto. Più o meno.",
+        "Ultim'ora dallo Studio B: la macchinetta del caffè ha rilasciato una dichiarazione. Non aggiunge altro.",
+        "Notizia flash, amici: un piccione presidia il davanzale dello studio da tre giorni. Le trattative proseguono.",
+        "Ultim'ora: l'orologio dello studio e quello del corridoio non sono d'accordo. "
+        "Noi stiamo con quello che dice pranzo.",
+        "Ultim'ora, amici: la fila per il distributore arriva ormai in corridoio. Calcolate qualche minuto in più.",
+        "Notizia flash, amici: qualcuno ha guardato fuori dalla finestra dello studio. Fuori c'è, questo è sicuro. "
+        "Seguiranno aggiornamenti.",
+        "Ultim'ora dallo Studio B: il microfono di riserva è stato ritrovato nella scatola dei biscotti. "
+        "Nessuno risponde alle domande.",
+        "Notizia flash, amici: la pianta dello studio ha messo una foglia nuova. La riunione è rimandata per festeggiare.",
+        "Ultim'ora: l'ascensore è di nuovo bloccato tra due piani, con dentro solo i panini. "
+        "I soccorritori sono affamati e decisi.",
+        "Ultim'ora, amici: l'ombrello dello studio ha lasciato l'edificio da solo. "
+        "I testimoni lo descrivono molto sicuro di sé.",
+        "Notizia flash: la luce del corridoio adesso lampeggia a tempo di musica. I tecnici dicono che è voluto.",
+        "Ultim'ora dallo Studio B: l'ultima penna si è scaricata a metà frase. Comincia ora la ricerca di una matita.",
+    ),
 }
+_STOCK_NEWS_FLASH_LINES = frozenset(line for lines in _NEWS_FLASH_STOCK.values() for line in lines)
+# Per-language bag of stock lines not yet drawn in this round, plus the last
+# line drawn, so a refill never repeats it back to back. Process-local: a
+# restart starts a fresh round.
+_news_flash_bag: dict[str, list[str]] = {}
+_news_flash_last: dict[str, str] = {}
 
 
 def _localized_weather_arc(state: StationState, config: StationConfig) -> str:
@@ -3836,8 +3878,26 @@ def _localized_weather_arc(state: StationState, config: StationConfig) -> str:
 
 
 def _news_flash_fallback(config: StationConfig) -> str:
-    """The stock news-flash line for the active spoken mode."""
-    return _NEWS_FLASH_FALLBACK[_spoken_fallback_language(config)]
+    """Draw the next stock news-flash line for the active spoken mode.
+
+    Every line of the mode is used once before any line repeats.
+    """
+    language = _spoken_fallback_language(config)
+    bag = _news_flash_bag.get(language)
+    if not bag:
+        bag = list(_NEWS_FLASH_STOCK[language])
+        random.shuffle(bag)
+        if len(bag) > 1 and bag[-1] == _news_flash_last.get(language):
+            bag[0], bag[-1] = bag[-1], bag[0]
+        _news_flash_bag[language] = bag
+    line = bag.pop()
+    _news_flash_last[language] = line
+    return line
+
+
+def is_stock_news_flash(text: str) -> bool:
+    """Whether ``text`` is one of the stock news-flash lines, without drawing one."""
+    return text in _STOCK_NEWS_FLASH_LINES
 
 
 def _spoken_fallback_language(config: StationConfig) -> str:
@@ -4244,6 +4304,9 @@ Return JSON:
         return (host, *fallback)
 
 
+_MAX_AD_PAUSE_SECONDS = 3.0
+
+
 async def write_ad(
     brand: AdBrand,
     voices: dict[str, AdVoice],
@@ -4490,12 +4553,26 @@ Return JSON:
 
         parts = []
         for p in data.get("parts", []):
+            part_type = p.get("type", "voice")
+            duration = p.get("duration", 0.0)
+            if part_type == "pause":
+                try:
+                    duration = float(duration)
+                except (TypeError, ValueError, OverflowError):
+                    duration = 0.0
+                if not math.isfinite(duration):
+                    duration = 0.0
+                elif duration > _MAX_AD_PAUSE_SECONDS:
+                    logger.warning(
+                        "Clamped ad pause for %s from %ss to %ss", brand.name, duration, _MAX_AD_PAUSE_SECONDS
+                    )
+                    duration = _MAX_AD_PAUSE_SECONDS
             parts.append(
                 AdPart(
-                    type=p.get("type", "voice"),
+                    type=part_type,
                     text=sanitize_spoken_station_name(p.get("text", ""), config.display_station_name),
                     sfx=p.get("sfx", ""),
-                    duration=p.get("duration", 0.0),
+                    duration=duration,
                     role=_resolve_ad_role(p.get("role", ""), voices),
                     environment=p.get("environment", ""),
                 )

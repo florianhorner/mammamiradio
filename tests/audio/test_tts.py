@@ -118,6 +118,7 @@ def _mock_all(monkeypatch):
         tts_mod._elevenlabs_client = None
         tts_mod._elevenlabs_client_key = ""
         tts_mod._failed_edge_voices.clear()  # edge-failure memoization leaks across tests otherwise
+        tts_mod._unrecovered_edge_voices.clear()
         tts_mod._failed_cloud_voices.clear()
         tts_mod._failed_cloud_routes.clear()
         tts_mod._cloud_voice_attempt_locks.clear()
@@ -2371,6 +2372,58 @@ async def test_synthesize_elevenlabs_http_error_falls_back_to_edge(_mock_all, tm
     assert result == output
     call = _mock_all["Communicate"].call_args
     assert call[0][1] == "it-IT-DiegoNeural"
+
+
+def _keyless_edge_failing_once(mocks, monkeypatch):
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+    failures = [RuntimeError("unavailable")]
+
+    async def save(path):
+        if failures:
+            raise failures.pop()
+        _touch(Path(path))
+
+    mocks["Communicate"].return_value.save = AsyncMock(side_effect=save)
+    return mocks["Communicate"].return_value.save
+
+
+@pytest.mark.asyncio
+async def test_keyless_edge_retry_keeps_real_failure_visible(_mock_all, tmp_path, monkeypatch):
+    from mammamiradio.audio.tts import edge_has_failed_voices, synthesize
+
+    save, state = _keyless_edge_failing_once(_mock_all, monkeypatch), StationState()
+    route = {"engine": "elevenlabs", "edge_fallback_voice": "it-IT-IsabellaNeural", "state": state}
+    await synthesize("Ciao", "voice_italian_character", tmp_path / "retry.mp3", **route)
+    assert save.await_count == 2
+    assert state.runtime_provider_state["tts:elevenlabs"]["reason"] == "edge_voice_failure"
+    assert edge_has_failed_voices()
+    await synthesize("Ciao", "voice_italian_character", tmp_path / "recovered.mp3", **route)
+    assert not edge_has_failed_voices()
+    assert state.runtime_provider_state["tts:elevenlabs"]["reason"] == "missing_credentials"
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_voice_stays_visible_when_another_line_works(_mock_all, tmp_path, monkeypatch):
+    from mammamiradio.audio.tts import edge_has_failed_voices, synthesize
+
+    _keyless_edge_failing_once(_mock_all, monkeypatch)
+    isabella = "it-IT-IsabellaNeural"
+    for engine, voice, double in (("edge", isabella, ""), ("elevenlabs", "marco", isabella), ("edge", isabella, "")):
+        await synthesize("Ciao", voice, tmp_path / "line.mp3", engine=engine, edge_fallback_voice=double)
+        assert edge_has_failed_voices()
+
+
+def test_a_good_line_does_not_hide_a_voice_fault_in_the_same_break():
+    from mammamiradio.audio.tts import _record_tts_runtime_state
+
+    state = StationState()
+    scope = state.bind_runtime_provider_observation_scope("news")
+    for reason in ("edge_voice_failure", "missing_credentials"):
+        _record_tts_runtime_state(
+            state, engine="elevenlabs", current_provider="edge", fallback_active=True, reason=reason
+        )
+    state.reset_runtime_provider_observation_scope(scope)
+    assert "edge_voice_failure" in state.take_runtime_provider_observations("news")["tts_provider"].current_reason
 
 
 @pytest.mark.asyncio

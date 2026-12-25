@@ -76,7 +76,7 @@ bodies, or maintainer-authored issues) is the rule in the root agent guide,
 
 **Enforcement — two pattern sets, unioned.**
 
-The *baseline* lives in `florianhorner/gh-workflows` and is shared by every repo. It matches the grammatical **shape** of a violation rather than a literal phrase — a review noun near a discovery verb, a review actor mid-action, a telemetry possessive, a numeric process tally, a review-artifact heading — so a paraphrase of a banned class does not walk through. A literal-phrase list cannot do this: the previous one held a pattern for `findings raised` and still passed "Findings from review". An em-dash rule ships alongside it and is now **blocking**, not advisory (since gh-workflows v1.5; `.github/workflows/pr-body-lint.yml` pins the exact revision in use). Two carve-outs keep it from contradicting the proof gate that runs on the same body in the same invocation: a line matching `n/a —` and any checkbox line (`- [ ]` / `- [x]`) are exempt, so a `## Proof` block never trips it. Only prose em-dashes fail. Since gh-workflows#18 the baseline also ignores the two-line footer a cloud agent session appends to the very end of a PR or issue body; the same words anywhere else in a body, and in every changelog, still fail.
+The *baseline* lives in `florianhorner/gh-workflows` and is shared by every repo. It matches the grammatical **shape** of a violation rather than a literal phrase — a review noun near a discovery verb, a review actor mid-action, a telemetry possessive, a numeric process tally, a review-artifact heading — so a paraphrase of a banned class does not walk through. A literal-phrase list cannot do this: the previous one held a pattern for `findings raised` and still passed "Findings from review". An em-dash rule ships alongside it and is now **blocking**, not advisory (since gh-workflows v1.5; `.github/workflows/pr-body-lint.yml` pins the exact revision in use). Two carve-outs keep it from contradicting the proof gate that runs on the same body in the same invocation: a line matching `n/a —` and any checkbox line (`- [ ]` / `- [x]`) are exempt, so a `## Proof` block never trips it. Only prose em-dashes fail. Since gh-workflows#18 the baseline also ignores the two-line footer a cloud agent session appends to the very end of a PR or issue body; the same words anywhere else in a body, and in every changelog, still fail. `scripts/lint-patterns.sh` narrows this for this repo: a footer that links to a session fails, and only the one with the plain product link is ignored.
 
 The *project* list is `scripts/lint-patterns.sh` here (`LINT_PATTERNS`), passed to the reusable workflow as `extra_patterns`. It holds only what is specific to mammamiradio: sprint labels, cathedral vocabulary, this repo's contributor archaeology. **Overlap with the baseline is deliberate and must not be tidied away.** The three local lints below source this file *alone*, so deleting a pattern because the baseline also covers it silently drops changelog and issue coverage for it.
 
@@ -87,11 +87,12 @@ A repo may only ADD patterns. Suppressing a baseline pattern is a pull request t
 Three local lints consume `LINT_PATTERNS`:
 
 - `scripts/check-changelog-lint.sh` — runs in `quality.yml` against `CHANGELOG.md` and `ha-addon/mammamiradio/CHANGELOG.md`.
-- `scripts/check-pr-body-lint.sh` checks PR text in `pr-body-lint.yml`.
-- `scripts/check-issue-body-lint.sh` checks maintainer-authored issue bodies in
-  `issue-body-lint.yml`; it does not check outside contributors' issues.
+- `scripts/check-pr-body-lint.sh` checks PR text before you publish it.
+- `scripts/check-issue-body-lint.sh` does the same for issue bodies. Unlike CI, it also rejects the plain footer.
 
-To extend the rules, add a regex to `LINT_PATTERNS` in `scripts/lint-patterns.sh` — all three lints pick it up automatically.
+CI doesn't run the last two. `pr-body-lint.yml` and `issue-body-lint.yml` give `scripts/lint-patterns.sh` to the shared check instead. The issue check skips outside contributors' issues.
+
+To extend the rules, add a regex to `LINT_PATTERNS` in `scripts/lint-patterns.sh` — all three lints pick it up automatically. Use POSIX ERE only: no lookahead, no non-capturing groups, no `\d`, no PCRE classes. If the words are fine in an issue or a changelog, add it to `PR_BODY_PATTERNS` in the same file. Those patterns only apply when `TARGET` is `pr-body`. The local PR check sets that itself, and in CI the shared workflow sets it from the `target` input in `pr-body-lint.yml`. When you update the pin of that workflow, make sure it still sets `TARGET` and still uses `LINT_PLATFORM_FOOTER_LINE` after it has loaded our file.
 
 ## Check the write-set
 
@@ -148,7 +149,7 @@ pin. A failed refresh blocks the Edge verdict.
 
 Lanes are keyed on what the automation itself emits — the bot flag, and the
 `edge-release/*` branch `cut-edge-release.sh` pushes, and the Dependabot author
-login — never on the PR title. Non-feature lanes use their own merge paths and
+login — never on the PR title. Non-feature lanes are not part of this queue and
 are exempt from the shared feature-head gates.
 
 PRs are ordered by creation time. The JSON field `fifo_key_source` identifies
@@ -173,7 +174,7 @@ hands entirely and stalls the head, for when you mean to merge it through the ma
 | `BLOCKED_YOU` | `hold` or `manual-land` label |
 | `BLOCKED_HEAD` | Head object could not be fetched; gates cannot be evaluated |
 | `SKIPPED` | `skip-queue` label or non-main base — out of head contention |
-| `EXEMPT` | Bot, Dependabot or edge lane; keeps its own merge path |
+| `EXEMPT` | Bot, Dependabot or edge lane; not part of this queue |
 | `OPEN` | Draft |
 
 **Turning it off.** Delete `.github/land-queue.enabled` (a one-line PR, with an
@@ -204,11 +205,15 @@ behind by hand, one at a time, as before.
 
 What it considers: open, non-draft PRs into `main` with auto-merge armed,
 opened by a person, without `hold`, `manual-land` or `skip-queue`, oldest
-first. It waits while one of them is up to date and its required checks are
+first. A PR opened by `capy-ai[bot]` counts too, but only if a person or
+`capy-ai[bot]` itself armed it: if another bot armed it, or GitHub does not say
+who did, the train leaves it alone.
+It waits while one of them is up to date and its required checks are
 running (or GitHub is landing it). It skips, and lists in the run summary, a PR
 that has a conflict, a red required check, or is green but blocked on review
 threads: only its owner can move those, and they must not hold up the rest.
-Bot, Dependabot, `edge-release/*` and fork PRs keep their own merge path.
+All other bot PRs (Dependabot included), `edge-release/*` and fork PRs keep
+their own merge path.
 During a release freeze (the Dependabot auto-merge workflow is disabled, see
 [Dependabot](#dependabot)) the train updates nothing until the thaw. Right
 before it writes, it reads the PR again and stops if the PR changed, gained a

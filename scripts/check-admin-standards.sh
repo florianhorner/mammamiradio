@@ -21,7 +21,7 @@ fi
 # Check if any admin HTML file was modified
 ADMIN_CHANGED=0
 for f in "${ADMIN_FILES[@]}"; do
-  if echo "$CHANGED" | grep -qF "$f"; then
+  if grep -qF -- "$f" <<< "$CHANGED"; then
     ADMIN_CHANGED=1
     echo "Detected change to $f — Admin Panel Standards check required."
   fi
@@ -44,7 +44,7 @@ if [[ -z "$PR_BODY" ]]; then
 fi
 
 # Require at least one checked item in the Admin Panel Standards section
-if echo "$PR_BODY" | grep -qF -- "- [x]"; then
+if grep -qF -- "- [x]" <<< "$PR_BODY"; then
   echo "Admin Panel Standards section contains checked items — OK."
   exit 0
 fi
