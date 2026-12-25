@@ -4,12 +4,12 @@
 #   sh .capy/gitleaks.sh install-hook      pin a copy of this script and install the pre-push hook that runs it
 #   sh .capy/gitleaks.sh hook-wrapper      print the exact pre-push hook install-hook writes
 #   sh .capy/gitleaks.sh scan <range>      scan the commits in a git revision range
-#   sh .capy/gitleaks.sh pre-push <remote> hook entry point (reads git's pre-push stdin)
+#   sh .capy/gitleaks.sh pre-push <remote> <address>  hook entry point (reads git's pre-push stdin)
 set -eu
 
 VERSION=8.30.1
-BIN_DIR="${GITLEAKS_BIN_DIR:-$HOME/.local/bin}"
-REQUIRED_MARKER="${SECRET_SCAN_MARKER:-$HOME/.config/secret-scan/required}"
+BIN_DIR="$HOME/.local/bin"
+REQUIRED_MARKER="$HOME/.config/secret-scan/required"
 LEAK_EXIT=3
 
 is_zero() { case "$1" in *[!0]*) return 1 ;; *) return 0 ;; esac; }
@@ -147,8 +147,27 @@ scan() {
   esac
 }
 
+# Prints what to leave out of a scan: the branch tips the push address holds right now, whatever this copy believes.
+# Limit: with well over 3,000 branches there, the list gets too long for one command and the push is refused.
+known_at() {
+  # Ask through an alias: git would rewrite the bare address again, or read it as the name of a remote.
+  # (--config-env takes an address with "=" in it, -c does not.)
+  alias="url.$1.insteadOf=PUSH_ADDRESS"
+  export PUSH_ADDRESS=push-address:
+  tips=$(git --config-env="$alias" ls-remote --heads -- push-address: 2>/dev/null | cut -f1)
+  [ -n "$tips" ] || return 0
+  # Get the tips this copy lacks, so an address that is ahead does not force a scan of the whole history.
+  # shellcheck disable=SC2086
+  git --config-env="$alias" fetch --quiet --no-tags --no-write-fetch-head -- push-address: $tips >/dev/null 2>&1 || :
+  tips=$(echo "$tips" | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check='%(objecttype) %(objectname)' \
+    | sed -n 's/^commit//p' | tr -d '\n')
+  [ -z "$tips" ] || echo " --not$tips"
+}
+
 pre_push() {
   remote="${1:-}"
+  address="${2:-}"
+  unset held
   if ! find_gitleaks >/dev/null; then
     # Fail closed where `install` ran (it leaves a marker); warn elsewhere.
     if [ -f "$REQUIRED_MARKER" ]; then die "gitleaks missing but required here; run: sh .capy/gitleaks.sh install"; fi
@@ -162,8 +181,9 @@ pre_push() {
     if ! is_zero "$remote_sha" && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
       range="$remote_sha..$local_sha"
     elif [ -n "$remote" ] && git remote | grep -qxF -- "$remote"; then
-      # A new ref, or a destination tip never fetched: skip only what this remote's tracking refs hold.
-      range="$local_sha --not --remotes=$remote"
+      # A new ref, or a tip never fetched: skip only what the push address holds. Ask it once per push.
+      [ -n "${held+asked}" ] || held=$(known_at "$address" </dev/null)
+      range="$local_sha$held"
     else
       # Push to a URL, not a named remote: nothing is known to be there, so scan the whole history.
       range="$local_sha"
