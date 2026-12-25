@@ -345,10 +345,20 @@ async (page) => {
       }];
     }
     if (responseMode === 'unknown_context_value') preview.context_value = 'surprising';
-    await fulfillJson(route, preview);
+    if (responseMode === 'weather') preview.entities = [
+      {entity_id:'weather.ambient',domain:'weather',label:'Weather',state_summary:'Sunny · 20 °C',muted:false},
+      {entity_id:'sun.ambient',domain:'sun',label:'Daylight',state_summary:'above horizon',muted:false},
+    ];
+    if (responseMode === 'denied') return fulfillJson(route, {detail:'Denied'},403);
+    if (responseMode === 'muted') Object.assign(preview,{status:'empty',context_value:'empty',useful_context:false,
+      entities:[{entity_id:'weather.ambient',domain:'weather',label:'Weather',muted:true}]});
+    if (responseMode === 'no_header') return fulfillJson(route, preview);
+    await route.fulfill({json:preview,headers:{'X-Home-Preview':`snapshot-${previewRequests.length}`,'Cache-Control':'no-store'}});
   });
   await page.route('**/api/setup/home-context-choice', async (route) => {
     const body = bodyOf(route);
+    const proof = route.request().headers()['x-home-preview'];
+    assert(body.enabled ? proof===`snapshot-${previewRequests.length}` : proof===undefined, 'choice did not use the latest preview on enable only');
     privacyRequests.push(body);
     if(privacyResponseGate){const gate=privacyResponseGate;privacyResponseGate=null;gate.arrive();await gate.wait;}
     if (nextPrivacyChoiceFailure) {
@@ -1664,6 +1674,8 @@ async (page) => {
 
     for (const [mode, label] of [
       ['stale', 'stale Home context preview'],
+      ['no_header', 'missing preview header'],
+      ['denied', 'denied preview'],
       ['sent_now_nonempty', 'Home context preview that already sent data'],
       ['unknown_context_value', 'Home context preview with an unknown value class'],
     ]) {
@@ -1677,6 +1689,7 @@ async (page) => {
       ));
       assert(previewRequests.length === malformedPreviewBaseline + 1, `${label} did not send exactly one preview request`);
       assert(await page.locator('#firstListenEnableContextBtn').isDisabled(), `${label} exposed Enable Home context`);
+      assert(await page.locator('#firstListenPreviewBtn').innerText()==='Check again', `${label} had no retry`);
       assert(await page.locator('#haContextPreview .ha-preview-row').count() === 0, `${label} rendered untrusted preview rows`);
       assert(!(await page.locator('#haContextPreview').innerText()).includes('Lab presence'), `${label} rendered untrusted Home data`);
       await assertPrivacyDidNotAdvance(label);
@@ -2589,14 +2602,79 @@ async (page) => {
     }
 
     ambientOnlyPreview = true;
-    await resetUi(setupProjection({ audio: true }), audioReadyOverrides());
+    const previewStation = await prepareOwnedStation();
+    const previewChoices = privacyRequests.length, previewChecks = keyChecks;
     await page.locator('#firstListenPreviewBtn').click();
     await page.waitForFunction(() => _firstListenUi.privacyPreview === 'ambient_only');
-    assert((await page.locator('#haContextPreview').innerText()).includes('Nothing worth putting on air yet.'), 'ambient-only preview was sold as meaningful Home context');
+    assert((await page.locator('#haContextPreview').innerText()).includes('it won’t tell the hosts much about your home'), 'ambient-only preview was sold as meaningful Home context');
     assert(await page.locator('.ha-preview-details').count() === 1, 'ambient-only detail was not retained for transparency');
     assert((await page.locator('.ha-preview-details').evaluate((el) => el.open)) === false, 'ambient-only detail opened like the product payoff');
-    assert((await page.locator('#firstListenEnableContextBtn').innerText()).includes('daylight only'), 'ambient-only enable choice was not labeled honestly');
+    assert(await page.locator('#firstListenSharingScope').isVisible() && (await page.locator('#firstListenSharingScope').innerText()).includes('weather if it becomes available later'), 'ambient-only enable choice was not labeled honestly');
     ambientOnlyPreview = false;
+    nextPreviewResponse = 'weather';
+    const refresh = page.locator('#firstListenPreviewBtn');
+    assert(await refresh.isVisible() && await refresh.innerText()==='Check again', 'a valid preview hid refresh');
+    await refresh.press('Enter');
+    await page.waitForFunction(()=>_firstListenUi.privacyPreview==='populated');
+    assert(await page.evaluate(()=>document.activeElement===firstListenPreviewBtn),'refresh lost keyboard focus');
+    assert((await page.locator('#haContextPreview').innerText()).includes('Weather'),'new weather was not shown');
+    assert(privacyRequests.length===previewChoices && keyChecks===previewChecks,'refresh saved consent or checked a key');
+    await assertStationPreserved(previewStation,'explicit weather refresh');
+    await page.locator('#firstListenEnableContextBtn').click();
+    await page.waitForFunction(()=>_firstListenUi.privacyChoice===true&&!_firstListenUi.privacySaving);
+    assert(privacyRequests.length===previewChoices+1,'refreshed preview did not enable exactly once');
+
+    await resetUi(setupProjection({audio:true}),audioReadyOverrides());
+    nextPreviewResponse='muted';
+    await refresh.click();
+    await page.waitForFunction(()=>_firstListenUi.privacyPreview==='empty');
+    assert(await page.locator('#haContextPreview .ha-preview-action').isVisible() && !await page.locator('.ha-preview-details').count(), 'muted weather was mistaken for daylight');
+    await page.evaluate(()=>{showAdminTab('scaletta');showAdminTab('setup');});
+    assert(await refresh.isEnabled()&&await page.locator('#firstListenEnableContextBtn').isHidden(),'returning to setup left stale controls');
+
+    await resetUi(setupProjection({audio:true}),audioReadyOverrides());
+    await refresh.click();
+    await page.waitForFunction(()=>_firstListenUi.privacyPreviewValid);
+    const checksBeforeMutes=previewRequests.length;
+    await page.evaluate(async()=>{
+      const original=api,done=[];
+      api=()=>new Promise(resolve=>done.push(resolve));
+      const mutes=['weather.ambient','sun.ambient'].map(id=>setHaEntityMuted(id,true,firstListenPreviewBtn));
+      api=original;
+      for(const [i,mute] of mutes.entries()){done[i]({ok:true});await mute;}
+    });
+    assert(previewRequests.length===checksBeforeMutes+2,'a slow second mute left an outdated preview');
+    nextPrivacyChoiceFailure='forbidden';
+    await page.locator('#firstListenEnableContextBtn').click();
+    await page.waitForFunction(()=>!_firstListenUi.privacySaving&&document.activeElement===firstListenPreviewBtn);
+
+    for (const action of ['back','private']) {
+      await resetUi(setupProjection({audio:true}),audioReadyOverrides());
+      const initialChoices = privacyRequests.length;
+      const safe = await page.evaluate(async action => {
+        const original = window.fetch, originalApi = api;
+        let finishPolicy, respond, checks = 0;
+        api=()=>new Promise(resolve=>{finishPolicy=resolve;});
+        const policy=action==='back'?setHaEntityMuted('weather.ambient',true,firstListenPreviewBtn)
+          :setHaPersonalMoment('binary_sensor.example_lab_presence',false,firstListenPreviewBtn);
+        api=originalApi;
+        window.fetch = (url, options) => String(url).endsWith('/home-context-preview')
+          ? new Promise(resolve=>{if(++checks===1)respond=resolve;else resolve(new Response('{}',{status:503}));}) : original(url,options);
+        try {
+          const late = loadHomeContextPreview(firstListenPreviewBtn);
+          if (action==='private') await chooseFirstListenPrivacy(false,firstListenKeepOffBtn);
+          else showFirstListenConnection('writing');
+          respond(new Response(JSON.stringify({ok:true,fresh:true,sent_now:[],context_value:'ambient_only',entities:[{label:'Stale'}]}),
+            {headers:{'X-Home-Preview':'old'}}));
+          await late;
+          finishPolicy({ok:true});
+          await policy;
+          return checks===1 && !_firstListenUi.privacyPreviewValid && !haContextPreview.textContent.includes('Stale')
+            && (action==='private' ? _firstListenUi.privacyChoice===false : _firstListenUi.connectionStage==='writing');
+        } finally {window.fetch=original;}
+      },action);
+      assert(safe && privacyRequests.length===initialChoices+Number(action==='private'),`late preview overwrote ${action}`);
+    }
 
     const completed = setupProjection({
       audio: true,

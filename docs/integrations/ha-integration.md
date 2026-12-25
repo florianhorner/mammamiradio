@@ -126,8 +126,8 @@ state, or go through **Set up AI and Home** and **Choose my Home details** (or
 details**. The preview is a fresh,
 detached read: it does not make the result available to host scripts or send it
 to an AI provider. If Home Assistant offers only generic daylight, First Listen
-discloses it as ambient-only and not meaningful personalization, and recommends
-the private path. AI-host keys remain optional. Add a writing key during
+says that it won't tell the hosts much about your home. You can share it, check
+again later or keep Home private. AI-host keys remain optional. Add a writing key during
 **Set up AI and Home**, select **Skip AI, choose Home details** to continue
 without one, or add it later under **Motore → Setup** with **Add new host
 conversations**.
