@@ -31,6 +31,10 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+    # The CodeQL steps stop when their versions differ, so they move together.
+    groups:
+      codeql-action:
+        patterns: ["github/codeql-action*"]
     labels:
       - dependencies
     commit-message:

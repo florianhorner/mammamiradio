@@ -1,0 +1,59 @@
+name: CodeQL
+
+# Scans every pull request to main, including those from forks. GitHub's default
+# CodeQL setup skips forks, and the rules for main hold back a pull request
+# without a CodeQL result, so contributions from forks got stuck.
+#
+# Languages and queries are the ones default setup used. A new language has to be
+# added to the matrix. Keep default setup off (Settings > Advanced Security >
+# CodeQL analysis): while it is on, GitHub rejects the results of this workflow.
+
+on:
+  push:
+    branches: [main]
+  # Never pull_request_target: these jobs check out the pull request's code.
+  # GitHub accepts CodeQL results from a pull_request run even though the token
+  # of a fork is read-only.
+  pull_request:
+    branches: [main]
+  schedule:
+    # Automatic merges of dependency updates (dependabot-automerge.yml) start no
+    # push run, so main is also scanned once a day.
+    - cron: "22 12 * * *"
+
+permissions:
+  contents: read
+
+# A new push replaces the running scan of the same pull request. Every push to
+# main keeps its own scan.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    if: github.repository == 'florianhorner/mammamiradio'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, javascript-typescript, python]
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          # The categories default setup used.
+          category: "/language:${{ matrix.language }}"

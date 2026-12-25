@@ -486,6 +486,7 @@ async def test_admitted_original_replaces_ineligible_derivative(
 
 
 @pytest.mark.asyncio
+@pytest.mark.timeout(30)
 @pytest.mark.parametrize("probe_failure", [None, "ffprobe timed out", "ffprobe failed to start: unavailable"])
 @pytest.mark.parametrize("sweeper_ready", [True, False])
 async def test_producer_recovers_without_reusing_unverified_audio(
@@ -504,13 +505,31 @@ async def test_producer_recovers_without_reusing_unverified_audio(
     monkeypatch.setattr(producer, "broadcast_chain_version", lambda: None)
     monkeypatch.setattr(producer, "RUNWAY_FLOOR_SECONDS", 0)
     monkeypatch.setattr(producer, "_prefetch_next", AsyncMock())
-    monkeypatch.setattr(producer, "RECOVERY_SWEEPER_TIMEOUT_SECONDS", 0.01)
+    recovery_deadline = object()
+    render_started = asyncio.Event()
+
+    async def controlled_sweeper_wait(awaitable, timeout):
+        if timeout is not recovery_deadline:
+            return await asyncio.wait_for(awaitable, timeout)
+        if sweeper_ready:
+            return await awaitable
+        task = asyncio.create_task(awaitable)
+        try:
+            await render_started.wait()
+            return await asyncio.wait_for(task, timeout=0)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    monkeypatch.setattr(producer, "RECOVERY_SWEEPER_TIMEOUT_SECONDS", recovery_deadline)
+    monkeypatch.setattr(producer, "asyncio", SimpleNamespace(**(vars(asyncio) | {"wait_for": controlled_sweeper_wait})))
     monkeypatch.setattr(producer, "RECOVERY_SWEEPER_LINES", producer.RECOVERY_SWEEPER_LINES[:1])
     speech = config.tmp_dir / "recovery.mp3"
     speech.write_bytes(b"speech" * 1024)
 
     async def render_sweeper(*_args, **_kwargs):
         if not sweeper_ready:
+            render_started.set()
             await asyncio.Event().wait()
         return speech
 
@@ -526,7 +545,7 @@ async def test_producer_recovers_without_reusing_unverified_audio(
     queue = asyncio.Queue(maxsize=1)
     task = asyncio.create_task(producer.run_producer(queue, state, config))
     try:
-        segment = await asyncio.wait_for(queue.get(), timeout=2)
+        segment = await queue.get()
         assert segment.path != normalized and state.failed_segments == 1
         render.assert_awaited_once()
         assert config.display_station_name in render.await_args.args[0]

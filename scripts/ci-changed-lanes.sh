@@ -50,7 +50,7 @@ fi
 
 lane() {
   local pattern="$1"
-  if printf '%s\n' "$changed" | grep -E -q "$pattern"; then
+  if grep -E -q -- "$pattern" <<< "$changed"; then
     echo true
   else
     echo false

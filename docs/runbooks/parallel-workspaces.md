@@ -205,8 +205,9 @@ behind by hand, one at a time, as before.
 
 What it considers: open, non-draft PRs into `main` with auto-merge armed,
 opened by a person, without `hold`, `manual-land` or `skip-queue`, oldest
-first. A PR opened by `capy-ai[bot]` counts too, but only if a person armed it:
-if a bot armed it, or GitHub does not say who did, the train leaves it alone.
+first. A PR opened by `capy-ai[bot]` counts too, but only if a person or
+`capy-ai[bot]` itself armed it: if another bot armed it, or GitHub does not say
+who did, the train leaves it alone.
 It waits while one of them is up to date and its required checks are
 running (or GitHub is landing it). It skips, and lists in the run summary, a PR
 that has a conflict, a red required check, or is green but blocked on review

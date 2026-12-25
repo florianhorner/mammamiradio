@@ -990,6 +990,7 @@ async def test_humanity_event_fires_only_once(tmp_path):
         patch(f"{PRODUCER_MODULE}.fetch_home_context", new_callable=AsyncMock),
         patch(f"{PRODUCER_MODULE}.mix_oneshot_sfx", side_effect=_oneshot_sfx),
         patch(f"{PRODUCER_MODULE}._DEMO_ASSETS_DIR", tmp_path),
+        patch.dict(producer._canned_clip_cache, clear=True),
         # Force random() to always pass the 10% one-shot gate (value < 0.10)
         patch(f"{PRODUCER_MODULE}.random.random", return_value=0.0),
         patch.dict("os.environ", {"MAMMAMIRADIO_SKIP_QUALITY_GATE": "1"}),
