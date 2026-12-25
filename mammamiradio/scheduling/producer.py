@@ -14,7 +14,7 @@ import re
 import shutil
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -4142,6 +4142,14 @@ def _should_defer_for_runway(
     return True, buffered
 
 
+def _forget_banter_round(names: set[str]) -> None:
+    """Drop one mode's packaged breaks from the no-repeat memory, keeping the rest."""
+    kept = [name for name in _recently_played_clips if name not in names]
+    logger.info("Packaged host breaks start a new round after %d picks", len(_recently_played_clips) - len(kept))
+    _recently_played_clips.clear()
+    _recently_played_clips.extend(kept)
+
+
 def _pick_canned_clip(
     subdir: str,
     *,
@@ -4182,26 +4190,36 @@ def _pick_canned_clip(
         specials = []
     select_special = allow_special and bool(specials) and random.random() < PACKAGED_BANTER_SPECIAL_CHANCE
 
-    def _fresh(candidates: list[SpokenAssetEntry]) -> list[SpokenAssetEntry]:
+    def _fresh(candidates: list[SpokenAssetEntry], used: Collection[str]) -> list[SpokenAssetEntry]:
         return [
             entry
             for entry in candidates
-            if (subdir != "banter" or Path(entry.relative_path).name not in _recently_played_clips)
+            if (subdir != "banter" or Path(entry.relative_path).name not in used)
             and _clip_is_serviceable(_DEMO_ASSETS_DIR / entry.relative_path)
         ]
 
-    def _eligible_pool() -> list[SpokenAssetEntry]:
-        exact_fresh = _fresh(exact)
+    def _eligible_pool(used: Collection[str]) -> list[SpokenAssetEntry]:
+        exact_fresh = _fresh(exact, used)
         if exact_fresh:
             # A verified exact predecessor is a one-shot adjacency opportunity.
             return exact_fresh
-        evergreen_fresh = _fresh(evergreen)
-        special_fresh = _fresh(specials) if allow_special else []
+        evergreen_fresh = _fresh(evergreen, used)
+        special_fresh = _fresh(specials, used) if allow_special else []
         if special_fresh and select_special:
             return special_fresh
         return evergreen_fresh
 
-    eligible = _eligible_pool()
+    eligible = _eligible_pool(_recently_played_clips)
+    finished_round: set[str] = set()
+    if not eligible and subdir == "banter":
+        names = {Path(entry.relative_path).name for entry in entries}
+        latest = next((name for name in reversed(_recently_played_clips) if name in names), None)
+        if latest is not None:
+            # Only this first pick leaves out the latest break. The rest of the
+            # round may use it, so every break airs once before the next round.
+            # A lone usable break may return once another mode's break came after it.
+            finished_round = names
+            eligible = _eligible_pool({latest}) or _eligible_pool({_recently_played_clips[-1]})
     if not eligible:
         return None
     entry = random.choice(eligible)
@@ -4214,6 +4232,8 @@ def _pick_canned_clip(
         _canned_clip_cache.pop(subdir, None)
         return None
     if subdir == "banter":
+        if finished_round:
+            _forget_banter_round(finished_round)
         _recently_played_clips.append(pick.name)
     return pick
 
