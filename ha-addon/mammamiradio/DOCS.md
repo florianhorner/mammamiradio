@@ -87,8 +87,8 @@ On a fresh install (3.0.0 and later), the hosts can use only:
 
 Missing, muted or unavailable information can leave the preview empty.
 Daylight alone tells the hosts little about your home. To opt in, select
-**Share these details**. In 3.1.0 you may see **Let the hosts use daylight
-only** instead. Both allow weather if it becomes available later. Choose
+**Share these details**. In versions up to 3.2.0 you may see **Let the hosts
+use daylight only** instead. Both allow weather if it becomes available later. Choose
 **Keep Home private** if you don't want that.
 New installs cannot announce a finished timer or appliance, arrivals or room
 presence.

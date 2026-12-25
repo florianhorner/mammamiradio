@@ -113,8 +113,8 @@ you can find First Listen under **Motore → Setup**.
    writing key and select **Choose my Home details**, or select **Skip AI,
    choose Home details**. Select **Preview my Home** to check what's available
    without a key. If the preview contains only generic daylight and no usable
-   weather, 3.1.0 may show **Let the hosts use daylight only** instead of
-   **Share these details**. The daylight label describes what's available now. Either
+   weather, versions up to 3.2.0 may show **Let the hosts use daylight only**
+   instead of **Share these details**. The daylight label describes what's available now. Either
    button allows weather too if it becomes available later. Select the
    sharing button to opt in, or choose **Keep Home private**.
 4. Select **Listen to the station** to enter the `/listen` station page, or

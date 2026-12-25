@@ -907,8 +907,12 @@ async (page) => {
       },
     };
     return Object.fromEntries(Object.entries(cases).map(([name, capabilities]) => {
-      updatePipelineStatus({ capabilities, golden_path: status.golden_path }, status);
+      updateSystems({ capabilities, golden_path: status.golden_path }, {...status, consumption:{api_calls:2}});
       const chip = document.querySelector('#pipelineStatus .srow:first-child .status-chip');
+      const writing = document.querySelector('#systemsBody .status-chip');
+      if (writing.classList[1] !== chip.classList[1]) throw new Error(`Writing and pipeline disagree for ${name}`);
+      if (name==='demo' && writing.textContent!=='Recorded hosts') throw new Error('Missing optional writing key shown as a fault');
+      if (name==='demo' && getComputedStyle(document.getElementById('pipelineAiCheck')).display!=='none') throw new Error('Demo prompted a connection check with no key');
       return [name, { state: chip?.classList[1] || '', text: chip?.textContent.trim() || '', checkVisible: !document.getElementById('pipelineAiCheck').hidden }];
     }));
   });
@@ -917,6 +921,33 @@ async (page) => {
     `Demo Radio provider state was not ready: ${JSON.stringify(hostPipelineStates.demo)}`,
   );
   assert(hostPipelineStates.valid.state === 'ready', `valid AI provider was not ready: ${JSON.stringify(hostPipelineStates.valid)}`);
+  const keyless = await page.evaluate(() => {
+    const runtime_status = {health_state:'degraded', station_on_air:true, presentation_reason:'keyless_edge', providers:{tts_provider:{current_label:'Edge',fallback_active:true}}};
+    updateRuntimeStatus({runtime_status});
+    const card = document.getElementById('runtimeStatusCard').textContent;
+    const history = presentation_reason => {
+      const reason = presentation_reason ? 'Demo Radio uses free online voices.' : 'The configured voice was unavailable; the station is trying its house voice.';
+      const event = {presentation_reason, reason, from_provider_label:'Mixed TTS', to_provider_label:'Edge TTS', timestamp:12345};
+      const voice = {...runtime_status.providers.tts_provider, last_switch_timestamp:event.timestamp, switch_reason:reason,
+        latest_observation:{current_label:'Edge TTS', fallback_active:true, current_reason:'Online voices. A voice key is optional.'}};
+      updateRuntimeStatus({runtime_status:{...runtime_status, providers:{tts_provider:voice}, failover_events:[event]}});
+      const runtime = document.getElementById('runtimeStatusCard');
+      return {text:runtime.textContent, badge:runtime.lastElementChild.querySelector('.status-chip').classList[1]};
+    };
+    const expected = history('keyless_edge'), failure = history(null);
+    const label = changes => stationRuntimeVerdict({runtime_status:{...runtime_status,...changes}}).label;
+    renderGuidedSetupStrip({guided_setup:{ai_hosts:{status:'missing'},privacy:{enabled:true},home_context:{homeassistant_access:false},
+      strip:{attention_required:true,items:[{id:'ai_hosts',status:'missing'},{id:'home_context',status:'waiting_ai'}]}}});
+    return {card,expected,failure,strip:setupStripChips.textContent,on:label({}),idle:label({station_on_air:false}),
+      error:label({presentation_reason:null}),blocked:label({health_state:'blocked'}),recovery:label({recovering:true})};
+  });
+  assert(keyless.on==='On air' && keyless.idle==='Ready' && keyless.card.includes('Free voices · Edge'), 'Free online voices should not warn');
+  assert(keyless.expected.badge==='idle' && keyless.expected.text.includes('Mixed TTS → Edge TTS') &&
+    keyless.expected.text.includes('Last switch:') && keyless.expected.text.includes('Latest studio observation:') &&
+    !keyless.expected.text.includes('Add the key'), 'Expected Edge history was hidden or marked as a fault');
+  assert(keyless.failure.badge==='degraded' && keyless.failure.text.includes('house voice'), 'A recovered voice hid a real earlier failure');
+  assert(keyless.error==='On air with backup' && keyless.blocked==='Needs attention' && keyless.recovery==='Starting','Real faults must stay visible');
+  assert(keyless.strip.includes('Optional')&&keyless.strip.includes('Sharing on · Not connected'),'Missing writer obscured Home access or choice');
   assert(hostPipelineStates.checking.state === 'working', `unverified AI provider was not checking: ${JSON.stringify(hostPipelineStates.checking)}`);
   assert(hostPipelineStates.inconclusive.state === 'degraded' && hostPipelineStates.inconclusive.checkVisible, `completed inconclusive probe stayed checking or hid the retry action: ${JSON.stringify(hostPipelineStates.inconclusive)}`);
   assert(hostPipelineStates.openaiDegraded.state === 'degraded', `OpenAI runtime failure kept claiming AI hosts ready: ${JSON.stringify(hostPipelineStates.openaiDegraded)}`);

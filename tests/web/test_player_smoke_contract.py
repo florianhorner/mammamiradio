@@ -70,7 +70,7 @@ def test_player_smoke_target_is_opt_in_and_uses_the_bounded_runner() -> None:
     expected_url = "http://127.0.0.1:8765"
     assert smoke_env.get("PLAYER_SMOKE_URL") == expected_url
     assert smoke_env.get("ADMIN_BROWSER_SMOKE_URL") == expected_url
-    assert smoke_env.get("PLAYER_SMOKE_CLI_TIMEOUT_SEC") == "90"
+    assert smoke_env.get("PLAYER_SMOKE_CLI_TIMEOUT_SEC") == "150"
     assert smoke_env.get("PLAYER_SMOKE_CLOSE_TIMEOUT_SEC") == "15"
     smoke_run = str(smoke_step.get("run") or "")
     smoke_commands = {line.strip() for line in smoke_run.splitlines()}

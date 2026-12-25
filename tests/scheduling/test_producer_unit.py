@@ -1559,6 +1559,23 @@ async def test_shipped_edge_ident_airs_the_house_voice_when_isabella_fails(tmp_p
 
 
 @pytest.mark.asyncio
+async def test_keyless_station_without_clips_cache_or_voices_airs_the_tone(tmp_path, _keyless_edge_speech, monkeypatch):
+    """Empty fallback: nothing recorded or cached. The sweeper is tried, the tone airs and the voice fault shows."""
+    import mammamiradio.audio.tts as tts_mod
+    from mammamiradio.scheduling import producer
+
+    offline = AsyncMock(side_effect=ConnectionError("offline"))
+    monkeypatch.setattr(tts_mod.edge_tts, "Communicate", lambda *_args, **_kwargs: MagicMock(save=offline))
+    for rung in ("_pick_recovery_clip", "select_norm_cache_rescue", "_get_last_music_file"):
+        monkeypatch.setattr(producer, rung, MagicMock(return_value=None))
+
+    segment = await producer._producer_error_recovery_segment(_make_state(), _shipped_ident_config(tmp_path))
+
+    assert offline.await_count == 2 and tts_mod.edge_has_failed_voices()
+    assert segment.path.exists() and segment.metadata["audio_source"] == "emergency_tone"
+
+
+@pytest.mark.asyncio
 async def test_time_check_uses_host_engine_for_tts():
     state = _make_state()
     config = _make_config()

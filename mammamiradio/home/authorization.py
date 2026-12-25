@@ -95,10 +95,6 @@ class HomeAuthorization:
             raise ValueError("legacy authorization requires verified private bindings")
         return cls(HomeAuthorizationMode.LEGACY, bindings)
 
-    @property
-    def identity(self) -> str:
-        return f"{self.mode.value}:{self.bindings.identity}"
-
     @classmethod
     def narrow(cls) -> HomeAuthorization:
         return cls(HomeAuthorizationMode.NARROW)
