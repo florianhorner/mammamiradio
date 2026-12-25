@@ -581,5 +581,6 @@ Thanks to the people who've shaped Mamma Mi Radio:
 
 - [@florianhorner](https://github.com/florianhorner): maintainer
 - [@ashika-rai-n](https://github.com/ashika-rai-n): dashboard CSS/JS extraction into `/static/` ([PR #203](https://github.com/florianhorner/mammamiradio/pull/203))
+- [@stefanmd023](https://github.com/stefanmd023): fix for the OpenAI connection check, which could fail even when the key was fine ([PR #1319](https://github.com/florianhorner/mammamiradio/pull/1319))
 
 First-time contributors are especially welcome and are protected by the merge-first protocol: an approved first-time PR lands before any maintainer refactor touches the same files, so the "Merged" badge stays earned.
