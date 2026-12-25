@@ -3182,11 +3182,43 @@ def test_a_new_round_keeps_the_other_modes_memory(tmp_path, monkeypatch):
         assert _pick_canned_clip("banter", state=StationState(), mode="normal", allow_special=False).name == "n1.mp3"
         assert list(producer._recently_played_clips) == ["i1.mp3", "n1.mp3"]
         assert _pick_canned_clip("banter", state=StationState(), mode="normal", allow_special=False).name == "n2.mp3"
-        assert _pick_canned_clip("banter", state=StationState(), mode="super_italian", allow_special=False) is None
+        # The only Italian break may return after English ones, but not right after itself.
+        italian = {"state": StationState(), "mode": "super_italian", "allow_special": False}
+        assert _pick_canned_clip("banter", **italian).name == "i1.mp3"
+        assert _pick_canned_clip("banter", **italian) is None
     finally:
         producer._DEMO_ASSETS_DIR = original_root
         producer._canned_clip_cache.clear()
         producer._recently_played_clips.clear()
+
+
+def test_switching_modes_keeps_every_round_complete():
+    """Real banks, alternating modes: each keeps its own full rounds and never opens one with its latest break."""
+    from mammamiradio.scheduling import producer
+
+    producer._canned_clip_cache.clear()
+    producer._recently_played_clips.clear()
+    entries = producer.declared_spoken_asset_entries("banter", assets_root=producer._DEMO_ASSETS_DIR)
+    picks: dict[str, list[str]] = {"normal": [], "super_italian": []}
+    try:
+        for _ in range(20):
+            for mode, names in picks.items():
+                path = _pick_canned_clip("banter", state=StationState(), mode=mode, allow_special=False)
+                assert path is not None
+                names.append(path.name)
+    finally:
+        producer._canned_clip_cache.clear()
+        producer._recently_played_clips.clear()
+
+    for mode, names in picks.items():
+        evergreen = {
+            Path(entry.relative_path).name
+            for entry in entries
+            if entry.mode == mode and not entry.required_previous_starter_id and not entry.special
+        }
+        size = len(evergreen)
+        assert all(set(names[at : at + size]) == evergreen for at in range(0, len(names), size))
+        assert all(first != second for first, second in itertools.pairwise(names))
 
 
 def test_a_new_round_still_stops_at_the_trial_limit():

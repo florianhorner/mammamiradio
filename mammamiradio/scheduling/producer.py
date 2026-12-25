@@ -4217,8 +4217,9 @@ def _pick_canned_clip(
         if latest is not None:
             # Only this first pick leaves out the latest break. The rest of the
             # round may use it, so every break airs once before the next round.
+            # A lone usable break may return once another mode's break came after it.
             finished_round = names
-            eligible = _eligible_pool({latest})
+            eligible = _eligible_pool({latest}) or _eligible_pool({_recently_played_clips[-1]})
     if not eligible:
         return None
     entry = random.choice(eligible)
