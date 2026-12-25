@@ -5,7 +5,7 @@ set -euo pipefail
 STAGED=$(git diff --cached --name-only 2>/dev/null || true)
 
 # Only inspect the index when a version source file was staged.
-if ! echo "$STAGED" | grep -qE '^(pyproject\.toml|ha-addon/mammamiradio/config\.yaml)$'; then
+if ! grep -qE '^(pyproject\.toml|ha-addon/mammamiradio/config\.yaml)$' <<< "$STAGED"; then
     exit 0
 fi
 
@@ -39,12 +39,12 @@ if [ "$ADDON_VER" != "$PYPROJECT_VER" ]; then
     exit 0
 fi
 
-if ! echo "$STAGED" | grep -q '^CHANGELOG.md$'; then
+if ! grep -q '^CHANGELOG.md$' <<< "$STAGED"; then
     echo "ERROR: Version bump to $PYPROJECT_VER requires staged CHANGELOG.md update."
     exit 1
 fi
 
-if ! echo "$STAGED" | grep -q '^ha-addon/mammamiradio/CHANGELOG.md$'; then
+if ! grep -q '^ha-addon/mammamiradio/CHANGELOG.md$' <<< "$STAGED"; then
     echo "ERROR: Version bump to $PYPROJECT_VER requires staged ha-addon/mammamiradio/CHANGELOG.md update."
     exit 1
 fi

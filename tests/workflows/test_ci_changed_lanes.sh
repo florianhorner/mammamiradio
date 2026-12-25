@@ -28,24 +28,24 @@ assert_path_enables() {
   local path="$2"
   local out
   out="$(EVENT_NAME=pull_request CHANGED_FILES="$path" run_lanes)"
-  printf '%s\n' "$out" | grep -qx "$lane=true" || fail "$path must enable $lane"
+  grep -qx "$lane=true" <<< "$out" || fail "$path must enable $lane"
 }
 
 push_out="$(EVENT_NAME=push run_lanes)"
-printf '%s\n' "$push_out" | grep -qx 'browser=true' || fail "push must enable browser"
-printf '%s\n' "$push_out" | grep -qx 'audio=true' || fail "push must enable audio"
+grep -qx 'browser=true' <<< "$push_out" || fail "push must enable browser"
+grep -qx 'audio=true' <<< "$push_out" || fail "push must enable audio"
 pass "push enables every lane"
 
 docs_out="$(EVENT_NAME=pull_request CHANGED_FILES=$'README.md\ndocs/architecture.md' run_lanes)"
-printf '%s\n' "$docs_out" | grep -qx 'browser=false' || fail "docs-only must skip browser"
-printf '%s\n' "$docs_out" | grep -qx 'media=false' || fail "docs-only must skip media"
-printf '%s\n' "$docs_out" | grep -qx 'workflows=false' || fail "docs-only must skip workflow self-tests"
-printf '%s\n' "$docs_out" | grep -qx 'audio=false' || fail "docs-only must skip ARM smoke"
+grep -qx 'browser=false' <<< "$docs_out" || fail "docs-only must skip browser"
+grep -qx 'media=false' <<< "$docs_out" || fail "docs-only must skip media"
+grep -qx 'workflows=false' <<< "$docs_out" || fail "docs-only must skip workflow self-tests"
+grep -qx 'audio=false' <<< "$docs_out" || fail "docs-only must skip ARM smoke"
 pass "docs-only skips expensive lanes"
 
 web_out="$(EVENT_NAME=pull_request CHANGED_FILES=$'mammamiradio/web/static/listener.js' run_lanes)"
-printf '%s\n' "$web_out" | grep -qx 'browser=true' || fail "listener.js must enable browser"
-printf '%s\n' "$web_out" | grep -qx 'audio=false' || fail "listener.js must not enable ARM"
+grep -qx 'browser=true' <<< "$web_out" || fail "listener.js must enable browser"
+grep -qx 'audio=false' <<< "$web_out" || fail "listener.js must not enable ARM"
 pass "web path enables browser only"
 
 for browser_input in \
@@ -64,15 +64,28 @@ do
 done
 pass "classifier changes fail open every lane"
 
+long_diff_out="$(
+  git() {
+    printf '%s\n' mammamiradio/web/static/listener.js
+    awk 'BEGIN { for (i = 0; i < 24000; i++) printf "docs/generated/example/long-changed-file-list/page-%06d.md\n", i }'
+    printf '%s\n' mammamiradio/audio/normalizer.py
+  }
+  export -f git
+  EVENT_NAME=pull_request BASE_SHA=base CHANGED_FILES= run_lanes
+)"
+[ "$long_diff_out" = $'browser=true\nmedia=false\nworkflows=false\naudio=true' ] \
+  || fail "a long diff must enable only its matching lanes; got: $long_diff_out"
+pass "a long diff enables only its matching lanes"
+
 audio_out="$(EVENT_NAME=pull_request CHANGED_FILES=$'mammamiradio/audio/normalizer.py' run_lanes)"
-printf '%s\n' "$audio_out" | grep -qx 'audio=true' || fail "normalizer.py must enable ARM"
-printf '%s\n' "$audio_out" | grep -qx 'browser=false' || fail "normalizer.py must not enable browser"
+grep -qx 'audio=true' <<< "$audio_out" || fail "normalizer.py must enable ARM"
+grep -qx 'browser=false' <<< "$audio_out" || fail "normalizer.py must not enable browser"
 pass "audio path enables ARM only"
 
 wf_out="$(EVENT_NAME=pull_request CHANGED_FILES=$'.github/workflows/quality.yml' run_lanes)"
-printf '%s\n' "$wf_out" | grep -qx 'browser=true' || fail "quality.yml must re-run browser"
-printf '%s\n' "$wf_out" | grep -qx 'media=true' || fail "quality.yml must re-run media"
-printf '%s\n' "$wf_out" | grep -qx 'workflows=true' || fail "quality.yml must re-run workflow self-tests"
+grep -qx 'browser=true' <<< "$wf_out" || fail "quality.yml must re-run browser"
+grep -qx 'media=true' <<< "$wf_out" || fail "quality.yml must re-run media"
+grep -qx 'workflows=true' <<< "$wf_out" || fail "quality.yml must re-run workflow self-tests"
 pass "quality.yml edits re-run browser, media, and workflow self-tests"
 
 for landing_coverage_input in \
@@ -134,13 +147,13 @@ done
 pass "ARM install inputs enable ARM smoke"
 
 audio_workflow_out="$(EVENT_NAME=pull_request CHANGED_FILES=.github/workflows/pi-smoke.yml run_lanes)"
-printf '%s\n' "$audio_workflow_out" | grep -qx 'audio=true' || fail "pi-smoke.yml must fail open ARM smoke"
+grep -qx 'audio=true' <<< "$audio_workflow_out" || fail "pi-smoke.yml must fail open ARM smoke"
 pass "pi-smoke workflow changes enable ARM smoke"
 
 diff_fail_out="$(EVENT_NAME=pull_request BASE_SHA=not-a-real-base HEAD_SHA=HEAD run_lanes 2>/dev/null)"
 for lane_name in browser media workflows audio
 do
-  printf '%s\n' "$diff_fail_out" | grep -qx "$lane_name=true" || fail "git diff failure must enable $lane_name"
+  grep -qx "$lane_name=true" <<< "$diff_fail_out" || fail "git diff failure must enable $lane_name"
 done
 pass "git diff failures fail open every lane"
 
@@ -158,7 +171,7 @@ do
   non_pr_out="$(EVENT_NAME="$event_name" run_lanes 2>/dev/null)"
   for lane_name in browser media workflows audio
   do
-    printf '%s\n' "$non_pr_out" | grep -qx "$lane_name=true" || fail "$event_name without BASE_SHA must enable $lane_name"
+    grep -qx "$lane_name=true" <<< "$non_pr_out" || fail "$event_name without BASE_SHA must enable $lane_name"
   done
 done
 pass "non-PR events without BASE_SHA fail open every lane"
