@@ -128,6 +128,15 @@ the station has been explicitly stopped, `/readyz` returns `503 stopped`
 regardless of queue depth. Connecting or reconnecting to `/stream` does not
 clear the persisted stop; press **Resume** explicitly.
 
+## The browser stops playing when a voice goes offline
+
+Older builds switched from stereo to mono and changed sample rate when the
+station played its short recovery message or emergency tone. Some browsers
+stopped decoding even though the stream stayed online. Both clips now use the
+default stream format (48 kHz stereo MP3 at 192 kbps). If voice announcements
+are missing, check the station's internet connection. The free voice service
+still needs it.
+
 ## The same short host line loops every few seconds after Resume or a queue drain
 
 This means the station is living on continuity audio while the producer is still rendering the next segment. Current builds reach for cached music first: on a warm cache, Resume, idle wake-up, and an active-playback drain queue a normalized cached song with no clip in front of it, so the healthy path in the logs is a queued `norm-cache bridge` on its own. On a cold cache, Resume, idle wake-up, and an active drain backed by the packaged starter catalog queue a verified starter song directly; starter songs do not need normalization-cache copies. Idle wake-up and drain log this as `inserting verified starter-catalog runway`; the Resume routes log `Resume runway: inserting verified starter-catalog runway` and report `runway_source=starter` on the `Session resumed` line. The packaged clip appears only when no eligible runway is admitted. Those misses then read `no music runway queued behind the canned clip`. Either way you should not see the same `continuity_1.mp3` line every few seconds.

@@ -15,9 +15,15 @@ from fastapi import FastAPI
 import mammamiradio.hosts.scriptwriter as scriptwriter_module
 from mammamiradio.core.config import load_config
 from mammamiradio.core.models import Segment, SegmentType, StationState
+from mammamiradio.core.packaged_assets import DEMO_ASSETS_DIR
 from mammamiradio.hosts.scriptwriter import is_stock_news_flash
 from mammamiradio.media.starter import StarterCatalogError, load_starter_tracks, starter_source
 from mammamiradio.scheduling.producer import run_producer
+from mammamiradio.web.mp3_frames import (
+    _skip_id3_and_xing_header,
+    build_playable_mpeg1_layer3_frame_index,
+    mpeg1_l3_bitrate_kbps,
+)
 from mammamiradio.web.streamer import LiveStreamHub, StreamPacer, _audio_generator, router
 
 TOML_PATH = str(Path(__file__).resolve().parents[2] / "radio.toml")
@@ -153,6 +159,38 @@ async def test_new_round_without_a_usable_song_airs_recovery_audio_and_loses_no_
     opener = state.music_admission_reservations[song.metadata["queue_id"]].cache_key
     assert opener != round_one[-1]
     assert sorted([opener, *_queue_rest_of_round(state)]) == sorted(round_one)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("available", [True, False], ids=["continuity", "last-resort"])
+@pytest.mark.parametrize("resume", [False, True], ids=["running", "stopped-restart"])
+async def test_recovery_keeps_the_stream_format(config, available, resume) -> None:
+    state = _state(session_stopped=resume)
+    with (
+        patch(f"{PRODUCER_MODULE}.next_segment_type", return_value=SegmentType.MUSIC)
+        if available
+        else _empty_container(SegmentType.MUSIC),
+        patch("mammamiradio.media.starter.resolve_starter_track", side_effect=StarterCatalogError("unreadable")),
+    ):
+        recovery = await _produce(state, config, resume=resume)
+
+    expected = "continuity_1.mp3" if available else "emergency_tone.mp3"
+    assert recovery.path == DEMO_ASSETS_DIR / "recovery" / expected
+    assert recovery.metadata["rescue"] is True
+
+    opening = DEMO_ASSETS_DIR / "first_listen" / "first_listen_show.mp3"
+    stream = bytearray()
+    for path in (opening, recovery.path, opening):
+        with path.open("rb") as source:
+            _skip_id3_and_xing_header(source)
+            stream.extend(source.read())
+    data = bytes(stream)
+    index = build_playable_mpeg1_layer3_frame_index(data)
+    assert index.sample_rate == config.audio.sample_rate
+    for frame in index.frames:
+        header = data[frame.byte_start : frame.byte_start + 4]
+        assert header[3] >> 6 != 3, "mono frame in a stereo stream"
+        assert mpeg1_l3_bitrate_kbps(header) == config.audio.bitrate
 
 
 @pytest.mark.asyncio
