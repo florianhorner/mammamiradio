@@ -3880,7 +3880,8 @@ def _localized_weather_arc(state: StationState, config: StationConfig) -> str:
 def _news_flash_fallback(config: StationConfig) -> str:
     """Draw the next stock news-flash line for the active spoken mode.
 
-    Every line of the mode is used once before any line repeats.
+    Every line of the mode is drawn once before any line repeats, unless a flash
+    is lost at the very end of a round (see ``return_news_flash_line``).
     """
     language = _spoken_fallback_language(config)
     bag = _news_flash_bag.get(language)
