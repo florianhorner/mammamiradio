@@ -15509,6 +15509,26 @@ def test_provider_health_distinguishes_quota_401_from_rejected_key(reason, key_s
     assert health["last_error"] == reason
 
 
+@pytest.mark.parametrize("provider", ["anthropic", "openai"])
+def test_provider_health_keeps_refused_script_key_degraded_after_backoff(provider):
+    """Health follows the key verdict, so an expired retry backoff never reads healthy."""
+    from mammamiradio.web.streamer import _provider_health_snapshot
+
+    config = _voice_health_config(openai="sk" if provider == "openai" else "")
+    if provider == "anthropic":
+        config.anthropic_api_key = "sk-ant"
+    state = StationState()
+    setattr(state, f"{provider}_key_status", "rejected")
+    setattr(state, f"{provider}_disabled_until", time.time() - 1)
+
+    health = _provider_health_snapshot(config, state)[provider]
+    assert health["degraded"] is True
+    assert health["retry_after_s"] == 0
+
+    setattr(state, f"{provider}_key_status", "valid")
+    assert _provider_health_snapshot(config, state)[provider]["degraded"] is False
+
+
 def test_provider_health_marks_voice_cooldown_separately_from_session_disable():
     from mammamiradio.audio.tts import _memoize_failed_cloud_route
     from mammamiradio.web.streamer import _provider_health_snapshot

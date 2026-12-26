@@ -5346,10 +5346,14 @@ def _provider_health_snapshot(config, state: StationState) -> dict:
     now = time.time()
     voice_health = cloud_tts_health()
     anthropic_configured = bool(config.anthropic_api_key)
-    anthropic_degraded = anthropic_configured and state.anthropic_disabled_until > now
-    retry_after = max(0, int(state.anthropic_disabled_until - now)) if anthropic_degraded else 0
-    openai_degraded = bool(config.openai_api_key) and state.openai_disabled_until > now
-    openai_retry_after = max(0, int(state.openai_disabled_until - now)) if openai_degraded else 0
+    anthropic_backoff = anthropic_configured and state.anthropic_disabled_until > now
+    # A refused key stays degraded after the retry backoff ends: health follows the
+    # key verdict, not the retry timer.
+    anthropic_degraded = anthropic_backoff or (anthropic_configured and state.anthropic_key_status == "rejected")
+    retry_after = max(0, int(state.anthropic_disabled_until - now)) if anthropic_backoff else 0
+    openai_backoff = bool(config.openai_api_key) and state.openai_disabled_until > now
+    openai_degraded = openai_backoff or (bool(config.openai_api_key) and state.openai_key_status == "rejected")
+    openai_retry_after = max(0, int(state.openai_disabled_until - now)) if openai_backoff else 0
     return {
         "anthropic": {
             "configured": anthropic_configured,

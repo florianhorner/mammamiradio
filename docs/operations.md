@@ -919,6 +919,11 @@ and `ELEVENLABS_API_KEY`.
   `provider_health.{anthropic,openai,azure_speech,elevenlabs_tts}.key_status`. Each is
   `"unverified"` (not yet checked, or a non-auth probe error such as quota/rate-limit/network),
   `"valid"`, or `"rejected"` (the provider actively refused the key with a 401).
+- A 401 during script generation also sets `"rejected"`, not only the probe. The verdict stays until
+  the key changes or the provider answers a later call; the retry backoff after a 401 only paces
+  retries. While a writing key is `"rejected"`, `provider_health.{anthropic,openai}.degraded` (and
+  `capabilities.anthropic_degraded` / `openai_degraded`) stay `true` with `retry_after_s` 0.
+  Overload, quota, and network failures never set `"rejected"` and recover after their backoff.
 - A `"rejected"` key reads in the Engine Room as a persistent **key not working — replace key**
   state, distinct from the transient time-based `anthropic_degraded` "suspended" fallback. When a
   rejected key is the only configured LLM key, `capabilities.next_step` steers toward replacing it.
