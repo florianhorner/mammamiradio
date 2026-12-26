@@ -13,7 +13,7 @@ from mammamiradio.core.packaged_assets import DEMO_ASSETS_DIR
 from mammamiradio.core.path_safety import safe_path_within
 
 MANIFEST_FILENAME = "spoken_assets.json"
-DISCOVERABLE_AUDIO_SUBDIRS = ("recovery", "banter", "first_listen", "ads")
+DISCOVERABLE_AUDIO_SUBDIRS = ("recovery", "banter", "first_listen", "ads", "news")
 PACKAGED_BANTER_PREDECESSOR_STARTER_ID_KEY = "_packaged_banter_predecessor_starter_id"
 
 # A packaged advertisement is a finished spot, not a brand name read aloud. The
@@ -160,6 +160,20 @@ def declared_spoken_asset_entries(
     return approved
 
 
+def shipped_host_voices(*, assets_root: Path = DEMO_ASSETS_DIR) -> dict[str, str]:
+    """Return each packaged host's shipped voice ID, from the station opening's render receipt."""
+
+    data, _errors = _read_manifest(Path(assets_root))
+    raw_assets = data.get("assets") if data is not None else None
+    if not isinstance(raw_assets, list):
+        return {}
+    try:
+        receipts = [raw["canonical_render_receipt"] for raw in raw_assets if "canonical_render_receipt" in raw]
+        return {host["name"]: host["voice_id"] for receipt in receipts for host in receipt["hosts"]}
+    except (KeyError, TypeError):
+        return {}
+
+
 def is_approved_spoken_asset(path: Path, *, assets_root: Path = DEMO_ASSETS_DIR) -> bool:
     """Revalidate one cached path so a changed asset fails closed immediately."""
 
@@ -258,6 +272,8 @@ def _entry_policy_errors(entry: SpokenAssetEntry) -> list[str]:
             errors.append(f"{entry.relative_path} special banter must be evergreen Normal Mode copy")
     elif Path(entry.relative_path).parts[0] == "ads":
         errors.extend(_ad_entry_policy_errors(entry))
+    elif Path(entry.relative_path).parts[0] == "news":
+        errors.extend(_news_entry_policy_errors(entry))
     elif entry.mode or entry.required_previous_starter_id or entry.special:
         errors.append(f"{entry.relative_path} non-banter asset has banter metadata")
     return errors
@@ -298,6 +314,19 @@ def _ad_entry_policy_errors(entry: SpokenAssetEntry) -> list[str]:
         errors.append(f"{entry.relative_path} ad cast exceeds {PACKAGED_AD_CAST_MAX_MEMBERS} members")
     if any(not member.strip() or len(member) > PACKAGED_AD_CAST_MEMBER_MAX_CHARS for member in entry.cast):
         errors.append(f"{entry.relative_path} ad cast members must be 1-{PACKAGED_AD_CAST_MEMBER_MAX_CHARS} characters")
+    return errors
+
+
+def _news_entry_policy_errors(entry: SpokenAssetEntry) -> list[str]:
+    """Return the policy errors for one recorded news line, read by a single host."""
+
+    errors = _mode_language_errors(entry, "news")
+    if Path(entry.relative_path).parent.as_posix() != "news":
+        errors.append(f"{entry.relative_path} recorded news must sit directly in news/")
+    if entry.required_previous_starter_id or entry.special:
+        errors.append(f"{entry.relative_path} news must not carry banter adjacency metadata")
+    if len(entry.cast) != 1 or not entry.cast[0].strip():
+        errors.append(f"{entry.relative_path} news must name the one host who reads it")
     return errors
 
 
@@ -361,7 +390,7 @@ def _parse_entry(raw: object, *, root: Path, prefix: str) -> tuple[SpokenAssetEn
         duration_seconds = 0.0
     title = raw.get("title", "")
     raw_cast = raw.get("cast", [])
-    if relative.parts[0] == "ads":
+    if relative.parts[0] in {"ads", "news"}:
         if not isinstance(title, str):
             return None, [f"{prefix}.title must be a string"]
         if not isinstance(raw_cast, list) or not all(isinstance(member, str) for member in raw_cast):

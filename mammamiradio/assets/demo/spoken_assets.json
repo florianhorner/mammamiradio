@@ -431,6 +431,270 @@
         "L'Annunciatore",
         "Nonno Aldo"
       ]
+    },
+    {
+      "path": "news/en-01-giulia-everythings-fine.mp3",
+      "sha256": "6c1432766988a50c92864bfbceecf1eacee1a427c4d526cad83bcf7bb8073c88",
+      "kind": "speech",
+      "language": "en",
+      "transcript": "And in breaking news: everything's fine, amici. More or less.",
+      "mode": "normal",
+      "cast": [
+        "Giulia"
+      ]
+    },
+    {
+      "path": "news/en-02-giulia-coffee-machine.mp3",
+      "sha256": "248611169681774a73e0719388ca960be947436f52df11e276bce75c01532feb",
+      "kind": "speech",
+      "language": "en",
+      "transcript": "Breaking news from Studio B: the coffee machine has issued a statement. It declines to comment further.",
+      "mode": "normal",
+      "cast": [
+        "Giulia"
+      ]
+    },
+    {
+      "path": "news/en-03-marco-pigeon.mp3",
+      "sha256": "50a3783dd50f6815630ac40be86f40cecf1c0b65fb4d394ac06ba0fc7602869a",
+      "kind": "speech",
+      "language": "en",
+      "transcript": "This just in, amici: a pigeon has held the studio windowsill for three days. Negotiations continue.",
+      "mode": "normal",
+      "cast": [
+        "Marco"
+      ]
+    },
+    {
+      "path": "news/en-04-giulia-two-clocks.mp3",
+      "sha256": "5d80f23a3c0f05b8a7a9b33a576dcfda186835725b8b5e3c96e957dac3cd7cfd",
+      "kind": "speech",
+      "language": "en",
+      "transcript": "News flash: the studio clock and the corridor clock disagree again. We side with whichever says lunch.",
+      "mode": "normal",
+      "cast": [
+        "Giulia"
+      ]
+    },
+    {
+      "path": "news/en-05-marco-vending-queue.mp3",
+      "sha256": "ad35b2ed9769dd918b20604a14b6a2b3fcd8b9a43901c005f90af6be2775673d",
+      "kind": "speech",
+      "language": "en",
+      "transcript": "Breaking, amici: the queue for the vending machine now reaches the corridor. Allow extra time.",
+      "mode": "normal",
+      "cast": [
+        "Marco"
+      ]
+    },
+    {
+      "path": "news/en-06-giulia-window.mp3",
+      "sha256": "0872a91daa4aec95c337839874a22a10f1d25af0b41d23ebbd8262f9af73aff0",
+      "kind": "speech",
+      "language": "en",
+      "transcript": "This just in, amici: someone looked out of the studio window. There is definitely an outside. More as it develops.",
+      "mode": "normal",
+      "cast": [
+        "Giulia"
+      ]
+    },
+    {
+      "path": "news/en-07-marco-biscuit-tin-microphone.mp3",
+      "sha256": "7b4115462e8dddb03816206d51f8d51e68a6e830e261e7ea161de2d5372b134f",
+      "kind": "speech",
+      "language": "en",
+      "transcript": "Breaking news from Studio B: the spare microphone has been found in the biscuit tin. Nobody is answering questions.",
+      "mode": "normal",
+      "cast": [
+        "Marco"
+      ]
+    },
+    {
+      "path": "news/en-08-marco-plant-leaf.mp3",
+      "sha256": "b40577c9fb50c0e4e14de643ad3aac7ccf462a7d00ab995d015b84b9637a9ad1",
+      "kind": "speech",
+      "language": "en",
+      "transcript": "This just in, amici: the studio plant has grown one new leaf. The staff meeting is postponed to celebrate.",
+      "mode": "normal",
+      "cast": [
+        "Marco"
+      ]
+    },
+    {
+      "path": "news/en-09-marco-lift-sandwiches.mp3",
+      "sha256": "f4df5605832caf9a0fed296377a8df10cc010654219ade0ae9298c38592d4258",
+      "kind": "speech",
+      "language": "en",
+      "transcript": "News flash: the lift is stuck between floors again, with only the sandwiches inside. Rescue teams are hungry and determined.",
+      "mode": "normal",
+      "cast": [
+        "Marco"
+      ]
+    },
+    {
+      "path": "news/en-10-giulia-umbrella.mp3",
+      "sha256": "0ea85c28b1c05c212f77c97d4aae05dda9c4f2e3b9a85886567ebc0691cb0293",
+      "kind": "speech",
+      "language": "en",
+      "transcript": "Breaking, amici: the studio umbrella has left the building on its own. Witnesses describe it as confident.",
+      "mode": "normal",
+      "cast": [
+        "Giulia"
+      ]
+    },
+    {
+      "path": "news/en-11-giulia-corridor-lamp.mp3",
+      "sha256": "aa6967531c9a671789233587b42c9379343aff605179362629dc68924fa59e18",
+      "kind": "speech",
+      "language": "en",
+      "transcript": "This just in: the corridor light now flickers in time with the music. Engineers call it a feature.",
+      "mode": "normal",
+      "cast": [
+        "Giulia"
+      ]
+    },
+    {
+      "path": "news/en-12-marco-last-pen.mp3",
+      "sha256": "97ce80aabd5c5140acd03406a35434fe49cd060f44cfca8bca7cbe1e04c7899f",
+      "kind": "speech",
+      "language": "en",
+      "transcript": "Breaking news from Studio B: the last pen has run dry mid-sentence. The search for a pencil begins now.",
+      "mode": "normal",
+      "cast": [
+        "Marco"
+      ]
+    },
+    {
+      "path": "news/it-01-giulia-everythings-fine.mp3",
+      "sha256": "ed43a86da39dc17196b828c258c9afd4e71d688dbffaf088a773292b052f2731",
+      "kind": "speech",
+      "language": "it",
+      "transcript": "Notizia dell'ultima ora: tutto a posto. Più o meno.",
+      "mode": "super_italian",
+      "cast": [
+        "Giulia"
+      ]
+    },
+    {
+      "path": "news/it-02-giulia-coffee-machine.mp3",
+      "sha256": "3a00bf4f64d7c487787918771702bdc9c11da00eb33ec038ed8f80626e4f7ccc",
+      "kind": "speech",
+      "language": "it",
+      "transcript": "Ultim'ora dallo Studio B: la macchinetta del caffè ha rilasciato una dichiarazione. Non aggiunge altro.",
+      "mode": "super_italian",
+      "cast": [
+        "Giulia"
+      ]
+    },
+    {
+      "path": "news/it-03-marco-pigeon.mp3",
+      "sha256": "66e5791ba5283a11f6441691ba70c32df71f1c92f111a58d9f69a6e560f9f5a4",
+      "kind": "speech",
+      "language": "it",
+      "transcript": "Notizia flash, amici: un piccione presidia il davanzale dello studio da tre giorni. Le trattative proseguono.",
+      "mode": "super_italian",
+      "cast": [
+        "Marco"
+      ]
+    },
+    {
+      "path": "news/it-04-giulia-two-clocks.mp3",
+      "sha256": "c740b82ec10a13e58da3cce89efb6053b0ecfe412aed835440c276f71a821721",
+      "kind": "speech",
+      "language": "it",
+      "transcript": "Ultim'ora: l'orologio dello studio e quello del corridoio non sono d'accordo. Noi stiamo con quello che dice pranzo.",
+      "mode": "super_italian",
+      "cast": [
+        "Giulia"
+      ]
+    },
+    {
+      "path": "news/it-05-marco-vending-queue.mp3",
+      "sha256": "ede782520352f9ecc09982f8dae54e2fc1160d7640dfa2eda69dcda7c0c4fabd",
+      "kind": "speech",
+      "language": "it",
+      "transcript": "Ultim'ora, amici: la fila per il distributore arriva ormai in corridoio. Calcolate qualche minuto in più.",
+      "mode": "super_italian",
+      "cast": [
+        "Marco"
+      ]
+    },
+    {
+      "path": "news/it-06-giulia-window.mp3",
+      "sha256": "0ce07121c8d45e89ebc621c7630ab3bdd0cb1d384fbedd482d7bdc74e701f9f1",
+      "kind": "speech",
+      "language": "it",
+      "transcript": "Notizia flash, amici: qualcuno ha guardato fuori dalla finestra dello studio. Fuori c'è, questo è sicuro. Seguiranno aggiornamenti.",
+      "mode": "super_italian",
+      "cast": [
+        "Giulia"
+      ]
+    },
+    {
+      "path": "news/it-07-marco-biscuit-tin-microphone.mp3",
+      "sha256": "70e371823fb770832df11303f6f3e34460b4bd12916007e9fbe6d99f53137b56",
+      "kind": "speech",
+      "language": "it",
+      "transcript": "Ultim'ora dallo Studio B: il microfono di riserva è stato ritrovato nella scatola dei biscotti. Nessuno risponde alle domande.",
+      "mode": "super_italian",
+      "cast": [
+        "Marco"
+      ]
+    },
+    {
+      "path": "news/it-08-marco-plant-leaf.mp3",
+      "sha256": "444b86d9b99e2ba8f02ca545afbf8ceee71b50e68e98537f2be590bdfd55f730",
+      "kind": "speech",
+      "language": "it",
+      "transcript": "Notizia flash, amici: la pianta dello studio ha messo una foglia nuova. La riunione è rimandata per festeggiare.",
+      "mode": "super_italian",
+      "cast": [
+        "Marco"
+      ]
+    },
+    {
+      "path": "news/it-09-marco-lift-sandwiches.mp3",
+      "sha256": "aa57e0231bbaf7a836ed173ca46aafa75a0cd1eb0595fd52cc6194028147b4fc",
+      "kind": "speech",
+      "language": "it",
+      "transcript": "Ultim'ora: l'ascensore è di nuovo bloccato tra due piani, con dentro solo i panini. I soccorritori sono affamati e decisi.",
+      "mode": "super_italian",
+      "cast": [
+        "Marco"
+      ]
+    },
+    {
+      "path": "news/it-10-giulia-umbrella.mp3",
+      "sha256": "12486a9a6984bd2d736a9f8dcc1d1a02c3aaa59cea78a3a89a765e6c2554d284",
+      "kind": "speech",
+      "language": "it",
+      "transcript": "Ultim'ora, amici: l'ombrello dello studio ha lasciato l'edificio da solo. I testimoni lo descrivono molto sicuro di sé.",
+      "mode": "super_italian",
+      "cast": [
+        "Giulia"
+      ]
+    },
+    {
+      "path": "news/it-11-giulia-corridor-lamp.mp3",
+      "sha256": "1e4a7b251fdaf7527c5aa51f430b504e0a640e919319766df5974b8ff5307e4b",
+      "kind": "speech",
+      "language": "it",
+      "transcript": "Notizia flash: la luce del corridoio adesso lampeggia a tempo di musica. I tecnici dicono che è voluto.",
+      "mode": "super_italian",
+      "cast": [
+        "Giulia"
+      ]
+    },
+    {
+      "path": "news/it-12-marco-last-pen.mp3",
+      "sha256": "9fd52196c5660b9c7af78c0e319ad12315187fae10afe1b7f89f01746dc9c8a2",
+      "kind": "speech",
+      "language": "it",
+      "transcript": "Ultim'ora dallo Studio B: l'ultima penna si è scaricata a metà frase. Comincia ora la ricerca di una matita.",
+      "mode": "super_italian",
+      "cast": [
+        "Marco"
+      ]
     }
   ]
 }

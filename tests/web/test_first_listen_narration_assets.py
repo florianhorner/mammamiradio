@@ -268,6 +268,79 @@ def test_ad_release_gate_checks_media_and_wheel_resources(tmp_path, monkeypatch,
         assert errors == []
 
 
+@pytest.mark.parametrize(
+    ("defect", "expected"),
+    [
+        (None, ""),
+        ("short", "outside 4.0-12.0s"),
+        ("long", "outside 4.0-12.0s"),
+        ("quiet", "integrated loudness"),
+        ("loud", "integrated loudness"),
+        ("peak", "true peak"),
+        ("gap", "silent gap of 0.90s"),
+        ("size", "demo news pack is"),
+        ("changed", "packaged resource sha256"),
+    ],
+)
+def test_news_release_gate_has_its_own_rules_for_short_clips(tmp_path, monkeypatch, defect, expected):
+    root = tmp_path / "assets"
+    package = tmp_path / "package"
+    entries = []
+    for category in ("banter", "news"):
+        for target in (root, package):
+            path = target / category / "clip.mp3"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"mocked media probe input" * 100)
+        entries.append({"path": f"{category}/clip.mp3", "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+    (root / "spoken_assets.json").write_text(json.dumps({"assets": entries}))
+    if defect == "changed":
+        (package / "news/clip.mp3").write_bytes(b"another take")
+    if defect == "size":
+        monkeypatch.setattr(VALIDATOR, "DEMO_NEWS_PACK_MAX_BYTES", 1)
+    monkeypatch.setattr(VALIDATOR, "validate_spoken_asset_manifest", lambda **kwargs: [])
+    monkeypatch.setattr(VALIDATOR.shutil, "which", lambda command: command)
+    stream = {
+        "codec_type": "audio",
+        "codec_name": "mp3",
+        "channels": 2,
+        "channel_layout": "stereo",
+        "bit_rate": "192000",
+        "sample_rate": "48000",
+    }
+    seconds = {"short": 3.9, "long": 12.1}.get(defect, 7)
+    level = ({"quiet": -17.6, "loud": -14.9}.get(defect, -16.3), -0.9 if defect == "peak" else -1.2)
+
+    def is_news(path):
+        return path.parent.name == "news"
+
+    monkeypatch.setattr(
+        VALIDATOR,
+        "_probe_audio",
+        lambda path, **kwargs: ({"stream": stream, "format": {"duration": seconds if is_news(path) else 60}}, None),
+    )
+    monkeypatch.setattr(
+        VALIDATOR, "_measure_loudness", lambda path, **kwargs: (level if is_news(path) else (-16, -2), None)
+    )
+    monkeypatch.setattr(
+        VALIDATOR, "_measure_silence", lambda path, **kwargs: ((0.9, 0.9) if defect == "gap" else (0.0, 0.0), None)
+    )
+
+    errors = VALIDATOR.validate_demo_spoken_assets(assets_root=root, package_assets_root=package)
+
+    if expected:
+        assert len(errors) == 1 and expected in errors[0], errors
+    else:
+        assert errors == []
+
+
+def test_packaged_news_matches_the_expected_inventory() -> None:
+    root = ROOT / "mammamiradio/assets/demo"
+    manifest = json.loads((root / "spoken_assets.json").read_text())
+    news = {entry["path"] for entry in manifest["assets"] if entry["path"].startswith("news/")}
+    assert len(news) == 24
+    assert news == set(VALIDATOR.DEMO_NEWS_PATHS)
+
+
 def test_shipped_canonical_receipt_matches_generator_and_current_radio_config() -> None:
     manifest = json.loads((SHIPPED_AUDIO_ROOT / "spoken_assets.json").read_text(encoding="utf-8"))
     config = GENERATOR._load_station_config(ROOT / "radio.toml")

@@ -58,6 +58,7 @@ def _empty_container(due: SegmentType) -> ExitStack:
     stack = ExitStack()
     stack.enter_context(patch(f"{PRODUCER_MODULE}.next_segment_type", return_value=due))
     stack.enter_context(patch(f"{PRODUCER_MODULE}._pick_canned_clip", return_value=None))
+    stack.enter_context(patch(f"{PRODUCER_MODULE}._recorded_news_flash", return_value=None))
     stack.enter_context(patch(f"{PRODUCER_MODULE}.select_norm_cache_rescue", return_value=None))
     return stack
 
