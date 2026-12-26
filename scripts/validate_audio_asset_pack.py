@@ -31,11 +31,14 @@ import bisect
 import hashlib
 import json
 import math
+import multiprocessing
+import operator
 import os
 import re
 import subprocess
 import sys
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import combinations
@@ -103,6 +106,19 @@ CORRELATION_MAX_NATIVE_PRIMITIVE_WORK = 5_000_000_000
 CORRELATION_MAX_NATIVE_REGIONS = 2_000_000
 CORE_ASSET_KINDS = frozenset({"identity", "transition"})
 CORRELATION_ASSET_KINDS = CORE_ASSET_KINDS | {"compatibility"}
+# The exact checks below are independent per channel or channel pair, so a pack
+# with enough of them spreads the work over CPU cores. Results are gathered in
+# the original order and every budget is still charged sequentially, so the
+# outcome is identical to a single-process run.
+CORRELATION_PARALLEL_MIN_TASKS = 8
+CORRELATION_PARALLEL_MAX_WORKERS = 4
+# Landmark postings are built this many channels at a time, which bounds how far
+# one parallel batch can run past the global posting budget.
+CORRELATION_PARALLEL_POSTINGS_BATCH = 8
+# Landmark regions are computed this many pairs at a time, just ahead of the
+# planning loop, so a pack that trips a cumulative budget stops computing within
+# one batch instead of holding every admitted pair's regions in memory.
+CORRELATION_PARALLEL_REGIONS_BATCH = 32
 LAYER_ROLES = frozenset({"foreground", "texture"})
 STARTUP_SYNTH_TAGS = frozenset({"synth", "synthesizer", "electric-piano", "e-piano", "epiano", "rhodes"})
 STARTUP_SYNTH_FORBIDDEN_TERMS = frozenset({"brass", "trumpet"})
@@ -2008,9 +2024,13 @@ def _maximum_native_correlation_in_region(
     second_window = second[second_start : second_start + window_samples]
     first_sum = sum(first_window)
     second_sum = sum(second_window)
-    first_sum_squares = sum(value * value for value in first_window)
-    second_sum_squares = sum(value * value for value in second_window)
-    product_sum = sum(a * b for a, b in zip(first_window, second_window, strict=True))
+    # map(operator.mul) runs the exact integer products in C; a generator
+    # expression here dominated the whole pack check.
+    first_sum_squares = sum(map(operator.mul, first_window, first_window))
+    second_sum_squares = sum(map(operator.mul, second_window, second_window))
+    if len(first_window) != len(second_window):
+        raise ValueError("correlation windows differ in length")
+    product_sum = sum(map(operator.mul, first_window, second_window))
     maximum = 0.0
     for offset in range(window_count):
         numerator = window_samples * product_sum - first_sum * second_sum
@@ -2033,6 +2053,84 @@ def _maximum_native_correlation_in_region(
     return maximum
 
 
+# Work items for forked workers. The parent stores the task arguments here just
+# before it forks; children inherit them by memory instead of pickling the
+# decoded audio for every task. Only task indexes and small results cross the
+# process boundary.
+_PARALLEL_TASK_ARGS: list[tuple[Any, ...]] = []
+
+
+def _parallel_worker_count(task_count: int, min_tasks: int | None = None) -> int:
+    if min_tasks is None:
+        min_tasks = CORRELATION_PARALLEL_MIN_TASKS
+    if task_count < min_tasks or not sys.platform.startswith("linux"):
+        return 1
+    return max(1, min(CORRELATION_PARALLEL_MAX_WORKERS, os.cpu_count() or 1, task_count))
+
+
+def _run_parallel_task(job: tuple[str, int]) -> Any:
+    # Resolve by name in the forked child, so only a string and an index are
+    # pickled and the child runs the same function object the parent would.
+    function_name, index = job
+    try:
+        return True, globals()[function_name](*_PARALLEL_TASK_ARGS[index])
+    except OverflowError as exc:
+        return False, str(exc)
+
+
+def _parallel_map(
+    function: Callable[..., Any],
+    task_args: list[tuple[Any, ...]],
+    *,
+    min_tasks: int | None = None,
+) -> list[Any] | None:
+    """Run independent exact checks in forked workers, results in task order.
+
+    Returns None when the work is too small or fork is unavailable; the caller
+    then computes lazily in-process exactly as before. An OverflowError raised
+    by a task comes back as its result so the caller can replay budgets in order.
+    """
+    global _PARALLEL_TASK_ARGS
+    workers = _parallel_worker_count(len(task_args), min_tasks)
+    if workers <= 1:
+        return None
+    _PARALLEL_TASK_ARGS = task_args
+    try:
+        with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("fork")) as executor:
+            chunk = max(1, len(task_args) // (workers * 8))
+            outcomes = list(
+                executor.map(
+                    _run_parallel_task, [(function.__name__, index) for index in range(len(task_args))], chunksize=chunk
+                )
+            )
+    finally:
+        _PARALLEL_TASK_ARGS = []
+    return [result if ok else OverflowError(result) for ok, result in outcomes]
+
+
+def _landmark_postings_task(samples: Sequence[int], maximum_events: int) -> tuple[CorrelationLandmarkIndex, int]:
+    return _build_landmark_postings(samples, maximum_events=maximum_events)
+
+
+def _landmark_join_task(first: CorrelationLandmarkIndex, second: CorrelationLandmarkIndex) -> int:
+    return _landmark_join_workload(first, second)
+
+
+def _landmark_regions_task(
+    first: CorrelationLandmarkIndex,
+    second: CorrelationLandmarkIndex,
+    first_sample_count: int,
+    second_sample_count: int,
+) -> tuple[tuple[tuple[int, int, int], ...], int]:
+    return _matched_landmark_regions(
+        first,
+        second,
+        first_sample_count,
+        second_sample_count,
+        maximum_segments=CORRELATION_MAX_LANDMARK_REGION_PROBES,
+    )
+
+
 def _plan_correlation_channel_pair(
     first: AssetRecord,
     second: AssetRecord,
@@ -2049,6 +2147,8 @@ def _plan_correlation_channel_pair(
     *,
     use_signatures: bool,
     use_landmarks: bool,
+    precomputed_joins: int | None = None,
+    precomputed_regions: tuple[tuple[tuple[int, int, int], ...], int] | OverflowError | None = None,
 ) -> CorrelationPairPlan | None:
     """Materialize one plan while charging every retained item globally."""
     signature_matches: list[tuple[int, int, int, int]] = []
@@ -2064,7 +2164,11 @@ def _plan_correlation_channel_pair(
 
     landmark_regions: tuple[tuple[int, int, int], ...] = ()
     if use_landmarks:
-        landmark_joins = _landmark_join_workload(first_landmarks, second_landmarks)
+        landmark_joins = (
+            precomputed_joins
+            if precomputed_joins is not None
+            else _landmark_join_workload(first_landmarks, second_landmarks)
+        )
         totals["landmark_joins"] += landmark_joins
         if totals["landmark_joins"] > CORRELATION_MAX_LANDMARK_JOINS:
             errors.append(
@@ -2073,13 +2177,18 @@ def _plan_correlation_channel_pair(
             )
             return None
         try:
-            landmark_regions, landmark_lag_count = _matched_landmark_regions(
-                first_landmarks,
-                second_landmarks,
-                len(first_samples),
-                len(second_samples),
-                maximum_segments=CORRELATION_MAX_LANDMARK_REGION_PROBES,
-            )
+            if isinstance(precomputed_regions, OverflowError):
+                raise precomputed_regions
+            if precomputed_regions is not None:
+                landmark_regions, landmark_lag_count = precomputed_regions
+            else:
+                landmark_regions, landmark_lag_count = _matched_landmark_regions(
+                    first_landmarks,
+                    second_landmarks,
+                    len(first_samples),
+                    len(second_samples),
+                    maximum_segments=CORRELATION_MAX_LANDMARK_REGION_PROBES,
+                )
         except OverflowError as exc:
             errors.append(str(exc))
             return None
@@ -2166,29 +2275,62 @@ def _plan_correlation_channel_pair(
     )
 
 
+def _scan_correlation_regions(
+    first_samples: Sequence[int],
+    second_samples: Sequence[int],
+    regions: Sequence[tuple[int, int, int]],
+) -> tuple[float, int | None]:
+    """Return the running maximum and the first lag that reaches the threshold."""
+    maximum = 0.0
+    for lag, first_start, last_start in regions:
+        maximum = max(
+            maximum,
+            _maximum_native_correlation_in_region(
+                first_samples,
+                second_samples,
+                lag,
+                first_start,
+                last_start,
+            ),
+        )
+        if maximum >= CORRELATION_THRESHOLD:
+            return maximum, lag
+    return maximum, None
+
+
 def _confirm_correlation_plans(plans: Sequence[CorrelationPairPlan], errors: list[str]) -> bool:
     """Run exact Pearson only after the complete phase has passed preflight."""
+    region_maxima = _parallel_map(
+        _maximum_native_correlation_in_region,
+        [
+            (plan.first_samples, plan.second_samples, lag, first_start, last_start)
+            for plan in plans
+            for lag, first_start, last_start in plan.regions
+        ],
+    )
+    region_offset = 0
     rejected_asset_pairs: set[tuple[str, str]] = set()
     for plan in plans:
+        plan_offset = region_offset
+        region_offset += len(plan.regions)
         asset_pair = (plan.first.id, plan.second.id)
         if asset_pair in rejected_asset_pairs:
             continue
-        maximum = 0.0
-        matching_lag: int | None = None
-        for lag, first_start, last_start in plan.regions:
-            maximum = max(
-                maximum,
-                _maximum_native_correlation_in_region(
-                    plan.first_samples,
-                    plan.second_samples,
-                    lag,
-                    first_start,
-                    last_start,
-                ),
-            )
-            if maximum >= CORRELATION_THRESHOLD:
-                matching_lag = lag
-                break
+        if region_maxima is None:
+            maximum, matching_lag = _scan_correlation_regions(plan.first_samples, plan.second_samples, plan.regions)
+        else:
+            # Same fold as the in-process scan: the running maximum first
+            # reaches the threshold at the first region whose own value does.
+            maximum = 0.0
+            matching_lag = None
+            for region_index, (lag, _first_start, _last_start) in enumerate(plan.regions):
+                region_maximum = region_maxima[plan_offset + region_index]
+                if isinstance(region_maximum, OverflowError):
+                    raise region_maximum
+                maximum = max(maximum, region_maximum)
+                if maximum >= CORRELATION_THRESHOLD:
+                    matching_lag = lag
+                    break
         if matching_lag is not None:
             rejected_asset_pairs.add(asset_pair)
             errors.append(
@@ -2331,23 +2473,85 @@ def _validate_perceptual_overlaps(
     landmark_events = 0
     landmark_postings = 0
     landmark_indexes: dict[tuple[str, str], CorrelationLandmarkIndex] = {}
-    for asset_id, channels in channels_by_asset.items():
-        for label, samples in channels:
-            remaining = min(
-                CORRELATION_MAX_LANDMARK_EVENTS - landmark_events,
-                CORRELATION_MAX_LANDMARK_POSTINGS - landmark_postings,
+    channel_keys = [
+        (asset_id, label, samples) for asset_id, channels in channels_by_asset.items() for label, samples in channels
+    ]
+    # Channels are built in batches. Every channel in a batch may use at most
+    # the allowance left when the batch starts, so one batch can overshoot the
+    # global budget by at most its size before the replay below rejects it, and
+    # the replay rejects exactly where a sequential build would.
+    built_postings: list[Any] = []
+    for channel_index, (asset_id, label, samples) in enumerate(channel_keys):
+        remaining = min(
+            CORRELATION_MAX_LANDMARK_EVENTS - landmark_events,
+            CORRELATION_MAX_LANDMARK_POSTINGS - landmark_postings,
+        )
+        batch_offset = channel_index % CORRELATION_PARALLEL_POSTINGS_BATCH
+        if batch_offset == 0:
+            batch = channel_keys[channel_index : channel_index + CORRELATION_PARALLEL_POSTINGS_BATCH]
+            built_postings = (
+                _parallel_map(
+                    _landmark_postings_task,
+                    [(batch_samples, remaining) for _asset_id, _label, batch_samples in batch],
+                    # The whole pack decides; a short last batch still runs in parallel.
+                    min_tasks=2 if len(channel_keys) >= CORRELATION_PARALLEL_MIN_TASKS else len(channel_keys) + 1,
+                )
+                or []
             )
-            try:
+        try:
+            if not built_postings:
                 index, event_count = _build_landmark_postings(samples, maximum_events=remaining)
-            except OverflowError:
-                errors.append("perceptual-overlap landmark-event/posting budget exceeded")
-                return
-            landmark_events += event_count
-            landmark_postings += len(index.records)
-            landmark_indexes[(asset_id, label)] = index
+            else:
+                built = built_postings[batch_offset]
+                if isinstance(built, OverflowError) or len(built[0].records) > remaining:
+                    raise OverflowError("perceptual-overlap landmark-event budget exceeded")
+                index, event_count = built
+        except OverflowError:
+            errors.append("perceptual-overlap landmark-event/posting budget exceeded")
+            return
+        landmark_events += event_count
+        landmark_postings += len(index.records)
+        landmark_indexes[(asset_id, label)] = index
 
+    pair_landmarks = [
+        (landmark_indexes[(first.id, first_label)], landmark_indexes[(second.id, second_label)])
+        for first, second, first_label, second_label, _first_samples, _second_samples in channel_pairs
+    ]
+    pair_joins = _parallel_map(_landmark_join_task, pair_landmarks)
+    # Materialize lags only for pairs the sequential join budget admits.
+    admitted = 0
+    if pair_joins is not None:
+        running_joins = 0
+        for joins in pair_joins:
+            running_joins += joins
+            if running_joins > CORRELATION_MAX_LANDMARK_JOINS:
+                break
+            admitted += 1
+    batch_regions: list[Any] = []
     landmark_plans: list[CorrelationPairPlan] = []
-    for first, second, first_label, second_label, first_samples, second_samples in channel_pairs:
+    for pair_index, (first, second, first_label, second_label, first_samples, second_samples) in enumerate(
+        channel_pairs
+    ):
+        batch_offset = pair_index % CORRELATION_PARALLEL_REGIONS_BATCH
+        if batch_offset == 0:
+            # Computed only when the planning loop reaches the batch, so every
+            # cumulative budget the loop enforces still stops the work early.
+            batch_end = min(admitted, pair_index + CORRELATION_PARALLEL_REGIONS_BATCH)
+            batch_regions = (
+                _parallel_map(
+                    _landmark_regions_task,
+                    [
+                        (first_index, second_index, len(pair[4]), len(pair[5]))
+                        for (first_index, second_index), pair in zip(
+                            pair_landmarks[pair_index:batch_end],
+                            channel_pairs[pair_index:batch_end],
+                            strict=True,
+                        )
+                    ],
+                    min_tasks=2 if admitted >= CORRELATION_PARALLEL_MIN_TASKS else admitted + 1,
+                )
+                or []
+            )
         plan = _plan_correlation_channel_pair(
             first,
             second,
@@ -2363,6 +2567,8 @@ def _validate_perceptual_overlaps(
             errors,
             use_signatures=False,
             use_landmarks=True,
+            precomputed_joins=pair_joins[pair_index] if pair_joins is not None else None,
+            precomputed_regions=batch_regions[batch_offset] if batch_offset < len(batch_regions) else None,
         )
         if plan is None:
             if errors:
