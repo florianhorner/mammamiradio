@@ -3895,6 +3895,25 @@ def _news_flash_fallback(config: StationConfig) -> str:
     return line
 
 
+def return_news_flash_line(line: str, *, finished: bool) -> None:
+    """Put a drawn stock line back when its flash never reached a listener.
+
+    It goes to the far end of the round. When it was the last one left, a
+    finished flash still completes the round. A line whose flash could not be
+    made opens a new round instead, so it never holds up the others.
+    """
+    language = next(language for language, lines in _NEWS_FLASH_STOCK.items() if line in lines)
+    bag = _news_flash_bag.setdefault(language, [])
+    if line in bag:
+        return
+    if bag or finished:
+        bag.insert(0, line)
+        return
+    bag.extend(other for other in _NEWS_FLASH_STOCK[language] if other != line)
+    random.shuffle(bag)
+    bag.append(line)
+
+
 def is_stock_news_flash(text: str) -> bool:
     """Whether ``text`` is one of the stock news-flash lines, without drawing one."""
     return text in _STOCK_NEWS_FLASH_LINES

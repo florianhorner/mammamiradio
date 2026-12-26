@@ -96,6 +96,7 @@ from mammamiradio.core.spoken_assets import (
     declared_spoken_asset_entries,
     is_approved_packaged_audio_asset,
     is_approved_spoken_asset,
+    shipped_host_voices,
 )
 from mammamiradio.home.authorization import (
     HomeAuthorization,
@@ -3619,6 +3620,7 @@ class _ProducerAttemptOwnership:
     prepared_handoffs: list[PreparedMusicHandoff]
     segments: list[Segment]
     active: bool = False
+    news_line: str = ""
 
     @classmethod
     def create(cls, tmp_dir: Path) -> _ProducerAttemptOwnership:
@@ -3658,16 +3660,26 @@ class _ProducerAttemptOwnership:
         if not any(owned is prepared for owned in self.prepared_handoffs):
             self.prepared_handoffs.append(prepared)
 
+    def own_news_line(self, line: str) -> None:
+        """Give a drawn stock news line back if this attempt never queues its flash."""
+        if self.active:
+            self.news_line = line
+
     def transfer(self) -> None:
         """Atomically relinquish all artifacts after successful admission."""
 
         self.paths.clear()
         self.prepared_handoffs.clear()
         self.segments.clear()
+        self.news_line = ""
         self.active = False
 
     def discard(self) -> None:
         """Release every still-private artifact; safe to call repeatedly."""
+
+        if self.news_line:
+            _sw.return_news_flash_line(self.news_line, finished=False)
+            self.news_line = ""
 
         for segment in self.segments:
             segment.release()
@@ -4384,6 +4396,47 @@ def _packaged_ad_aired_callback(state: StationState, segment: Segment) -> Callab
         state.record_ad_spot(brand=title, summary=transcript)
 
     return _commit
+
+
+async def _recorded_news_flash(line: str, config: StationConfig) -> SpokenAssetEntry | None:
+    """Return the intact recording of a stock news line, or None to have it voiced live.
+
+    With a script LLM the station's own hosts voice their breaks live, so a
+    recording airs there only while its host still has the shipped name and voice.
+    """
+
+    if "news" not in _canned_clip_cache:
+        _canned_clip_cache["news"] = declared_spoken_asset_entries("news", assets_root=_DEMO_ASSETS_DIR)
+    entry = next((item for item in _canned_clip_cache["news"] if item.transcript == line), None)
+    if entry is None:
+        return None
+    if _sw.has_script_llm(config):
+        reader = entry.cast[0]
+        shipped_voice = shipped_host_voices(assets_root=_DEMO_ASSETS_DIR).get(reader)
+        if not any(host.name == reader and host.voice == shipped_voice for host in config.hosts):
+            return None
+    path = _DEMO_ASSETS_DIR / entry.relative_path
+    if await asyncio.to_thread(approved_spoken_asset_entry, path, assets_root=_DEMO_ASSETS_DIR) != entry:
+        logger.warning("Recorded news flash is missing or changed, voicing it live: %s", path)
+        return None
+    return entry
+
+
+def _use_news_line_when_heard(segment: Segment, line: str) -> None:
+    """Count a queued stock news line as used only once a listener hears it."""
+
+    heard = False
+
+    def _mark_heard() -> None:
+        nonlocal heard
+        heard = True
+
+    def _return_unheard() -> None:
+        if not heard:
+            _sw.return_news_flash_line(line, finished=True)
+
+    segment.audible_callback = _mark_heard
+    segment.release_callback = _return_unheard
 
 
 def _is_packaged_ad_segment(segment: Segment) -> bool:
@@ -6899,6 +6952,7 @@ async def _run_producer_inner(
 
         success_callback: Callable[[], None] | None = None
         music_admission_track: Track | None = None
+        stock_news_line = ""
         banter_commit = None
         listener_request_commit = None
         post_failure_backoff: float | None = None
@@ -8446,6 +8500,7 @@ async def _run_producer_inner(
                 flash_path = config.tmp_dir / f"flash_{uuid4().hex[:8]}.mp3"
                 render_failure_scratch.add(flash_path)
                 flash_audio_class: ClipAudioClass = _CLIP_AUDIO_CLASS_SPEECH
+                recorded_flash: SpokenAssetEntry | None = None
 
                 try:
                     state.set_gen("writing", "news_flash", "Writing a news flash")
@@ -8471,82 +8526,92 @@ async def _run_producer_inner(
                         # The stock bulletin never refers to the preceding song.
                         if _sw.is_stock_news_flash(text):
                             predecessor_epoch = None
+                            stock_news_line = text
+                            attempt_owner.own_news_line(text)
+                            recorded_flash = await _recorded_news_flash(text, config)
                         _gen_ok = True
                     finally:
                         state.end_gen(ok=_gen_ok)
-                    attempt_owner.own_path(flash_path)
+                    flash_host = host.name
+                    if recorded_flash is not None:
+                        # Queue the finished recording as it is, like the packaged
+                        # host breaks: the live voice chain would fade its start.
+                        audio_path = _DEMO_ASSETS_DIR / recorded_flash.relative_path
+                        flash_host = recorded_flash.cast[0]
+                    else:
+                        attempt_owner.own_path(flash_path)
 
-                    # Keep news flashes intelligible; only traffic gets a small urgency nudge.
-                    flash_rate: str | None = None
-                    if category == "traffic":
-                        flash_rate = "+10%"
+                        # Keep news flashes intelligible; only traffic gets a small urgency nudge.
+                        flash_rate: str | None = None
+                        if category == "traffic":
+                            flash_rate = "+10%"
 
-                    with _timed_render_stage(state, "tts"):
-                        flash_synth_task = asyncio.create_task(
-                            synthesize(
-                                text,
-                                host.voice,
+                        with _timed_render_stage(state, "tts"):
+                            flash_synth_task = asyncio.create_task(
+                                synthesize(
+                                    text,
+                                    host.voice,
+                                    flash_path,
+                                    rate=flash_rate,
+                                    engine=host.engine,
+                                    edge_fallback_voice=host.edge_fallback_voice,
+                                    voice_settings=host.voice_settings,
+                                    elevenlabs_model=host.elevenlabs_model,
+                                    delivery_profile=host.delivery_profile,
+                                    host_name=host.name,
+                                    state=state,
+                                )
+                            )
+                            await _gather_owned_child_tasks([flash_synth_task], config.tmp_dir)
+
+                        # Build a frame-safe handoff candidate without claiming the
+                        # tail until the final queue pair commits.
+                        flash_handoff = await _prepare_music_handoff(queue, config, tail_seconds=6.0)
+                        attempt_owner.own_prepared(flash_handoff)
+                        crossfade_out = config.tmp_dir / f"flash_transition_{uuid4().hex[:8]}.mp3"
+                        attempt_owner.own_path(crossfade_out)
+                        with _timed_render_stage(state, "mix"):
+                            audio_path = await _try_crossfade(
                                 flash_path,
-                                rate=flash_rate,
-                                engine=host.engine,
-                                edge_fallback_voice=host.edge_fallback_voice,
-                                voice_settings=host.voice_settings,
-                                elevenlabs_model=host.elevenlabs_model,
-                                delivery_profile=host.delivery_profile,
-                                host_name=host.name,
-                                state=state,
-                            )
-                        )
-                        await _gather_owned_child_tasks([flash_synth_task], config.tmp_dir)
-
-                    # Build a frame-safe handoff candidate without claiming the
-                    # tail until the final queue pair commits.
-                    flash_handoff = await _prepare_music_handoff(queue, config, tail_seconds=6.0)
-                    attempt_owner.own_prepared(flash_handoff)
-                    crossfade_out = config.tmp_dir / f"flash_transition_{uuid4().hex[:8]}.mp3"
-                    attempt_owner.own_path(crossfade_out)
-                    with _timed_render_stage(state, "mix"):
-                        audio_path = await _try_crossfade(
-                            flash_path,
-                            config,
-                            crossfade_out,
-                            flash_handoff,
-                            tail_seconds=6.0,
-                            keep_voice=True,
-                        )
-                    if audio_path == crossfade_out and flash_handoff is not None:
-                        prepared_handoff = flash_handoff
-                        fallback_audio_path = flash_path
-                        fallback_clip_audio_class = _CLIP_AUDIO_CLASS_SPEECH
-                        attempt_owner.own_paths(audio_path, fallback_audio_path)
-                        rendered_handoff_tail = True
-                        flash_audio_class = _CLIP_AUDIO_CLASS_COMMERCIAL_MUSIC
-                    try:
-                        if fallback_audio_path is not None and prepared_handoff is not None:
-                            audio_path, fallback_audio_path = await _apply_paired_talk_beds(
-                                audio_path,
-                                fallback_audio_path,
                                 config,
-                                state,
-                                primary_prefix="news",
-                                fallback_prefix="news_dry",
+                                crossfade_out,
+                                flash_handoff,
+                                tail_seconds=6.0,
+                                keep_voice=True,
                             )
+                        if audio_path == crossfade_out and flash_handoff is not None:
+                            prepared_handoff = flash_handoff
+                            fallback_audio_path = flash_path
+                            fallback_clip_audio_class = _CLIP_AUDIO_CLASS_SPEECH
                             attempt_owner.own_paths(audio_path, fallback_audio_path)
-                            fallback_clip_audio_class = _CLIP_AUDIO_CLASS_STATION_BED
-                        else:
-                            audio_path = await _apply_and_adopt_talk_bed(
-                                audio_path,
-                                config,
-                                state,
-                                prefix="news",
-                            )
-                            attempt_owner.own_path(audio_path)
-                            if flash_audio_class != _CLIP_AUDIO_CLASS_COMMERCIAL_MUSIC:
-                                flash_audio_class = _CLIP_AUDIO_CLASS_STATION_BED
-                    except Exception as exc:
-                        logger.warning("Talk bed generation failed, using dry news flash: %s", exc)
+                            rendered_handoff_tail = True
+                            flash_audio_class = _CLIP_AUDIO_CLASS_COMMERCIAL_MUSIC
+                        try:
+                            if fallback_audio_path is not None and prepared_handoff is not None:
+                                audio_path, fallback_audio_path = await _apply_paired_talk_beds(
+                                    audio_path,
+                                    fallback_audio_path,
+                                    config,
+                                    state,
+                                    primary_prefix="news",
+                                    fallback_prefix="news_dry",
+                                )
+                                attempt_owner.own_paths(audio_path, fallback_audio_path)
+                                fallback_clip_audio_class = _CLIP_AUDIO_CLASS_STATION_BED
+                            else:
+                                audio_path = await _apply_and_adopt_talk_bed(
+                                    audio_path,
+                                    config,
+                                    state,
+                                    prefix="news",
+                                )
+                                attempt_owner.own_path(audio_path)
+                                if flash_audio_class != _CLIP_AUDIO_CLASS_COMMERCIAL_MUSIC:
+                                    flash_audio_class = _CLIP_AUDIO_CLASS_STATION_BED
+                        except Exception as exc:
+                            logger.warning("Talk bed generation failed, using dry news flash: %s", exc)
 
-                    state.last_banter_script = [{"host": host.name, "text": text, "type": "news_flash"}]
+                    state.last_banter_script = [{"host": flash_host, "text": text, "type": "news_flash"}]
                 except TTSUnavailableError:
                     # flash_path is registered in render_failure_scratch; the outer
                     # handler sweeps it. Re-raise past the swallowing generic branch
@@ -8565,11 +8630,12 @@ async def _run_producer_inner(
                     metadata={
                         "type": "news_flash",
                         "category": category,
-                        "host": host.name,
+                        "host": flash_host,
                         "title": f"News flash: {category}" if category else "News flash",
                         "has_music_tail": False,
                         "clip_audio_class": flash_audio_class,
                     },
+                    ephemeral=recorded_flash is None,
                 )
                 if fallback_audio_path is not None and prepared_handoff is not None and rendered_handoff_tail:
                     fallback_segment = replace(
@@ -9628,12 +9694,14 @@ async def _run_producer_inner(
             _companionship_admission = segment.metadata.get("listener_session_cue") == "companionship"
             _listener_handoff_admission = bool(segment.metadata.get(LISTENER_REQUEST_HANDOFF_TOKEN_KEY))
             _ad_air_callback = success_callback if segment.type is SegmentType.AD else None
+            _news_line_admission = stock_news_line if segment.type is SegmentType.NEWS_FLASH else ""
             _segment_admission_callback: Callable[[Segment], None] | None = None
             if (
                 _music_track_for_admission is not None
                 or _companionship_admission
                 or _listener_handoff_admission
                 or _ad_air_callback is not None
+                or _news_line_admission
             ):
 
                 def _admit_queued_segment(
@@ -9643,6 +9711,7 @@ async def _run_producer_inner(
                     _companionship: bool = _companionship_admission,
                     _listener_handoff: bool = _listener_handoff_admission,
                     _ad_commit: Callable[[], None] | None = _ad_air_callback,
+                    _news_line: str = _news_line_admission,
                 ) -> None:
                     if _track is not None:
                         _reserve_music_segment(state, _track, queued_segment)
@@ -9653,6 +9722,8 @@ async def _run_producer_inner(
                         state.admit_listener_request_handoff(queued_segment)
                     if _companionship:
                         _mark_companionship_segment_queued(state, queued_segment)
+                    if _news_line:
+                        _use_news_line_when_heard(queued_segment, _news_line)
                     if _ad_commit is not None:
                         metadata = queued_segment.metadata
                         reservation_id = str(metadata.get("queue_id") or "")

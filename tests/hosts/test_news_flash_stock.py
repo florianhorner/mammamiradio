@@ -11,11 +11,13 @@ import mammamiradio.hosts.scriptwriter as scriptwriter_module
 from mammamiradio.core.config import load_config
 from mammamiradio.core.listener_truth import find_unsafe_listener_claim
 from mammamiradio.core.models import StationState, Track
+from mammamiradio.core.spoken_assets import approved_spoken_asset_entries
 from mammamiradio.hosts.scriptwriter import (
     _NEWS_FLASH_STOCK,
     _news_flash_fallback,
     _normal_mode_language_ok,
     is_stock_news_flash,
+    return_news_flash_line,
     write_news_flash,
 )
 
@@ -49,6 +51,66 @@ def test_each_language_has_twelve_distinct_lines() -> None:
         lines = _NEWS_FLASH_STOCK[language]
         assert len(lines) == 12
         assert len(set(lines)) == 12
+
+
+@pytest.mark.parametrize("language", ["en", "it"])
+def test_every_line_has_one_recording_that_says_exactly_that(config, language) -> None:
+    recordings = [entry for entry in approved_spoken_asset_entries("news") if entry.language == language]
+
+    assert sorted(entry.transcript for entry in recordings) == sorted(_NEWS_FLASH_STOCK[language])
+    assert {entry.cast for entry in recordings} == {("Marco",), ("Giulia",)}
+    assert {"Marco", "Giulia"} <= {host.name for host in config.hosts}
+
+
+@pytest.mark.parametrize("language", ["en", "it"])
+@pytest.mark.parametrize("finished", [False, True])
+def test_a_returned_line_airs_at_the_end_of_the_same_round(config, language, finished) -> None:
+    if language == "it":
+        _italian(config)
+    lines = _NEWS_FLASH_STOCK[language]
+    returned = _news_flash_fallback(config)
+    return_news_flash_line(returned, finished=finished)
+    return_news_flash_line(returned, finished=finished)
+
+    drawn = [_news_flash_fallback(config) for _ in lines]
+
+    assert sorted(drawn) == sorted(lines)
+    assert drawn[-1] == returned
+
+
+def test_a_dropped_flash_still_completes_its_round(config) -> None:
+    lines = _NEWS_FLASH_STOCK["en"]
+    last = [_news_flash_fallback(config) for _ in lines][-1]
+    for _ in range(3):
+        return_news_flash_line(last, finished=True)
+        assert _news_flash_fallback(config) == last
+
+    drawn = [_news_flash_fallback(config) for _ in lines]
+    assert sorted(drawn) == sorted(lines)
+    assert drawn[0] != last
+
+
+def test_a_last_line_that_cannot_be_voiced_does_not_hold_up_the_others(config) -> None:
+    lines = _NEWS_FLASH_STOCK["en"]
+    last = [_news_flash_fallback(config) for _ in lines][-1]
+    return_news_flash_line(last, finished=False)
+
+    assert _news_flash_fallback(config) == last
+    return_news_flash_line(last, finished=False)
+    drawn = [_news_flash_fallback(config) for _ in lines]
+
+    assert sorted(drawn) == sorted(lines)
+    assert drawn[-1] == last
+
+
+def test_a_line_returned_after_the_next_round_began_is_not_doubled(config) -> None:
+    lines = _NEWS_FLASH_STOCK["en"]
+    last = [_news_flash_fallback(config) for _ in lines][-1]
+    opener = _news_flash_fallback(config)
+    return_news_flash_line(last, finished=True)
+
+    rest = [_news_flash_fallback(config) for _ in lines[1:]]
+    assert sorted([opener, *rest]) == sorted(lines)
 
 
 @pytest.mark.parametrize("language", ["en", "it"])

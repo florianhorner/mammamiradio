@@ -15,11 +15,12 @@ anything.
 ![The Mamma Mi Radio listener page](https://raw.githubusercontent.com/florianhorner/mammamiradio/main/docs/screenshots/listener.png)
 
 **With no key at all:** twelve credited starter tracks (about 47 minutes,
-offline), 15 prerecorded breaks from Marco and Giulia, 7 finished fictional
-ads, the Modern Night Drive station sound, and your own music from a folder in
-the Home Assistant Media panel. Super Italian Mode has its own 6 breaks and 4
-ads. Packaged audio makes no provider call; other stock lines can use Edge TTS,
-which needs no key but does go online.
+offline), 15 prerecorded breaks and 12 recorded news flashes from Marco and
+Giulia, 7 finished fictional ads, the Modern Night Drive station sound, and your
+own music from a folder in the Home Assistant Media panel. Super Italian Mode
+has its own 6 breaks, 12 news flashes and 4 ads. Packaged audio makes no
+provider call; other stock lines can use Edge TTS, which needs no key but does
+go online.
 
 **With an AI key:** Anthropic or OpenAI writes banter, news flashes and ad
 breaks on the fly, billed to your own account, with a running estimate in the

@@ -150,6 +150,39 @@ DEMO_AD_PATHS = (
     "ads/11-normal-sacchettino-unexpected-discount.mp3",
     "ads/12-normal-prontissimo-eventually.mp3",
 )
+# One host reads one line: seconds long, level with the host breaks, no hole in it.
+DEMO_NEWS_MIN_DURATION_SECONDS = 4.0
+DEMO_NEWS_MAX_DURATION_SECONDS = 12.0
+DEMO_NEWS_MIN_LUFS = -17.5
+DEMO_NEWS_MAX_LUFS = -15.0
+DEMO_NEWS_MAX_TRUE_PEAK_DBTP = -1.0
+DEMO_NEWS_PACK_MAX_BYTES = 5 * 1024 * 1024
+DEMO_NEWS_PATHS = (
+    "news/en-01-giulia-everythings-fine.mp3",
+    "news/en-02-giulia-coffee-machine.mp3",
+    "news/en-03-marco-pigeon.mp3",
+    "news/en-04-giulia-two-clocks.mp3",
+    "news/en-05-marco-vending-queue.mp3",
+    "news/en-06-giulia-window.mp3",
+    "news/en-07-marco-biscuit-tin-microphone.mp3",
+    "news/en-08-marco-plant-leaf.mp3",
+    "news/en-09-marco-lift-sandwiches.mp3",
+    "news/en-10-giulia-umbrella.mp3",
+    "news/en-11-giulia-corridor-lamp.mp3",
+    "news/en-12-marco-last-pen.mp3",
+    "news/it-01-giulia-everythings-fine.mp3",
+    "news/it-02-giulia-coffee-machine.mp3",
+    "news/it-03-marco-pigeon.mp3",
+    "news/it-04-giulia-two-clocks.mp3",
+    "news/it-05-marco-vending-queue.mp3",
+    "news/it-06-giulia-window.mp3",
+    "news/it-07-marco-biscuit-tin-microphone.mp3",
+    "news/it-08-marco-plant-leaf.mp3",
+    "news/it-09-marco-lift-sandwiches.mp3",
+    "news/it-10-giulia-umbrella.mp3",
+    "news/it-11-giulia-corridor-lamp.mp3",
+    "news/it-12-marco-last-pen.mp3",
+)
 ADMIN_STATION_OPENING_PATH = "first_listen/first_listen_admin_show.mp3"
 # Independent inventory: partial renders must not bless missing retained audio.
 DEMO_SPOKEN_PATHS = (
@@ -178,6 +211,7 @@ DEMO_SPOKEN_PATHS = (
     "banter/20-special-third-chair.mp3",
     "banter/21-special-not-a-test.mp3",
     *DEMO_AD_PATHS,
+    *DEMO_NEWS_PATHS,
     "first_listen/first_listen_admin_show.mp3",
 )
 
@@ -496,6 +530,19 @@ def validate_demo_spoken_assets(
         italian_count = sum(entry.get("mode") == "super_italian" for entry in ad_entries)
         if normal_count != 7 or italian_count != 4:
             errors.append("demo ad inventory must contain seven normal and four super_italian spots")
+    news_entries = [
+        entry
+        for entry in raw_assets
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str) and str(entry["path"]).startswith("news/")
+    ]
+    if _is_demo_assets_root(root):
+        declared_news_paths = {str(entry["path"]) for entry in news_entries}
+        missing_news = sorted(set(DEMO_NEWS_PATHS) - declared_news_paths)
+        unexpected_news = sorted(declared_news_paths - set(DEMO_NEWS_PATHS))
+        if missing_news:
+            errors.append(f"demo news inventory is missing: {', '.join(missing_news)}")
+        if unexpected_news:
+            errors.append(f"demo news inventory has unexpected recordings: {', '.join(unexpected_news)}")
     openings = [
         entry
         for entry in raw_assets
@@ -517,7 +564,7 @@ def validate_demo_spoken_assets(
         else:
             if entry.get("canonical_render_receipt") != expected_receipt:
                 errors.append("Admin station opening canonical_render_receipt does not match radio.toml")
-    media_entries = [*banter_entries, *ad_entries, *openings]
+    media_entries = [*banter_entries, *ad_entries, *news_entries, *openings]
 
     ffprobe = shutil.which("ffprobe")
     if ffprobe is None:
@@ -534,15 +581,19 @@ def validate_demo_spoken_assets(
 
     banter_bytes = 0
     ad_bytes = 0
+    news_bytes = 0
     for entry in media_entries:
         relative_path = str(entry["path"])
         asset_path = root / relative_path
         is_ad = relative_path.startswith("ads/")
+        is_news = relative_path.startswith("news/")
         declared_sha256 = entry.get("sha256")
         try:
             asset_bytes = asset_path.stat().st_size
             if is_ad:
                 ad_bytes += asset_bytes
+            elif is_news:
+                news_bytes += asset_bytes
             else:
                 banter_bytes += asset_bytes
         except OSError:
@@ -589,6 +640,8 @@ def validate_demo_spoken_assets(
         is_opening = relative_path == ADMIN_STATION_OPENING_PATH
         minimum = DEMO_AD_MIN_DURATION_SECONDS if is_ad else 15.0 if is_opening else DEMO_BANTER_MIN_DURATION_SECONDS
         maximum = DEMO_AD_MAX_DURATION_SECONDS if is_ad else 20.0 if is_opening else DEMO_BANTER_MAX_DURATION_SECONDS
+        if is_news:
+            minimum, maximum = DEMO_NEWS_MIN_DURATION_SECONDS, DEMO_NEWS_MAX_DURATION_SECONDS
         if duration is None:
             errors.append(f"{relative_path} ffprobe duration is missing or invalid")
         elif not minimum <= duration <= maximum:
@@ -611,6 +664,9 @@ def validate_demo_spoken_assets(
                 min_lufs = DEMO_AD_MIN_LUFS if is_ad else DEMO_BANTER_MIN_LUFS
                 max_lufs = DEMO_AD_MAX_LUFS if is_ad else DEMO_BANTER_MAX_LUFS
                 max_peak = DEMO_AD_MAX_TRUE_PEAK_DBTP if is_ad else DEMO_BANTER_MAX_TRUE_PEAK_DBTP
+                if is_news:
+                    min_lufs, max_lufs = DEMO_NEWS_MIN_LUFS, DEMO_NEWS_MAX_LUFS
+                    max_peak = DEMO_NEWS_MAX_TRUE_PEAK_DBTP
                 if not min_lufs <= integrated_lufs <= max_lufs:
                     errors.append(
                         f"{relative_path} integrated loudness {integrated_lufs:.1f} LUFS is outside "
@@ -618,6 +674,12 @@ def validate_demo_spoken_assets(
                     )
                 if true_peak_dbtp > max_peak:
                     errors.append(f"{relative_path} true peak {true_peak_dbtp:.1f} dBTP exceeds {max_peak:.1f} dBTP")
+            if is_news:
+                silence, silence_error = _measure_silence(asset_path, ffmpeg=ffmpeg)
+                if silence_error is not None:
+                    errors.append(f"{relative_path} {silence_error}")
+                elif silence is not None and silence[1] > 0:
+                    errors.append(f"{relative_path} has a silent gap of {silence[1]:.2f}s")
             if is_ad and duration is not None:
                 silence, silence_error = _measure_silence(asset_path, ffmpeg=ffmpeg)
                 if silence_error is not None:
@@ -638,6 +700,8 @@ def validate_demo_spoken_assets(
         errors.append(f"demo banter bundle is {banter_bytes} bytes; maximum is {DEMO_BANTER_MAX_BYTES} bytes (40 MiB)")
     if ad_bytes > DEMO_AD_PACK_MAX_BYTES:
         errors.append(f"demo ad pack is {ad_bytes} bytes; maximum is {DEMO_AD_PACK_MAX_BYTES} bytes (12 MiB)")
+    if news_bytes > DEMO_NEWS_PACK_MAX_BYTES:
+        errors.append(f"demo news pack is {news_bytes} bytes; maximum is {DEMO_NEWS_PACK_MAX_BYTES} bytes (5 MiB)")
     return errors
 
 

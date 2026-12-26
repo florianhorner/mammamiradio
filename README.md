@@ -188,7 +188,7 @@ earlier backups stay where they are.
 
 | You add | The station adds |
 |---------|------------------|
-| Nothing | Twelve packaged, credited tracks, station imaging, the 15-second First Listen opening, 15 prerecorded Demo Radio breaks, and 7 finished fictional ads. Super Italian Mode has its own 6 breaks and 4 ads. Those assets make no provider call; other stock copy can use keyless online Edge TTS |
+| Nothing | Twelve packaged, credited tracks, station imaging, the 15-second First Listen opening, 15 prerecorded Demo Radio breaks, 12 recorded news flashes, and 7 finished fictional ads. Super Italian Mode has its own 6 breaks, 12 news flashes, and 4 ads. Those assets make no provider call; other stock copy can use keyless online Edge TTS |
 | `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` | Written-on-the-fly banter, news flashes, and ad breaks for forty fictional brands. Billed to you; the control room shows a running estimate |
 | `ELEVENLABS_API_KEY` | The premium cast on one key: Marco, Giulia, and most ad characters. Without it, every voice uses its free Edge double |
 | OpenAI or Azure Speech credentials | Cloud voices for custom voices you configure yourself; the shipped cast uses neither |

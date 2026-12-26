@@ -81,6 +81,7 @@ def test_readmes_give_the_packaged_breaks_and_ads_of_each_mode(readme):
     stated = {
         "banter": re.findall(r"(\d+) (?:prerecorded )?(?:Demo Radio )?breaks", text),
         "ads": re.findall(r"(\d+) (?:finished fictional )?ads", text),
+        "news": re.findall(r"(\d+) (?:recorded )?news flashes", text),
     }
 
     for subdir, numbers in stated.items():
@@ -219,6 +220,45 @@ def test_invalid_banter_metadata_fails_closed(tmp_path, relative_path, metadata,
     errors = validate_spoken_asset_manifest(assets_root=tmp_path)
 
     assert any(expected_error in error for error in errors)
+
+
+@pytest.mark.parametrize(
+    ("relative_path", "metadata", "expected_error"),
+    [
+        ("news/line.mp3", {}, ""),
+        ("news/line.mp3", {"mode": ""}, "news mode must be"),
+        ("news/line.mp3", {"mode": "super_italian"}, "news language does not match its mode"),
+        ("news/line.mp3", {"cast": []}, "must name the one host"),
+        ("news/line.mp3", {"cast": ["Marco", "Giulia"]}, "must name the one host"),
+        ("news/line.mp3", {"cast": "Marco"}, "cast must be a list"),
+        ("news/line.mp3", {"special": True}, "banter adjacency metadata"),
+        ("news/old/line.mp3", {}, "directly in news/"),
+    ],
+)
+def test_recorded_news_names_one_host_and_matches_its_mode(tmp_path, relative_path, metadata, expected_error):
+    payload = b"recorded news line"
+    path = tmp_path / relative_path
+    path.parent.mkdir(parents=True)
+    path.write_bytes(payload)
+    _write_manifest(tmp_path, [{**_entry(relative_path, payload), "mode": "normal", "cast": ["Marco"], **metadata}])
+
+    errors = validate_spoken_asset_manifest(assets_root=tmp_path)
+    admitted = approved_spoken_asset_entries("news", assets_root=tmp_path)
+
+    if expected_error:
+        assert any(expected_error in error for error in errors), errors
+        assert admitted == []
+    else:
+        assert errors == []
+        assert [entry.cast for entry in admitted] == [("Marco",)]
+
+
+def test_undeclared_audio_in_the_news_directory_fails_closed(tmp_path):
+    (tmp_path / "news").mkdir()
+    (tmp_path / "news" / "extra.mp3").write_bytes(b"undeclared")
+    _write_manifest(tmp_path, [])
+
+    assert "news/extra.mp3 is unlisted packaged audio" in validate_spoken_asset_manifest(assets_root=tmp_path)
 
 
 def test_manifested_tone_is_inventory_valid_but_not_spoken(tmp_path):

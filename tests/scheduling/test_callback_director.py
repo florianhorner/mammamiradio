@@ -102,6 +102,7 @@ async def test_air_next_news_retries_only_song_dependent_copy(tmp_path, writer):
             side_effect=RuntimeError("writer unavailable") if writer == "model_error" else None,
             return_value={"text": "The evening bulletin is on the air."},
         ) as model,
+        patch(f"{MODULE}._recorded_news_flash", return_value=None),
         patch(f"{MODULE}.synthesize", side_effect=synthesize),
         patch(f"{MODULE}._try_crossfade", side_effect=lambda path, *_args, **_kwargs: path),
         patch(f"{MODULE}._apply_talk_bed", side_effect=lambda path, *_args, **_kwargs: path),
