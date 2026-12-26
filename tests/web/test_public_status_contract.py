@@ -19,6 +19,7 @@ Contract:
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -513,6 +514,7 @@ async def test_admin_listener_facts_agree():
 async def test_public_status_exposes_truthful_current_duration_and_progress():
     app = _make_test_app()
     state = app.state.station_state
+    state.listeners_active = 1
     state.on_stream_segment(
         Segment(
             type=SegmentType.BANTER,
@@ -532,6 +534,47 @@ async def test_public_status_exposes_truthful_current_duration_and_progress():
     assert public["current_progress_sec"] >= 0
     assert admin["current_duration_sec"] == public["current_duration_sec"]
     assert admin["current_progress_sec"] >= public["current_progress_sec"]
+
+
+@pytest.mark.asyncio
+async def test_public_status_reads_resting_when_idle_with_a_stale_track():
+    """After the last listener leaves, the last song must not read as still playing."""
+    app = _make_test_app()
+    state = app.state.station_state
+    state.on_stream_segment(
+        Segment(
+            type=SegmentType.MUSIC,
+            path=Path("/tmp/in-tune.mp3"),
+            duration_sec=347.0,
+            metadata={"title": "In Tune", "artist": "Kellee Maize"},
+        )
+    )
+    state.now_streaming["started"] = time.time() - 3316
+    state.listeners_active = 0
+
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        idle = await client.get("/public-status")
+        state.listeners_active = 1
+        live = await client.get("/public-status")
+        state.listeners_active = 0
+        state.session_stopped = True
+        stopped = (await client.get("/public-status")).json()
+
+    idle_body = idle.json()
+    assert idle_body["station_resting"] is True
+    assert idle_body["current_progress_sec"] is None
+    assert idle_body["current_duration_sec"] == 347.0
+
+    live_body = live.json()
+    assert live_body["station_resting"] is False
+    # Live but 3316 s into a 347 s track: stale timing is not reported.
+    assert live_body["current_progress_sec"] is None
+    # Listeners polling with If-None-Match must see the switch back to playing.
+    assert idle.headers["etag"] != live.headers["etag"]
+
+    # A stopped session keeps its own state; resting never overrides it.
+    assert stopped["station_resting"] is False
 
 
 @pytest.mark.asyncio

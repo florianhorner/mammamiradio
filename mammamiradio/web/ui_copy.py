@@ -120,6 +120,8 @@ COPY: dict[str, dict[str, str]] = {
         # Now-playing strip + palinsesto inline strings rendered by listener.js
         "np_paused": "Paused",
         "np_stopped": "Stopped",
+        "np_resting": "The station is resting",
+        "np_resting_hint": "Tap Listen to pick up where we left off",
         "skip_to_content": "Skip to content",
         "np_welcome": "Welcome aboard",
         "np_ad_message": "Sponsored message",
@@ -257,6 +259,8 @@ COPY: dict[str, dict[str, str]] = {
         "seg_default": "In onda",
         "np_paused": "In pausa",
         "np_stopped": "Fermo",
+        "np_resting": "La radio riposa",
+        "np_resting_hint": "Premi Ascolta e si riparte da dove eravamo",
         "skip_to_content": "Salta al contenuto",
         "np_welcome": "Ben arrivato",
         "np_ad_message": "Messaggio pubblicitario",

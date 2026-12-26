@@ -230,6 +230,31 @@ def test_status_now_playback_redacts_internal_metadata_and_reports_progress():
     assert payload["now_streaming"]["metadata"] is not now_streaming["metadata"]
 
 
+def test_status_now_playback_never_counts_past_the_segment_length():
+    now_streaming = {"title": "In Tune", "started": 100.0, "metadata": {"duration_ms": 347_000}}
+
+    late = status_payload._status_now_playback(now_streaming, 100.0 + 349)
+    stale = status_payload._status_now_playback(now_streaming, 100.0 + 3316)
+
+    assert late["current_duration_sec"] == 347.0
+    # A next segment a moment late holds at the end of this one.
+    assert late["current_progress_sec"] == 347.0
+    # Far past the end the timing is stale, so none is reported (the listener
+    # hides it the same way).
+    assert stale["current_progress_sec"] is None
+    assert stale["current_duration_sec"] == 347.0
+
+
+def test_status_now_playback_withholds_progress_while_resting():
+    now_streaming = {"title": "In Tune", "started": 100.0, "metadata": {"duration_ms": 347_000}}
+
+    payload = status_payload._status_now_playback(now_streaming, 100.0 + 3316, resting=True)
+
+    assert payload["current_progress_sec"] is None
+    assert payload["current_duration_sec"] == 347.0
+    assert payload["now_streaming"]["title"] == "In Tune"
+
+
 def test_status_now_playback_exposes_only_safe_provider_attribution():
     attribution = {
         "provider": "jamendo",
