@@ -39,17 +39,30 @@ source and derivative hashes, ISRC, duration, license, attribution, acquisition
 evidence, and modification notice. Runtime track metadata, listener credits,
 package checks, and release proof derive from that manifest; there is no second
 hand-maintained starter list. One small file beside it, `air_window.json`, only
-says which silence the radio skips. It names a song by its hash in the manifest.
+says which start or ending the radio skips. It names a song by its hash in the
+manifest.
 
 The distributed files are normalized and transcoded for Mamma Mi Radio with no
 musical edits.
 
-One song is shortened when it plays: the radio skips about 30 seconds of silence
-at the end of the song by Smallest in the list above. The packaged file still
-contains that silence. The music credits in the player mark the song as shortened, as its
-license requires changes to be indicated. Every other song plays in full.
-`air_window.json` may only leave out silence, never music, a quiet intro or a
-fade.
+One rule covers all twelve songs when they play. The radio airs at most
+about 0.75 seconds of an almost silent start and about 4.5 seconds of an almost
+silent ending. Almost silent means that every tenth of a second stays below
+-45 dBFS (RMS level of the mono mix, (L+R)/2). This can shorten a very quiet
+intro or the last part of a fade. Total silence may be left out completely, up to
+0.25 seconds after the last sound.
+
+Today the rule shortens four songs. The one by Portrayal loses 5.1 seconds at
+the start and 1.0 seconds at the end. Of those by Kevin MacLeod, one loses 0.6
+seconds at the start and another 0.1 seconds at the end. The one by Smallest
+loses about 30 seconds of silence at the end. `air_window.json` names them and
+gives the exact times.
+
+The packaged files don't change and still contain these parts. The music credits
+in the player mark the four songs as shortened, as their licenses require changes
+to be indicated. Every other song plays in full. After a change to the songs or
+the rule, maintainers measure all twelve again with
+`pytest -m requires_ffmpeg tests/media/test_starter_air_window_audio.py`.
 
 A release must prove all of the following:
 
@@ -313,7 +326,8 @@ Unsafe or missing URLs render as neutral text without an anchor.
 Only a complete, single bundled-track window is eligible for music sharing.
 Jamendo, local, mixed, partial, and unknown windows return
 `403 music_share_unavailable`. A shortened song counts as complete once it has
-played to its last sound; the shared clip is the whole file, silence included.
+played to the end of its window; the shared clip is the whole file, including the
+parts the radio skips.
 This restriction does not turn an eligible clip into a broader legal clearance.
 
 Maintainers changing the starter collection must follow

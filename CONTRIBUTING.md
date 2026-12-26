@@ -334,6 +334,10 @@ If the replaced song has a row in `mammamiradio/assets/starter/air_window.json`,
 remove that row in the same change. It names the old file by its hash, and no
 song is shortened while a row points at a file that is gone.
 
+After replacing any song, with or without a row, run
+`pytest -m requires_ffmpeg tests/media/test_starter_air_window_audio.py`. It fails
+if the new song starts or ends almost silent for too long, and names the row it needs.
+
 To replace a mistaken approval before publication, revert the derivative,
 receipt, and the same manifest row together; never leave one of the three at a
 new revision. Discarding an unapproved ignored candidate changes no packaged

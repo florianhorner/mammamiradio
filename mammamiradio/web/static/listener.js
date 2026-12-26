@@ -374,7 +374,7 @@
     notice.className = 'mmr-credit-notice';
     notice.textContent = _t(
       'silence_skipped_notice',
-      'Shortened by Mamma Mi Radio: the long silence at the end is not played.',
+      'Shortened by Mamma Mi Radio: an almost silent part of the start or end is skipped.',
     );
     container.appendChild(notice);
   }
@@ -420,7 +420,7 @@
       notice.className = 'mmr-credit-notice';
       notice.textContent = String(item.modification_notice || _t(
         'normalized_notice',
-        'Normalized and transcoded by Mamma Mi Radio; no musical edits.',
+        'Normalized and transcoded by Mamma Mi Radio.',
       )).slice(0, 300);
       row.appendChild(notice);
       appendSilenceSkippedNotice(row, item, 'span');

@@ -13,10 +13,17 @@ from mammamiradio.media.starter import (
     load_starter_air_windows,
     load_starter_catalog,
     starter_air_window,
+    starter_track,
 )
 from mammamiradio.web.mp3_frames import _skip_id3_and_xing_header, constant_frame_air_window
 
-WINDOWED_TITLES = {"Smallest - Stories"}
+MEASURED_WINDOWS = {
+    "Smallest - Stories": (0.0, 217.69),
+    "Stuttgart": (5.088, 214.392),
+    "Laserpack": (0.0, 185.568),
+    "Newer Wave": (0.552, 174.602),
+}
+WINDOWED_TITLES = set(MEASURED_WINDOWS)
 
 
 def _table() -> dict:
@@ -38,12 +45,15 @@ def test_every_window_names_an_approved_file_and_fits_it_on_whole_frames() -> No
         assert bounds is not None, entry.title
         start, end = bounds
         assert (end - start) % 576 == 0
-        assert end < entry.byte_size, f"{entry.title} keeps its silent tail"
+        assert end - start < entry.byte_size - 2 * 576, f"{entry.title} airs in full"
 
 
-def test_only_the_end_of_a_song_is_left_out() -> None:
-    """The music credits say the silence "at the end" is not played."""
-    assert all(window.start_seconds == 0 for window in load_starter_air_windows().values())
+def test_limits_and_rows_are_the_measured_ones() -> None:
+    """The FFmpeg test that measures them is not part of the default run."""
+    table = _table()
+    assert table["limits"] == {"almost_silent_below_dbfs": -45, "start_seconds": 0.75, "ending_seconds": 4.5}
+    rows = {row["title"]: (row["start_seconds"], row["end_seconds"]) for row in table["windows"]}
+    assert rows == MEASURED_WINDOWS
 
 
 def test_rows_name_their_track() -> None:
@@ -57,10 +67,25 @@ def test_a_song_without_a_row_has_no_window(monkeypatch) -> None:
     monkeypatch.setattr(starter, "_air_windows", None)
     catalog = load_starter_catalog(CATALOG_PATH, require_complete=True)
     unwindowed = [entry for entry in catalog.entries if entry.title not in WINDOWED_TITLES]
-    assert len(unwindowed) == 11
+    assert len(unwindowed) == 8
     assert all(starter_air_window(entry.path) is None for entry in unwindowed)
-    windowed = next(entry for entry in catalog.entries if entry.title in WINDOWED_TITLES)
-    assert starter_air_window(windowed.path) is not None
+    windowed = [entry for entry in catalog.entries if entry.title in WINDOWED_TITLES]
+    assert all(starter_air_window(entry.path) is not None for entry in windowed)
+
+
+def test_every_song_counts_as_long_as_it_airs(monkeypatch) -> None:
+    """The queue, the reserve and the hosts' time announcements use this duration."""
+    monkeypatch.setattr(starter, "_air_windows", None)
+    for entry in load_starter_catalog(CATALOG_PATH, require_complete=True).entries:
+        window = starter_air_window(entry.path)
+        with entry.path.open("rb") as handle:
+            _skip_id3_and_xing_header(handle)
+            bounds: tuple[int, int] | None = (handle.tell(), entry.byte_size)
+            if window is not None:
+                bounds = constant_frame_air_window(handle, window.start_seconds, window.end_seconds)
+        assert bounds is not None, entry.title
+        aired_seconds = (bounds[1] - bounds[0]) / 24_000  # 192 kbit/s
+        assert starter_track(entry).duration_ms / 1000 == pytest.approx(aired_seconds, abs=0.06), entry.title
 
 
 def _write(tmp_path: Path, rows: list[dict], **extra) -> Path:
@@ -117,3 +142,9 @@ def test_unusable_table_falls_back_to_whole_files(monkeypatch, caplog) -> None:
     entry = load_starter_catalog(CATALOG_PATH, require_complete=True).entries[0]
     assert starter_air_window(entry.path) is None
     assert "play in full" in caplog.text
+
+
+def test_unusable_table_counts_whole_files(monkeypatch) -> None:
+    monkeypatch.setattr(starter, "_air_windows", {})
+    for entry in load_starter_catalog(CATALOG_PATH, require_complete=True).entries:
+        assert starter_track(entry).duration_ms == round(entry.duration_seconds * 1000)

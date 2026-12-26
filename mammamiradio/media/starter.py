@@ -396,12 +396,18 @@ class StarterShuffleBag:
 
 
 def starter_track(entry: StarterEntry) -> Track:
-    """Convert one approved manifest entry to the existing playback model."""
+    """Convert one approved manifest entry to the existing playback model.
 
+    The duration is the part that airs, so a shortened song counts as long as
+    it plays from the moment it is queued.
+    """
+
+    window = starter_air_window(entry.path)
+    seconds = window.end_seconds - window.start_seconds if window else entry.duration_seconds
     return Track(
         title=entry.title,
         artist=entry.artist,
-        duration_ms=round(entry.duration_seconds * 1000),
+        duration_ms=round(seconds * 1000),
         spotify_id=f"starter_{entry.isrc.lower()}",
         local_path=entry.path,
         source="starter",
@@ -462,7 +468,7 @@ def resolve_starter_track(track: Track, *, catalog_path: Path = CATALOG_PATH) ->
 
 @dataclass(frozen=True, slots=True)
 class StarterAirWindow:
-    """The audible part of one approved starter file, in seconds from its first frame."""
+    """The part of one approved starter file that airs, in seconds from its first frame."""
 
     start_seconds: float
     end_seconds: float

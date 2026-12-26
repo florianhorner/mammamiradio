@@ -1,4 +1,4 @@
-"""Playback loop: a starter song airs only its audible window."""
+"""Playback loop: a starter song airs only its window."""
 
 from __future__ import annotations
 
@@ -117,6 +117,32 @@ async def test_windowed_song_airs_only_its_window_and_counts_as_complete(tmp_pat
     assert outcome["bytes_sent"] == 28 * FRAME_BYTES
     share.assert_called_once()
     assert app.state.last_shareworthy_starter == {"shared": True}
+
+
+@pytest.mark.asyncio
+async def test_the_page_shows_how_long_the_window_lasts(tmp_path: Path, windows):
+    song = tmp_path / "song.mp3"
+    song.write_bytes(b"".join(_frames(40)))
+    windows[song] = StarterAirWindow(start_seconds=3 * FRAME_SECONDS, end_seconds=31 * FRAME_SECONDS)
+    whole = tmp_path / "whole.mp3"
+    whole.write_bytes(b"".join(_frames(40, first=100)))
+    app = _app()
+    shown: list[float] = []
+    original = app.state.station_state.on_stream_segment_selected
+
+    def _selected(segment: Segment) -> int:
+        epoch = original(segment)
+        shown.append(app.state.station_state.now_streaming["duration_sec"])
+        return epoch
+
+    app.state.station_state.on_stream_segment_selected = _selected
+    segments = [_music(song), _music(whole)]
+    for segment in segments:
+        segment.duration_sec = 40 * FRAME_SECONDS
+
+    await _play(app, segments)
+
+    assert shown == pytest.approx([28 * FRAME_SECONDS, 40 * FRAME_SECONDS])
 
 
 @pytest.mark.asyncio
@@ -273,11 +299,12 @@ async def test_listener_after_a_stopped_restart_hears_the_window(tmp_path: Path,
 
 
 @pytest.mark.asyncio
-async def test_real_starter_file_airs_its_window(monkeypatch):
+@pytest.mark.parametrize("name", ["smallest", "stuttgart", "laserpack", "newer-wave"])
+async def test_real_starter_file_airs_its_window(monkeypatch, name):
     """The packaged table finds a real starter file by path alone, with nothing cached."""
     monkeypatch.setattr(starter, "_air_windows", None)
     real = load_starter_air_windows()
-    path = next(p for p in real if "smallest" in p.name)
+    path = next(p for p in real if name in p.name)
     with open(path, "rb") as f:
         _skip_id3_and_xing_header(f)
         bounds = constant_frame_air_window(f, real[path].start_seconds, real[path].end_seconds)
@@ -295,4 +322,4 @@ async def test_real_starter_file_airs_its_window(monkeypatch):
     await _play(app, [_music(path)])
 
     assert b"".join(sent) == data[bounds[0] : bounds[1]]
-    assert bounds[1] < len(data) - 200 * FRAME_BYTES
+    assert bounds[1] - bounds[0] < len(data) - 2 * FRAME_BYTES
