@@ -6214,13 +6214,14 @@ async def _broadcast_boundary_prelude(
 
 
 def _enter_starter_air_window(f, segment: Segment) -> int | None:
-    """Move a windowed starter song to its first audible frame and return where it ends.
+    """Move a windowed starter song to the first frame that airs and return where it ends.
 
     Bundled starter files keep their approved bytes; the window in
-    ``assets/starter/air_window.json`` decides which whole frames air, so the
-    silence a file opens or closes with stays off the stream. A file without a
-    valid window plays in full, as before, and so does any file whose window
-    lookup fails: an error here must never end the playback loop.
+    ``assets/starter/air_window.json`` decides which whole frames air, so a
+    long, almost silent start or ending stays off the stream. The segment then
+    lasts as long as its window, which keeps the time shown on the page right.
+    A file without a valid window plays in full, as before, and so does any file
+    whose window lookup fails: an error here must never end the playback loop.
     """
     if segment.type is not SegmentType.MUSIC:
         return None
@@ -6240,6 +6241,7 @@ def _enter_starter_air_window(f, segment: Segment) -> int | None:
         logger.warning("Starter air window does not fit %s; playing the whole file", Path(segment.path).name)
         return None
     f.seek(bounds[0])
+    segment.duration_sec = window.end_seconds - window.start_seconds
     return bounds[1]
 
 

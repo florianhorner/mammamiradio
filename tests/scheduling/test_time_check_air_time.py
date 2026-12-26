@@ -30,6 +30,7 @@ import pytest
 
 from mammamiradio.core.config import load_config
 from mammamiradio.core.models import URGENT_INTERRUPT_PRIORITY_KEY, Segment, SegmentType, StationState, Track
+from mammamiradio.media.starter import load_starter_tracks, starter_source
 from mammamiradio.scheduling import producer
 from mammamiradio.scheduling.producer import run_producer
 
@@ -252,6 +253,30 @@ async def test_after_restart_without_on_air_duration_counts_queued_audio_only(tm
     spoken, _items = await _first_time_check_text(tmp_path, state, queue, datetime.datetime(2026, 5, 4, 14, 2, 0))
 
     # 390 s queued -> 14:08:30
+    assert spoken == f"Sono le 14 e 8 su {station}."
+
+
+@pytest.mark.asyncio
+async def test_time_check_and_reserve_count_what_airs_of_shortened_songs(tmp_path):
+    """14:02:33 render behind two shortened songs, 383.4 s as they air -> 14:08:56.
+
+    The whole files last 390 s, which would announce 14:09.
+    """
+    tracks = load_starter_tracks()
+    state = StationState(playlist=tracks, playlist_source=starter_source(len(tracks)), listeners_active=1)
+    queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=8)
+    for title in ("Stuttgart", "Newer Wave"):
+        track = next(track for track in tracks if track.title == title)
+        rendered = await producer._render_music_track(
+            track, _make_config(tmp_path), temp_prefix="music", context="test"
+        )
+        assert rendered is not None
+        queue.put_nowait(producer._starter_catalog_runway_segment(state, rendered))
+    station = _make_config(tmp_path).display_station_name
+
+    assert producer._producer_buffered_seconds(queue, state) == pytest.approx(209.304 + 174.05, abs=0.1)
+    spoken, _items = await _first_time_check_text(tmp_path, state, queue, datetime.datetime(2026, 5, 4, 14, 2, 33))
+
     assert spoken == f"Sono le 14 e 8 su {station}."
 
 

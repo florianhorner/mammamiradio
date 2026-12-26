@@ -1,12 +1,35 @@
 {
   "schema_version": 1,
-  "rule": "Each row names the part of one bundled song that airs. A row may leave out silence only, never music, a quiet intro or a fade. The window ends 0.25 s after the last sound. Songs without a row play in full, and a song with a row is marked as shortened in the music credits.",
+  "rule": "The radio airs at most about 0.75 s of an almost silent start and about 4.5 s of an almost silent ending of any bundled song, rounded to whole MP3 frames of 24 ms. Almost silent means that every tenth of a second stays below -45 dBFS (RMS level of the mono mix, (L+R)/2). Each row names the part of one bundled song that airs. A row may leave out only what goes past these limits, or total silence up to 0.25 s after the last sound. It never changes the file. Songs without a row play in full, and a song with a row is marked as shortened in the music credits.",
+  "limits": {
+    "almost_silent_below_dbfs": -45,
+    "start_seconds": 0.75,
+    "ending_seconds": 4.5
+  },
   "windows": [
     {
       "title": "Smallest - Stories",
       "sha256": "995e3edb34861eedc0b87b363930d35107c12feb02cc390634b947e4727ede76",
       "start_seconds": 0.0,
       "end_seconds": 217.69
+    },
+    {
+      "title": "Stuttgart",
+      "sha256": "97da800964e20dd287aafda4c3fd106f6f0189321339febb1e68c51e80673837",
+      "start_seconds": 5.088,
+      "end_seconds": 214.392
+    },
+    {
+      "title": "Laserpack",
+      "sha256": "ccc4160b6e145eef59cc1568a1c05610565e31ca4c6b2a982fc7ff1f431c40d9",
+      "start_seconds": 0.0,
+      "end_seconds": 185.568
+    },
+    {
+      "title": "Newer Wave",
+      "sha256": "7bd973ab1df84d47861098d98570699af7e692d36fd26465b51413618a81fb38",
+      "start_seconds": 0.552,
+      "end_seconds": 174.602
     }
   ]
 }

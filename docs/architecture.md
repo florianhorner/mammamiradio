@@ -1056,11 +1056,16 @@ durable base; Jamendo is deliberately outside this function:
    starter repeat. A release fails unless the exact 12 tracks, at least 45 minutes,
    complete human audition evidence, and no more than 75 MiB pass media proof.
    The files stay byte-for-byte as approved. `assets/starter/air_window.json`,
-   keyed by the derivative hash, can name the part of a file that airs; today it
-   has one row, which leaves out about 30 seconds of silence at the end of
-   "Smallest - Stories". The playback loop airs only the whole frames inside that
-   window and counts its end as a complete play. A file without a valid window
-   plays in full. `/public-status` marks a song with a window as
+   keyed by the derivative hash, can name the part of a file that airs. Its rows
+   follow one rule for all twelve songs: at most about 0.75 seconds of an almost
+   silent start and 4.5 seconds of an almost silent ending go on air. An FFmpeg
+   test measures every song against these limits. It is not part of the default
+   test run, so a default test pins the rows and limits, and the radio itself
+   measures nothing while it plays. The playback loop airs only the whole frames
+   inside a window and counts its end as a complete play. The window's length is
+   the song's duration both in the queue and on air, so the queue reserve and the
+   hosts' time announcements count the seconds that play. A file without a valid
+   window plays in full. `/public-status` marks a song with a window as
    `silence_skipped`, and the music credits then say it is shortened.
 
 Two optional expansions sit outside that base:

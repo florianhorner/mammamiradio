@@ -177,7 +177,8 @@ def test_public_starter_catalog_marks_exactly_the_shortened_songs(monkeypatch):
     monkeypatch.setattr(starter, "_air_windows", None)
     credits = status_payload._public_starter_catalog()
     assert len(credits) == 12
-    assert [row["title"] for row in credits if row.get("silence_skipped")] == ["Smallest - Stories"]
+    shortened = {row["title"] for row in credits if row.get("silence_skipped")}
+    assert shortened == {"Smallest - Stories", "Stuttgart", "Laserpack", "Newer Wave"}
 
     monkeypatch.setattr(starter, "_air_windows", {})
     assert not any("silence_skipped" in row for row in status_payload._public_starter_catalog())

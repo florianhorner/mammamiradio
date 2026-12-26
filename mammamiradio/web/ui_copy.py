@@ -51,8 +51,8 @@ COPY: dict[str, dict[str, str]] = {
         "credits_catalog_unavailable": "The included collection is not available in this build.",
         "local_credit": "Provided by the station operator; rights remain their responsibility.",
         "source_unavailable": "Source details are unavailable for this track.",
-        "normalized_notice": "Normalized and transcoded by Mamma Mi Radio; no musical edits.",
-        "silence_skipped_notice": "Shortened by Mamma Mi Radio: the long silence at the end is not played.",
+        "normalized_notice": "Normalized and transcoded by Mamma Mi Radio.",
+        "silence_skipped_notice": "Shortened by Mamma Mi Radio: an almost silent part of the start or end is skipped.",
         "provider_reported_notice": "License and source details are reported by the provider, not a clearance verdict.",
         # Listener page — stat labels under hero
         "stat_airtime": "On Air Today",
@@ -186,8 +186,10 @@ COPY: dict[str, dict[str, str]] = {
         "credits_catalog_unavailable": "La collezione inclusa non è disponibile in questa build.",
         "local_credit": "Fornito dall'operatore della radio; i diritti restano sotto la sua responsabilità.",
         "source_unavailable": "I dettagli della fonte non sono disponibili per questo brano.",
-        "normalized_notice": "Normalizzato e transcodificato da Mamma Mi Radio; nessuna modifica musicale.",
-        "silence_skipped_notice": "Accorciato da Mamma Mi Radio: il lungo silenzio alla fine non va in onda.",
+        "normalized_notice": "Normalizzato e transcodificato da Mamma Mi Radio.",
+        "silence_skipped_notice": (
+            "Accorciato da Mamma Mi Radio: una parte dell'inizio o della fine, quasi silenziosa, non va in onda."
+        ),
         "provider_reported_notice": (
             "Licenza e fonte sono dichiarate dal provider, non costituiscono una verifica dei diritti."
         ),
