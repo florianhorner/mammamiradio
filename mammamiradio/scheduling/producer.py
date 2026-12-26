@@ -4302,15 +4302,45 @@ def _packaged_ad_fingerprint(path: Path) -> tuple[tuple[int, ...], ...] | None:
         return None
 
 
+def _packaged_ad_shuffle_deferred(bank: list[SpokenAssetEntry], heard: list[str]) -> set[str]:
+    """Spread a shared sentence without changing any recording's chance at each position.
+
+    If K of N spots share a line, play at most one of them in the first
+    N // K slots. After j other picks, keep K of N - K*j equally
+    likely choices in contention for that line, so its marginal stays K / N.
+    Deferred spots remain available if the preferred ones fail admission.
+    """
+    if not heard or len(heard) >= len(bank) // 2:
+        return set()
+    by_line: dict[str, set[str]] = {}
+    for spot in bank:
+        for line in re.split(r"(?<=[.!?])\s+", spot.transcript):
+            by_line.setdefault(line, set()).add(spot.relative_path)
+    overlaps = {frozenset(paths) for paths in by_line.values() if len(paths) > 1}
+    if len(overlaps) != 1:
+        return set()
+    shared = overlaps.pop()
+    if len(heard) >= len(bank) // len(shared):
+        return set()
+    if not shared.isdisjoint(heard):
+        return set(shared)
+    others = [
+        spot.relative_path for spot in bank if spot.relative_path not in shared and spot.relative_path not in heard
+    ]
+    random.shuffle(others)
+    return set(others[-len(heard) * (len(shared) - 1) :])
+
+
 async def _select_packaged_ad_entry(
     config: StationConfig,
     state: StationState,
 ) -> tuple[SpokenAssetEntry, tuple[tuple[int, ...], ...]] | None:
-    """Hash candidates off-loop and return one non-repeating active-mode spot."""
+    """Try unheard spots first, then start a different order if the bank allows it."""
 
     mode = _active_spoken_mode(config)
     reserved = set(state.ad_break_reservations.values())
-    candidates = [entry for entry in _packaged_ad_entries(config) if entry.relative_path not in reserved]
+    bank = _packaged_ad_entries(config)
+    candidates = [entry for entry in bank if entry.relative_path not in reserved]
     if not candidates:
         return None
     most_recent = state.packaged_ad_history[-1] if state.packaged_ad_history else ""
@@ -4318,6 +4348,17 @@ async def _select_packaged_ad_entry(
     if fresh:
         candidates = fresh
     random.shuffle(candidates)
+    heard = state.packaged_ad_rounds.get(mode)
+    if heard:
+        deferred = _packaged_ad_shuffle_deferred(bank, heard)
+        candidates.sort(
+            key=lambda entry: (
+                entry.relative_path in heard,
+                entry.relative_path == heard[-1],
+                entry.relative_path == heard[0],
+                entry.relative_path in deferred,
+            )
+        )
     for entry in candidates:
         path = _DEMO_ASSETS_DIR / entry.relative_path
         fingerprint = _packaged_ad_fingerprint(path)
@@ -4388,10 +4429,16 @@ def _packaged_ad_aired_callback(state: StationState, segment: Segment) -> Callab
     """Build the history/pacing commit for one packaged spot."""
 
     metadata = segment.metadata
+    mode = str(metadata["mode"])
+    identity = str(metadata["packaged_ad_id"])
     title = str(metadata.get("title") or "Packaged advertisement")
     transcript = str(metadata.get("transcript") or "")
 
     def _commit() -> None:
+        heard = state.packaged_ad_rounds.setdefault(mode, [])
+        if identity in heard:
+            heard.clear()
+        heard.append(identity)
         state.after_ad(brands=[title])
         state.record_ad_spot(brand=title, summary=transcript)
 

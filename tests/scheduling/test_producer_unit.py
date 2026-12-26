@@ -7,6 +7,7 @@ import hashlib
 import itertools
 import json
 import logging
+import re
 import threading
 import time
 from pathlib import Path
@@ -13106,6 +13107,166 @@ async def test_packaged_ad_change_rejects_playback_and_releases_reservation(tmp_
     assert not state.ad_break_reservations
     assert state.songs_since_ad == 7
     assert not state.ad_history
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("super_italian", [False, True])
+async def test_packaged_ad_rounds_reach_the_listener_without_repeating_the_order(tmp_path, monkeypatch, super_italian):
+    from mammamiradio.scheduling import producer
+    from mammamiradio.web import streamer
+
+    producer._canned_clip_cache.clear()
+    monkeypatch.setattr(producer.random, "shuffle", lambda items: None)
+    config = _ad_capable_config(key=False, brands=False)
+    config.cache_dir = config.tmp_dir = tmp_path
+    config.super_italian_mode = super_italian
+    bank = producer._packaged_ad_entries(config)
+    assert len(bank) == (4 if super_italian else 7)
+    state = _make_state()
+    state.segments_produced = 6
+    queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=1)
+    hub = streamer.LiveStreamHub(listener_queue_size=1024)
+    hub.bind_state(state)
+    listener, chunks = hub.subscribe()
+    app = SimpleNamespace(
+        state=SimpleNamespace(
+            station_state=state,
+            config=config,
+            queue=queue,
+            stream_hub=hub,
+            skip_event=asyncio.Event(),
+            stream_pacer_factory=lambda rate: streamer.StreamPacer(rate, target_lead_seconds=60),
+        )
+    )
+    previous: list[bytes] = []
+    for _ in range(3):
+        heard: list[bytes] = []
+        for _ in bank:
+            state.songs_since_ad = config.pacing.songs_between_ads
+            await _run_until_queued(queue, state, config)
+            assert state.ad_break_reservations
+            playback = asyncio.create_task(streamer.run_playback_loop(app))
+            try:
+                await asyncio.wait_for(queue.join(), timeout=2)
+            finally:
+                playback.cancel()
+                await asyncio.gather(playback, return_exceptions=True)
+            assert not state.ad_break_reservations and state.songs_since_ad == 0
+            with (producer._DEMO_ASSETS_DIR / state.packaged_ad_history[-1]).open("rb") as audio:
+                streamer._skip_id3_and_xing_header(audio)
+                delivered = b"".join(chunks.get_nowait() for _ in range(chunks.qsize()))
+                assert delivered == audio.read()
+            heard.append(hashlib.sha256(delivered).digest())
+        assert len(set(heard)) == len(bank)
+        if previous:
+            assert heard != previous
+            assert heard[0] != previous[-1]
+        previous = heard
+    hub.unsubscribe(listener)
+
+
+@pytest.mark.parametrize("super_italian", [False, True])
+def test_packaged_ad_shuffle_preserves_each_early_slot_probability(monkeypatch, super_italian):
+    from collections import defaultdict
+    from fractions import Fraction
+
+    from mammamiradio.scheduling import producer
+
+    producer._canned_clip_cache.clear()
+    config = _ad_capable_config(key=False, brands=False)
+    config.super_italian_mode = super_italian
+    bank = producer._packaged_ad_entries(config)
+    paths = {spot.relative_path for spot in bank}
+    prefixes: dict[tuple[str, ...], Fraction] = {(): Fraction(1)}
+    for _ in range(len(bank) // 2):
+        following: dict[tuple[str, ...], Fraction] = defaultdict(Fraction)
+        odds: dict[str, Fraction] = defaultdict(Fraction)
+        for prefix, probability in prefixes.items():
+            shuffled: list[str] = []
+            monkeypatch.setattr(producer.random, "shuffle", shuffled.extend)
+            producer._packaged_ad_shuffle_deferred(bank, list(prefix))
+            orders = list(itertools.permutations(shuffled))
+            for order in orders:
+                monkeypatch.setattr(producer.random, "shuffle", lambda items, order=order: items.sort(key=order.index))
+                deferred = producer._packaged_ad_shuffle_deferred(bank, list(prefix))
+                choices = paths.difference(prefix, deferred)
+                for path in choices:
+                    chance = probability / len(orders) / len(choices)
+                    following[(*prefix, path)] += chance
+                    odds[path] += chance
+        assert odds == {path: Fraction(1, len(bank)) for path in paths}
+        prefixes = dict(following)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("super_italian", [False, True])
+async def test_packaged_ad_reverse_order_limits_both_ads_and_spoken_lines(tmp_path, monkeypatch, super_italian):
+    from collections import Counter
+
+    from mammamiradio.scheduling import producer
+
+    producer._canned_clip_cache.clear()
+    monkeypatch.setattr(producer.random, "shuffle", lambda items: items.reverse())
+    config = _ad_capable_config(key=False, brands=False)
+    config.cache_dir = config.tmp_dir = tmp_path
+    config.super_italian_mode = super_italian
+    state = _make_state()
+    state.segments_produced = 6
+    queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=1)
+    spots: Counter[str] = Counter()
+    lines: Counter[str] = Counter()
+    for _ in range(10):
+        state.songs_since_ad = config.pacing.songs_between_ads
+        await _run_until_queued(queue, state, config)
+        segment = queue.get_nowait()
+        queue.task_done()
+        assert segment.mark_playback_started()
+        state.on_stream_segment_selected(segment)
+        assert state.on_stream_segment_audible(segment)
+        segment.release()
+        transcript = segment.metadata["transcript"]
+        spots[transcript] += 1
+        lines.update(re.split(r"(?<=[.!?])\s+", transcript))
+        assert max(lines.values()) <= 3
+    assert len(spots) == (4 if super_italian else 7)
+    assert max(spots.values()) == (3 if super_italian else 2)
+
+
+@pytest.mark.asyncio
+async def test_packaged_ad_round_survives_an_unheard_pick_and_other_language_breaks(tmp_path, monkeypatch):
+    from mammamiradio.scheduling import producer
+
+    producer._canned_clip_cache.clear()
+    monkeypatch.setattr(producer.random, "shuffle", lambda items: None)
+    config = _ad_capable_config(key=False, brands=False)
+    config.cache_dir = config.tmp_dir = tmp_path
+    state = _make_state()
+    state.segments_produced = 6
+    queue: asyncio.Queue[Segment] = asyncio.Queue(maxsize=1)
+
+    async def pick(italian: bool, *, skip: bool = False) -> Path:
+        config.super_italian_mode = italian
+        state.songs_since_ad = config.pacing.songs_between_ads
+        await _run_until_queued(queue, state, config)
+        segment = queue.get_nowait()
+        queue.task_done()
+        assert segment.metadata["language"] == ("it" if italian else "en")
+        assert segment.mark_playback_started()
+        state.on_stream_segment_selected(segment)
+        if not skip:
+            assert state.on_stream_segment_audible(segment)
+            assert not state.on_stream_segment_audible(segment)
+        segment.release()
+        assert not state.ad_break_reservations
+        return segment.path
+
+    first = await pick(False)
+    skipped = await pick(False, skip=True)
+    assert state.songs_since_ad == config.pacing.songs_between_ads
+    for _ in range(9):
+        await pick(True)
+    assert await pick(False) == skipped != first
+    assert await pick(False) not in {first, skipped}
 
 
 @pytest.mark.asyncio
