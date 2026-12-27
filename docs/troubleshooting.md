@@ -473,7 +473,8 @@ Voice validation now runs at config load, not at synthesis time:
   *quota exhausted*, and a single bad voice reads *1 voice on Edge* without claiming the
   whole provider is down. A route-wide rejected-key or exhausted-quota response stays off until the key is saved again in
   **First Listen → Change AI services → Voice providers**; saving it rearms the route live.
-- If Edge fallback also fails — every configured route for that segment is down — required speech is never silenced: any partial audio is deleted, `TTSUnavailableError` is raised, and the segment falls through to the existing rescue ladder (packaged clip → norm-cache rescue → recovery sweeper → emergency tone), or for Chaos Mode banter, a canned clip. Grep logs for `all configured TTS routes are unavailable` to confirm this is what happened rather than a stuck queue.
+- If every voice fails, the station deletes partial audio and reports the voice failure. For a scheduled station ID or time check, it leaves out the announcement if it can verify the next queued item is ready to play. It does not count the announcement as played or read out an old time later. The next scheduled announcement follows the usual voice and fallback rules.
+- If the next item is missing, uncertain or incompatible with the MP3 stream, the station tries a packaged clip, cached or last-known-good music, a recovery sweeper and finally the emergency tone. This check does not remove or repair damaged audio already in the queue. Manual triggers are unchanged. Chaos Mode banter can use a recorded clip. Look for `all configured TTS routes are unavailable` in the logs to distinguish a voice failure from a stuck queue.
 
 ## First Listen does not play on this device
 
