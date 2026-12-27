@@ -54,7 +54,7 @@ from mammamiradio.audio.normalizer import (
     save_track_metadata,
 )
 from mammamiradio.audio.tts import TTSUnavailableError, synthesize, synthesize_ad, synthesize_dialogue
-from mammamiradio.core.config import RadioEventRule, StationConfig
+from mammamiradio.core.config import AudioSection, RadioEventRule, StationConfig
 from mammamiradio.core.listener_session import (
     ListenerSessionCueClaim,
     ListenerSessionCueState,
@@ -176,7 +176,12 @@ from mammamiradio.scheduling.queue_mutations import (
     settle_listener_request_queue_dependencies,
 )
 from mammamiradio.scheduling.scheduler import buffered_audio_seconds, next_segment_type
-from mammamiradio.web.mp3_frames import split_mpeg1_l3_handoff
+from mammamiradio.web.mp3_frames import (
+    _parse_mpeg1_l3_header,
+    _skip_id3_and_xing_header,
+    mpeg1_l3_bitrate_kbps,
+    split_mpeg1_l3_handoff,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -886,6 +891,18 @@ def _jamendo_track_from_segment(segment: Segment) -> Track:
     )
 
 
+@dataclass(frozen=True, repr=False)
+class _MusicPlaybackAdmission:
+    state: StationState
+    reservation_id: str
+    provider_start: Callable[[], bool] | None
+
+    def __call__(self) -> bool:
+        if self.provider_start is not None and self.provider_start() is not True:
+            return False
+        return self.state.commit_music_admission(self.reservation_id)
+
+
 def _reserve_music_segment(state: StationState, track: Track, segment: Segment) -> None:
     """Bind queue reservation accounting to the segment playback lifecycle."""
     reservation_id = str(segment.metadata.get("queue_id") or "").strip()
@@ -901,11 +918,6 @@ def _reserve_music_segment(state: StationState, track: Track, segment: Segment) 
     if not state.reserve_music_admission(reservation_id, track):
         raise RuntimeError("music queue reservation rejected")
 
-    def _admit_playback() -> bool:
-        if provider_start is not None and provider_start() is not True:
-            return False
-        return state.commit_music_admission(reservation_id)
-
     def _release_reservation() -> None:
         try:
             state.rollback_music_admission(reservation_id)
@@ -915,7 +927,7 @@ def _reserve_music_segment(state: StationState, track: Track, segment: Segment) 
 
     try:
         segment.metadata["music_reservation_id"] = reservation_id
-        segment.playback_start_callback = _admit_playback
+        segment.playback_start_callback = _MusicPlaybackAdmission(state, reservation_id, provider_start)
         segment.release_callback = _release_reservation
     except BaseException:
         state.rollback_music_admission(reservation_id)
@@ -1782,6 +1794,95 @@ async def _queue_starter_catalog_bridge_segment(
     state.after_music(track)
     _remember_rendered_music(prepared.rendered, state)
     return True
+
+
+def _verify_queued_audio(path: Path, kind: SegmentType, track: Track | None, audio: AudioSection) -> bool:
+    if track is not None and track.source == "starter":
+        from mammamiradio.media.starter import resolve_starter_track
+
+        if resolve_starter_track(track).path != path:
+            return False
+    elif _is_packaged_asset(path):
+        if not is_approved_spoken_asset(path, assets_root=_DEMO_ASSETS_DIR):
+            return False
+    else:
+        validate_segment_audio(path, kind)
+
+    frames = 0
+    with path.open("rb") as source:
+        _skip_id3_and_xing_header(source)
+        while header := source.read(4):
+            layout = _parse_mpeg1_l3_header(header)
+            if layout is None or layout[1] != audio.sample_rate:
+                return False
+            channels = 1 if header[3] >> 6 == 3 else 2
+            if channels != audio.channels or mpeg1_l3_bitrate_kbps(header) != audio.bitrate:
+                return False
+            payload_size = layout[0] - len(header)
+            if len(source.read(payload_size)) != payload_size:
+                return False
+            frames += 1
+    return frames >= 2
+
+
+async def _queued_programme_ready(queue: asyncio.Queue[Segment], state: StationState, config: StationConfig) -> bool:
+    """Verify the next programme item without claiming playback or consuming its reservation."""
+    from mammamiradio.web.streamer import _segment_is_immediately_playable
+
+    def _head() -> Segment | None:
+        return next(iter(getattr(queue, "_queue", ())), None)
+
+    head = _head()
+    if not isinstance(head, Segment) or state.session_stopped:
+        return False
+    try:
+        path, kind, guard = head.path, head.type, head.playback_start_callback
+        track = None
+        if kind is SegmentType.MUSIC:
+            if (
+                not isinstance(guard, _MusicPlaybackAdmission)
+                or guard.provider_start is not None
+                or guard.state is not state
+            ):
+                return False
+            track = state.music_admission_reservations.get(guard.reservation_id)
+            if track is None or track.source == "jamendo":
+                return False
+        elif guard is not None and not isinstance(guard, _PackagedAdPlaybackCheck):
+            return False
+        if not _segment_is_immediately_playable(state, head):
+            return False
+        before = path.stat()
+        async with asyncio.timeout(1.0):
+            verified = await asyncio.to_thread(_verify_queued_audio, path, kind, track, config.audio)
+        if isinstance(guard, _MusicPlaybackAdmission) and (
+            state.music_admission_reservations.get(guard.reservation_id) is not track
+            or guard.reservation_id != head.metadata.get("queue_id")
+            or guard.reservation_id != head.metadata.get("music_reservation_id")
+            or track is None
+            or segment_track_key(head) != normalized_track_key(track)
+        ):
+            return False
+        return (
+            verified
+            and not state.session_stopped
+            and _head() is head
+            and head.type is kind
+            and head.path == path
+            and path.stat().st_ctime_ns == before.st_ctime_ns
+            and not is_fallback_active(head.metadata)
+            and "error" not in head.metadata
+            and not head.handoff_id
+            and math.isfinite(head.duration_sec)
+            and head.duration_sec > 0
+            and head.playback_start_callback is guard
+            and (not isinstance(guard, _PackagedAdPlaybackCheck) or guard.is_current())
+            and _segment_is_immediately_playable(state, head)
+            and _home_context_generation_is_current(state, config, head)
+        )
+    except Exception:
+        logger.debug("Could not verify queued programme after voice failure", exc_info=True)
+        return False
 
 
 async def _producer_error_recovery_segment(
@@ -4373,6 +4474,20 @@ async def _select_packaged_ad_entry(
     return None
 
 
+@dataclass(frozen=True, repr=False)
+class _PackagedAdPlaybackCheck:
+    config: StationConfig
+    mode: str
+    path: Path
+    fingerprint: tuple[tuple[int, ...], ...]
+
+    def is_current(self) -> bool:
+        return _active_spoken_mode(self.config) == self.mode and _packaged_ad_fingerprint(self.path) == self.fingerprint
+
+    def __call__(self) -> bool:
+        return self.is_current()
+
+
 async def _packaged_ad_segment(config: StationConfig, state: StationState) -> Segment | None:
     """Build a direct, zero-render segment from the reviewed active-mode bank."""
 
@@ -4409,9 +4524,7 @@ async def _packaged_ad_segment(config: StationConfig, state: StationState) -> Se
         },
     )
     # Hash off-loop, then reject any file/approval change before playback.
-    segment.playback_start_callback = lambda: (
-        _active_spoken_mode(config) == mode and _packaged_ad_fingerprint(path) == fingerprint
-    )
+    segment.playback_start_callback = _PackagedAdPlaybackCheck(config, mode, path, fingerprint)
     state.last_ad_script = {
         "brands": list(segment.metadata["brands"]),
         "texts": [entry.transcript],
@@ -6835,6 +6948,7 @@ async def _run_producer_inner(
         is_operator_forced = False  # operator /api/trigger -> air-next (front-insert)
         consumed_force_clear_revision: int | None = None
         natural_banter_candidate = False
+        natural_announcement = False
         # An admitted promised song whose file failed before playback retains
         # its request-owned handoff. Promote the oldest retry before arming the
         # next music cycle so a newer request cannot strand the earlier promise.
@@ -6903,6 +7017,7 @@ async def _run_producer_inner(
                         seg_type.value,
                     )
                     seg_type = SegmentType.MUSIC
+            natural_announcement = seg_type in (SegmentType.STATION_ID, SegmentType.TIME_CHECK)
         if seg_type is SegmentType.BANTER and state.urgent_interrupt_force_next_revision is not None:
             urgent_interrupt_cycle = True
         if seg_type == SegmentType.MUSIC and not state.playlist and await _recover_local_rotation(state, config):
@@ -9543,10 +9658,18 @@ async def _run_producer_inner(
                 if consecutive > 1:
                     post_failure_backoff = min(30.0, 2.0 ** min(consecutive, 5))
                     logger.warning(
-                        "Consecutive failures: %d — backing off %.0fs after recovery audio queues",
+                        "Consecutive failures: %d, backing off %.0fs before retry",
                         consecutive,
                         post_failure_backoff,
                     )
+                if (
+                    natural_announcement
+                    and isinstance(e, TTSUnavailableError)
+                    and await _queued_programme_ready(queue, state, config)
+                ):
+                    logger.info("Omitting unavailable %s; continuing queued programme", seg_type.value)
+                    await _sleep_post_failure_backoff(post_failure_backoff)
+                    continue
                 if isinstance(e, _UnverifiedMusicCacheError):
                     segment = await _producer_error_recovery_segment(state, config, excluded_paths=(e.path,))
                 else:
@@ -9584,7 +9707,10 @@ async def _run_producer_inner(
                 segment.metadata["home_context_generation"] = generation_home_context
             _attach_runtime_provider_observations(segment, state, generation_provider_token)
             attempt_owner.own_segment(segment)
-            if not _is_direct_attributed_music(segment) and not _is_packaged_ad_segment(segment):
+            if natural_announcement and segment.metadata.get("error_recovery"):
+                if not segment.metadata.get("canned") or segment.duration_sec <= 0:
+                    segment.duration_sec = await asyncio.to_thread(_probe_segment_duration, segment.path, rescue=True)
+            elif not _is_direct_attributed_music(segment) and not _is_packaged_ad_segment(segment):
                 # Boundary stings belong to playback so the live dial also
                 # applies to audio already waiting in the queue.
                 segment.duration_sec = await asyncio.to_thread(_probe_segment_duration, segment.path)
