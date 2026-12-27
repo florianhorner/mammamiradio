@@ -194,6 +194,9 @@ earlier backups stay where they are.
 | OpenAI or Azure Speech credentials | Cloud voices for custom voices you configure yourself; the shipped cast uses neither |
 | Working AI writing key plus shared Home details | Household-aware banter on existing home-aware stations. On new installs the hosts may mention daylight or weather, not timers or appliances. A voice key alone cannot write conversations |
 
+Recorded ads rotate separately in each language. The station gives unheard
+spots in the current round priority, and starts fresh on restart.
+
 Provider usage is charged to the API account behind your key; OpenAI API
 billing is separate from ChatGPT subscriptions. An OpenAI voice you configure yourself also needs a speech model
 pinned in `model_registry.toml`; none ships pinned.

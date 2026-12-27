@@ -1383,6 +1383,7 @@ class StationState:
     # duplicates while pacing/history wait for listener-audible truth.
     ad_break_reservations: dict[str, str] = field(default_factory=dict)
     packaged_ad_history: deque[str] = field(default_factory=lambda: deque(maxlen=8))
+    packaged_ad_rounds: dict[str, list[str]] = field(default_factory=dict)
     # Session-only ad receipts for completed breaks. Stores aggregate counts
     # in memory and resets with the process.
     ad_experiment_completed_breaks: int = 0
