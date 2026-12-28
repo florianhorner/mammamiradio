@@ -76,7 +76,7 @@ subscription, or project-operated analytics upload. Provider keys are optional:
 add them for freshly written dialogue or premium voices.
 
 **Status:** single maintainer; runs daily on the maintainer's own station.
-This README describes Stable 3.2.0. The screenshots show the earlier design.
+This README describes Stable 3.2.1. The screenshots show the earlier design.
 
 ## First listen
 
