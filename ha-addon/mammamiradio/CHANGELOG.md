@@ -2,6 +2,24 @@
 
 Dates for published releases use Europe/Berlin.
 
+## 3.2.1 - 2026-12-28
+
+- The 12 built-in songs shuffle each round. Four songs have shorter quiet
+  stretches, including nearly half a minute at the end of “Smallest - Stories”.
+- Without an AI writing key, Marco and Giulia have 12 recorded news flashes
+  in English and 12 in Italian. They can start another round of chats. After
+  about 21 chats, the station tries one-liners.
+- Recorded ads the station hasn’t played this round get priority.
+  Each scripted pause in an AI-written ad lasts at most three seconds.
+- If the voices go offline, the radio can skip a scheduled station
+  announcement or time check when the next item is ready.
+- The Control Room shows **Recorded hosts** without a writing key.
+  **Check again** refreshes the Home preview.
+- The OpenAI connection check could fail even with a working key.
+  Thanks to [@stefanmd023](https://github.com/florianhorner/mammamiradio/pull/1319) for the fix.
+- If sound stops in an open browser after updating, press **Pause**, then
+  **Listen Now**.
+
 ## 3.2.0 - 2026-12-21
 
 ![I know every word. Something something something baaaby.](https://raw.githubusercontent.com/florianhorner/mammamiradio/v3.2.0/docs/release-assets/3.2.0.webp)

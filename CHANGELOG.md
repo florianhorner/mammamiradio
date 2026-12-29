@@ -8,12 +8,39 @@ Dates for published releases use Europe/Berlin.
 
 ## [Unreleased]
 
-- The radio no longer goes silent for half a minute after "Smallest - Stories",
-  one of the built-in songs.
-- When AI writes the ads, each pause it sets is now 3 seconds at most. Before,
-  there was no limit.
-- OpenAI connection checks allow enough output for a short reply, avoiding false
-  connection failures caused by the previous one-token limit.
+## [3.2.1] - 2026-12-28
+
+### Changed
+
+- Shuffle the twelve starter tracks each round. Shorten quiet passages
+  in “Stuttgart”, “Newer Wave”, “Laserpack” and “Smallest - Stories”
+  during playback. Show the changes in the music credits and use the
+  played lengths in the queue, player and spoken time checks.
+- Rotate recorded host conversations again when the available set runs
+  out. After about 21 chats the station tries one-liners until restart.
+- Use twelve recorded news flashes per language when no AI-written text
+  is available. Count a news line when it starts playing, not when it’s
+  selected.
+- Give unplayed recorded ads priority within each language. Limit
+  individual scripted pauses in AI-written ads to three seconds.
+- Refresh the Home preview with **Check again** during setup without
+  reloading the page. Clarify what sharing allows and when a writing key
+  is needed.
+
+### Fixed
+
+- Stop reporting a missing optional AI writing key as an error.
+- Keep browser playback going through the backup announcement and tone
+  by matching their audio format to the default stream.
+- Skip a failed scheduled station ID or time check when the next item is
+  verified playable. Keep emergency playback available when it isn’t.
+- Fix an OpenAI connection check that could fail even with a valid key.
+  Thanks, [@stefanmd023](https://github.com/florianhorner/mammamiradio/pull/1319).
+
+### Known issue
+
+- A browser left open during an update can stay silent. Press **Pause**,
+  then **Listen Now**, or reload the player.
 
 ## [3.2.0] - 2026-12-21
 
