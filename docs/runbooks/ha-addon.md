@@ -212,7 +212,7 @@ The ha-addon CHANGELOG never carries an Unreleased section. Home Assistant shows
 from `main` on the update page of the version currently offered, so pending notes there
 read as part of that update. `tests/addon/test_addon_metadata_contract.py` fails any
 PR whose ha-addon CHANGELOG does not open with the `config.yaml` version, or carries
-any text above that heading other than the title and the date-zone line.
+any text above that heading other than the `# Changelog` title.
 
 **Soaked is a judgment.** "Ready" is your plain read that the edge line you have been
 running feels healthy, not a stopwatch on one commit.

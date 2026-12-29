@@ -36,9 +36,6 @@ def test_edge_catalog_describes_the_deliberate_release_pin() -> None:
     assert "always the latest" not in description
 
 
-STABLE_CHANGELOG_PREAMBLE = ["Dates for published releases use Europe/Berlin."]
-
-
 def _changelog_head(text: str) -> tuple[list[str], str]:
     """Split a changelog into what renders above its first ``## `` heading and that heading.
 
@@ -86,7 +83,7 @@ def test_stable_changelog_opens_with_the_offered_version() -> None:
         f"The add-on changelog starts with '## {first or '<none>'}', but Home Assistant offers "
         f"{offered}, so the update page would promise changes that version does not contain. {fix}"
     )
-    assert preamble == STABLE_CHANGELOG_PREAMBLE, (
+    assert not preamble, (
         f"The add-on changelog has extra text above '## {offered}', which the update page shows "
         f"as part of that version: {preamble!r}. {fix}"
     )
