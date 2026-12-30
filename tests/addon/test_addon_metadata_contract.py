@@ -66,6 +66,22 @@ def _changelog_head(text: str) -> tuple[list[str], str]:
     return preamble, ""
 
 
+def _assert_321_update_layout(changelog: str) -> None:
+    """Keep the browser recovery tip visible before the 3.2.1 changes."""
+    release = re.search(r"^## 3\.2\.1(?: - [^\n]+)?\n(.*?)(?=^## |\Z)", changelog, re.M | re.S)
+    assert release, "Missing 3.2.1 update notes"
+    parts = re.split(r"^### (.+)$", release[1], flags=re.M)
+    assert parts[1::2] == ["Before you update", "What's new"]
+    artwork, tip, changes = parts[::2]
+    assert re.fullmatch(
+        r"!\[[^\n\]]+\]\(https://raw\.githubusercontent\.com/florianhorner/mammamiradio/"
+        r"1bdfa39c8c3e2ae3f19eb34e6f6ea91536265660/docs/release-assets/3\.2\.1\.webp\)",
+        artwork.strip(),
+    )
+    assert re.search(r"\bbrowser\b.*?\bPause\b.*?\bListen\s+Now\b", tip, re.S)
+    assert not re.search(r"\bListen\s+Now\b", changes)
+
+
 def test_stable_changelog_opens_with_the_offered_version() -> None:
     """Home Assistant shows this file from main on the update page of the offered version.
 
@@ -74,7 +90,8 @@ def test_stable_changelog_opens_with_the_offered_version() -> None:
     live only in the root CHANGELOG.md until the release cut copies them here.
     """
     offered = str(yaml.safe_load(STABLE_CONFIG.read_text(encoding="utf-8"))["version"])
-    preamble, first = _changelog_head(STABLE_CHANGELOG.read_text(encoding="utf-8"))
+    changelog = STABLE_CHANGELOG.read_text(encoding="utf-8")
+    preamble, first = _changelog_head(changelog)
     fix = (
         "Keep pending notes in the root CHANGELOG.md under [Unreleased] and add them here "
         "only in the release cut, under the new version's heading."
@@ -87,6 +104,7 @@ def test_stable_changelog_opens_with_the_offered_version() -> None:
         f"The add-on changelog has extra text above '## {offered}', which the update page shows "
         f"as part of that version: {preamble!r}. {fix}"
     )
+    _assert_321_update_layout(changelog)
 
 
 @pytest.mark.parametrize(
