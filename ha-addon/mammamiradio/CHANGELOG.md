@@ -1,10 +1,17 @@
 # Changelog
 
-Dates for published releases use Europe/Berlin.
-
 ## 3.2.1 - 2026-12-29
 
-- The 12 built-in songs shuffle each round. Four songs have shorter quiet
+![I nailed the intro. To the wrong song. Marco croons a ballad as Giulia holds up a record sleeve with a trumpet-playing dachshund.](https://raw.githubusercontent.com/florianhorner/mammamiradio/1bdfa39c8c3e2ae3f19eb34e6f6ea91536265660/docs/release-assets/3.2.1.webp)
+
+### Before you update
+
+- If sound stops in an open browser after updating, press **Pause**, then
+  **Listen Now**.
+
+### What's new
+
+- The **12 built-in songs** shuffle each round. Four songs have shorter quiet
   stretches, including nearly half a minute at the end of “Smallest - Stories”.
 - Without an AI writing key, Marco and Giulia have 12 recorded news flashes
   in English and 12 in Italian. They can start another round of chats. After
@@ -17,8 +24,6 @@ Dates for published releases use Europe/Berlin.
   **Check again** refreshes the Home preview.
 - The OpenAI connection check could fail even with a working key.
   Thanks to [@stefanmd023](https://github.com/florianhorner/mammamiradio/pull/1319) for the fix.
-- If sound stops in an open browser after updating, press **Pause**, then
-  **Listen Now**.
 
 ## 3.2.0 - 2026-12-21
 
