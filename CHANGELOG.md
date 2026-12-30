@@ -8,7 +8,7 @@ Dates for published releases use Europe/Berlin.
 
 ## [Unreleased]
 
-## [3.2.1] - 2026-12-28
+## [3.2.1] - 2026-12-29
 
 ### Changed
 

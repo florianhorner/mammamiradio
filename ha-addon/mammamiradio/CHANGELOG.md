@@ -2,7 +2,7 @@
 
 Dates for published releases use Europe/Berlin.
 
-## 3.2.1 - 2026-12-28
+## 3.2.1 - 2026-12-29
 
 - The 12 built-in songs shuffle each round. Four songs have shorter quiet
   stretches, including nearly half a minute at the end of “Smallest - Stories”.
