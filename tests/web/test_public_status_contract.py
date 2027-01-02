@@ -19,6 +19,7 @@ Contract:
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -513,6 +514,7 @@ async def test_admin_listener_facts_agree():
 async def test_public_status_exposes_truthful_current_duration_and_progress():
     app = _make_test_app()
     state = app.state.station_state
+    state.listeners_active = 1
     state.on_stream_segment(
         Segment(
             type=SegmentType.BANTER,
@@ -532,6 +534,33 @@ async def test_public_status_exposes_truthful_current_duration_and_progress():
     assert public["current_progress_sec"] >= 0
     assert admin["current_duration_sec"] == public["current_duration_sec"]
     assert admin["current_progress_sec"] >= public["current_progress_sec"]
+
+
+@pytest.mark.asyncio
+async def test_public_status_reads_resting_when_idle_with_a_stale_track():
+    app = _make_test_app()
+    state = app.state.station_state
+    state.on_stream_segment(
+        Segment(type=SegmentType.MUSIC, path=Path("last.mp3"), duration_sec=347, metadata={"title": "Yesterday"})
+    )
+    state.now_streaming["started"] = time.time() - 3316
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        idle = await client.get("/public-status")
+        assert idle.json()["station_resting"] and idle.json()["current_progress_sec"] is None
+        assert idle.json()["current_duration_sec"] == 347 and idle.json()["now_streaming"]["label"] == "Yesterday"
+        assert (await client.get("/status")).json()["station_resting"]
+        state.listeners_active = 1
+        live = await client.get("/public-status", headers={"If-None-Match": idle.headers["etag"]})
+        assert live.status_code == 200 and idle.headers["etag"] != live.headers["etag"]
+        assert not live.json()["station_resting"] and live.json()["current_progress_sec"] is None
+        state.now_streaming["started"] = time.time() - 8
+        assert (await client.get("/public-status")).json()["current_progress_sec"] >= 8
+        state.listeners_active = 0
+        assert (await client.get("/public-status")).json()["current_progress_sec"] is None
+        state.session_stopped = True
+        stopped = (await client.get("/public-status")).json()
+        assert stopped["session_stopped"] and not stopped["station_resting"]
 
 
 @pytest.mark.asyncio

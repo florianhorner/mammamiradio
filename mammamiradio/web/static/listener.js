@@ -150,6 +150,7 @@
       case 'news':
       case 'news_flash': return _t('seg_news', 'News');
       case 'jingle': return _t('seg_jingle', 'Jingle');
+      case 'opening':
       case 'welcome': return _t('seg_welcome', 'Welcome');
       case 'idle': return _t('seg_idle', 'Idle');
       default: return (type || _t('seg_default', 'On Air')).toUpperCase();
@@ -304,7 +305,7 @@
     const key = JSON.stringify([isMusic, identity.title, identity.artist, attribution]);
     if (announce && state.lastCreditIdentity && key !== state.lastCreditIdentity) {
       const region = $('music-credits-announcement');
-      if (region) region.textContent = identity.title
+      if (region) region.textContent = isMusic && identity.title
         ? _t('current_track_credit', 'Current track') + ': ' + identity.title
         : _t('credits_no_current_music', 'No music track is on air right now.');
     }
@@ -471,13 +472,15 @@
   function _setLiveChip(el, stopped) {
     if (!el) return;
     const suffix = _liveChipSuffix(el);
-    el.classList.toggle('is-stopped', stopped);
+    el.classList.toggle('is-stopped', stopped || _stationIsResting());
     el.replaceChildren();
     const dot = document.createElement('span');
     dot.className = 'dot';
     el.appendChild(dot);
     if (stopped) {
       el.appendChild(document.createTextNode(' ' + _t('np_paused', 'Fermo') + suffix));
+    } else if (_stationIsResting()) {
+      el.appendChild(document.createTextNode(' ' + _t('np_resting_short', 'Resting') + suffix));
     } else {
       el.appendChild(document.createTextNode(' '));
       const label = document.createElement('span');
@@ -558,7 +561,8 @@
     const el = $('np-eyebrow');
     if (!el) return;
     const suffix = _liveChipSuffix(el);
-    const label = stopped ? _t('np_paused', 'Fermo') : _t('np_on_air', 'Ora in onda');
+    const label = stopped ? _t('np_paused', 'Fermo') :
+      _stationIsResting() ? _t('np_resting_short', 'Resting') : _t('np_on_air', 'Ora in onda');
     el.textContent = label + suffix;
   }
 
@@ -572,6 +576,10 @@
 
   function _stationIsStopped() {
     return Boolean(state.status && state.status.session_stopped);
+  }
+
+  function _stationIsResting() {
+    return Boolean(state.status?.station_resting && !state.wantsPlay);
   }
 
   function _scheduleStreamRetry(delayMs) {
@@ -591,6 +599,7 @@
     _clearPlaybackRetry();
     state.wantsPlay = true;
     state.playPending = true;
+    renderProgramme(true);
     _setPlaybackControls(false);
     if (!audio.src || audio.src !== _base + '/stream') {
       audio.src = _base + '/stream';
@@ -715,6 +724,36 @@
   }
 
   /* ── Rendering ── */
+  const WELCOME_SECONDS = playbackHost ? 15.096 : 27.024;
+
+  function welcomeRemainingMs() {
+    const elapsed = playbackHost ? playbackHost.elapsed?.() : audio.currentTime;
+    return (WELCOME_SECONDS - elapsed) * 1000;
+  }
+
+  function renderProgramme(starting = false) {
+    if (starting) ++_statusPollGeneration;
+    const status = state.status;
+    if (!status) return;
+    const now = status.now_streaming;
+    const previous = state.currentNowPlaying?.type || (playbackHost?.showingWelcome?.() ? 'opening' : null);
+    const tuning = state.wantsPlay && (!previous || previous === 'idle' || previous === 'opening');
+    const buffered = state.wantsPlay && previous === 'opening' && welcomeRemainingMs() > 0;
+    const welcome = status.welcome_playing && (!now?.type || tuning);
+    let np = now;
+    if (_stationIsResting()) {
+      np = { type: 'idle', label: _t('np_resting', 'The station is resting') };
+    } else if (!starting && !status.station_resting && (welcome || buffered)) {
+      np = { type: 'opening', label: _t('np_welcome', 'Welcome aboard') };
+    } else if (starting || status.station_resting || !now?.type) {
+      np = { type: 'idle', label: _t('tuning_in', 'Tuning in…') };
+    }
+    if (!status.session_stopped) renderNowPlayingStrip(np);
+    renderPalinsesto({ ...status, now_streaming: np });
+    renderStoppedState(status);
+    if (np !== now || status.session_stopped) renderProgress(0, 0);
+  }
+
   function renderNowPlayingStrip(np) {
     if (!np) return;
     state.currentNowPlaying = np;
@@ -737,7 +776,10 @@
       const adText = adNowPlayingText(np);
       trackEl.textContent = adText.title;
       artistEl.textContent = adText.secondary;
-    } else if (np.type === 'welcome') {
+    } else if (np.type === 'idle') {
+      trackEl.textContent = label;
+      artistEl.textContent = _stationIsResting() ? _t('np_resting_hint', 'Press play to tune in') : currentStationName();
+    } else if (np.type === 'opening' || np.type === 'welcome') {
       trackEl.textContent = _t('np_welcome', 'Welcome aboard');
       artistEl.textContent = currentStationName();
     } else if (np.type === 'stopped') {
@@ -924,7 +966,9 @@
     const now = !stopped && status && status.now_streaming;
     const cards = [];
 
-    if (now) {
+    if (now?.type === 'idle') {
+      cards.push({ status: true, label: now.label });
+    } else if (now) {
       const p = splitMusicLabel(now);
       cards.push({ when: _t('np_now', 'On now'), current: true, type: now.type, label: p.title, host: p.host });
     } else if (stopped) {
@@ -1113,14 +1157,11 @@
   function renderStoppedState(status) {
     const stopped = status && status.session_stopped === true;
     document.body.setAttribute('data-stopped', stopped ? 'true' : 'false');
-    if (stopped && (state.wantsPlay || state.playPending || state.isPlaying)) {
-      stopStream();
-    }
     _setPlaybackControls(stopped);
     _setLiveChip(document.querySelector('.mmr-stage-header .mmr-live'), stopped);
     _setNowPlayingEyebrow(stopped);
     const wave = $('mmr-wave-bars');
-    if (wave) wave.classList.toggle('paused', stopped);
+    if (wave) wave.classList.toggle('paused', stopped || _stationIsResting());
     const radio = $('mmr-radio');
     if (radio) radio.classList.toggle('is-stopped', stopped);
     state.wasStopped = stopped;
@@ -1132,7 +1173,7 @@
     // The button has 4 states: hidden / enabled / loading / shared (handled in doShare).
     const shareBtn = document.getElementById('share-clip-btn');
     if (shareBtn) {
-      if (stopped) {
+      if (stopped || state.currentNowPlaying !== status.now_streaming) {
         shareBtn.hidden = true;
         shareBtn.setAttribute('data-state', 'hidden');
       } else {
@@ -1272,6 +1313,10 @@
     const stopped = Boolean(state.status && state.status.session_stopped === true);
     const nowStreaming = state.status && state.status.now_streaming;
     const idle = !stopped && (!nowStreaming || !nowStreaming.type || nowStreaming.type === 'idle');
+    if (state.isPlaying && state.currentNowPlaying?.type === 'opening') {
+      const left = welcomeRemainingMs();
+      if (left > 0) return Math.min(document.hidden ? STATUS_POLL_HIDDEN_MS : STATUS_POLL_LIVE_MS, Math.max(1000, left));
+    }
     if (document.hidden) {
       return stopped || idle ? STATUS_POLL_STOPPED_HIDDEN_MS : STATUS_POLL_HIDDEN_MS;
     }
@@ -1319,6 +1364,7 @@
   }
 
   function _renderLocalProgress() {
+    if (state.currentNowPlaying !== state.status?.now_streaming) return;
     const progressSec = _localProgressSec();
     if (progressSec === null) return;
     renderProgress(progressSec, state.segmentDurationMs / 1000);
@@ -1354,7 +1400,7 @@
       const receivedAtMonoMs = performance.now();
       if (generation !== _statusPollGeneration) return;
       if (r.status === 304) {
-        // The validator includes rounded Casa ages. Only continuous clocks advance here.
+        if (state.currentNowPlaying !== state.status?.now_streaming) renderProgramme();
         _renderLocalStatusClocks();
         return;
       }
@@ -1381,16 +1427,11 @@
       }
       // First-impression brand-first hero (design D-Design-3): once data arrives,
       // flip warming -> live state.
-      if (status.now_streaming) {
-        document.body.setAttribute('data-state', 'live');
-        renderNowPlayingStrip(status.now_streaming);
-      } else {
-        renderNowPlayingStrip({ type: 'idle' });
-      }
+      if (status.now_streaming) document.body.setAttribute('data-state', 'live');
+      if (status.session_stopped && (state.wantsPlay || state.playPending || state.isPlaying)) stopStream();
+      renderProgramme();
       renderAdExperiment(status);
       renderHeroStats(status, caps);
-      renderPalinsesto(status);
-      renderStoppedState(status);
       updateCasa(status.ha_moments);
       if (
         Number.isFinite(status.current_progress_sec) &&
@@ -1405,6 +1446,7 @@
         state.currentProgressMs = 0;
         state.segmentDurationMs = 0;
         _stopProgressTicker();
+        renderProgress(0, 0);
       }
       _statusEtag = responseEtag || null;
     } catch (e) {
@@ -1989,6 +2031,7 @@
     // Audio element event wiring
     if (audio) {
       audio.addEventListener('play', () => setPlayingUi(true));
+      audio.addEventListener('playing', () => _scheduleStatusPoll({ immediate: true }));
       audio.addEventListener('pause', () => {
         if (!audio.ended && !audio.error) {
           state.wantsPlay = false;
@@ -2060,15 +2103,19 @@
     fetchRequests();
     _scheduleStatusPoll({ immediate: true });
     document.addEventListener('visibilitychange', () => {
-      _scheduleStatusPoll({ immediate: !document.hidden });
+      _scheduleStatusPoll({ immediate: !document.hidden || state.isPlaying });
     });
     setInterval(fetchRequests, 60000);
     if (playbackHost) {
       const release = playbackHost.subscribe(snapshot => {
+        const starting = snapshot.phase === 'starting' && !state.wantsPlay;
+        const playing = snapshot.phase === 'playing' && !state.isPlaying;
         hostPlayback = snapshot;
         state.isPlaying = snapshot.phase === 'playing';
         state.wantsPlay = snapshot.intent && snapshot.phase !== 'interrupted';
         state.playPending = snapshot.phase === 'starting';
+        if (starting) renderProgramme(true);
+        if (playing) _scheduleStatusPoll({ immediate: true });
         _setPlaybackControls(_stationIsStopped());
       });
       window.addEventListener('pagehide', release, {once:true});

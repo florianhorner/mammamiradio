@@ -4304,10 +4304,11 @@ function updateFaderDownState(st){
   }
   _faderDownActive=false;
   if(stopped)return;
-  if(badge)badge.textContent='In onda';
+  const signal=st?.station_resting?'In attesa':'In onda';
+  if(badge)badge.textContent=signal;
   if(dot){dot.classList.add('on');dot.classList.remove('off');}
-  if(topBarStatus)topBarStatus.textContent='In onda';
-  if(topBarEq)topBarEq.classList.remove('paused');
+  if(topBarStatus)topBarStatus.textContent=signal;
+  if(topBarEq)topBarEq.classList.toggle('paused',!!st?.station_resting);
   if(stationSignal)stationSignal.textContent=streamSignalText(st);
 }
 
@@ -4333,6 +4334,9 @@ function durationSec(item){
   return null;
 }
 function updateNow(ns){
+  const buffered=_prevNowKey==='opening'&&_firstListenPlayback.intent&&!_st.session_stopped&&
+    !_st.station_resting&&firstListenStationAudio().currentTime<15.096;
+  if(buffered)ns=null;
   // Ban-now is only meaningful while a song is on air — derive it straight from the
   // segment type the admin already polls (no extra server field needed).
   const banBtn=document.getElementById('banNowBtn');
@@ -4363,18 +4367,20 @@ function updateNow(ns){
   syncNowPreferenceButtons(isMusic?(_st.current_track_preference||0):0);
   if(!ns||!ns.type){
     if(onAir)onAir.classList.add('is-idle');
+    _prevNowKey=_st.welcome_playing||buffered?'opening':'';
+    const waiting=_prevNowKey?'Playing the welcome':_st.station_resting?'The station is resting':'Waiting for signal…';
     const ty=document.getElementById('nowType');
-    if(ty){ty.className='status-chip idle';ty.setAttribute('aria-label','Waiting: status idle');ty.title='Waiting for signal';ty.textContent='—';}
-    document.getElementById('nowTitle').textContent='Waiting for signal...';
+    if(ty){ty.className='status-chip idle';ty.setAttribute('aria-label',waiting);ty.title=waiting;ty.textContent='—';}
+    document.getElementById('nowTitle').textContent=waiting;
     document.getElementById('nowArtist').textContent='';
     document.getElementById('nowElapsed').textContent='—';
     const pf=document.getElementById('progFill');
     if(pf){pf.style.width='0';pf.setAttribute('data-t','music');}
     const topBarTitleText=document.getElementById('topBarTitleText');
     const topBarArtist=document.getElementById('topBarArtist');
-    if(topBarTitleText)topBarTitleText.textContent='Waiting for signal… ';
+    if(topBarTitleText)topBarTitleText.textContent=waiting+' ';
     if(topBarArtist)topBarArtist.textContent='';
-    if(_tick){clearInterval(_tick);_tick=null;_prevNowKey='';}
+    if(_tick){clearInterval(_tick);_tick=null;}
     return;
   }
   if(onAir)onAir.classList.remove('is-idle');
@@ -4429,12 +4435,17 @@ function updateNow(ns){
     _faderDownSnapshot=null;   // new record cued -> re-snapshot on next freeze
   }
   if(_faderDownActive){freezeFaderDownProgress();return;}
+  if(_st.current_progress_sec===null){
+    if(_tick){clearInterval(_tick);_tick=null;}
+    document.getElementById('nowElapsed').textContent='—';
+    document.getElementById('progFill').style.width='0';
+    return;
+  }
+  if(Number.isFinite(_st.current_progress_sec))_nowStart=Date.now()-_st.current_progress_sec*1000;
   if(!_tick){_tick=setInterval(()=>{
-    const el=Math.max(0,(Date.now()-_nowStart)/1000);
-    const rem=_nowDur>0?Math.max(0,Math.floor(_nowDur-el)):0;
-    const m=Math.floor(rem/60);const s=String(rem%60).padStart(2,'0');
-    const em=Math.floor(el/60);const es=String(Math.floor(el)%60).padStart(2,'0');
-    document.getElementById('nowElapsed').textContent=em+':'+es;
+    const elapsed=Math.max(0,(Date.now()-_nowStart)/1000);
+    const el=_nowDur>0?Math.min(elapsed,_nowDur):elapsed;
+    document.getElementById('nowElapsed').textContent=fmtClock(el);
     document.getElementById('progFill').style.width=(_nowDur>0?Math.min(100,(el/_nowDur)*100):0)+'%';
   },500)}
 }
@@ -6160,6 +6171,8 @@ function mmrConnectListener(view){
   return {
     play:()=>{if(active()&&(!_firstListenPlayback.intent||_firstListenPlayback.phase==='interrupted'))return toggleFirstListenStation();},
     pause:()=>{if(active()&&(_firstListenPlayback.intent||!firstListenStationAudio().paused))stopFirstListenStationAudio();},
+    elapsed:()=>active()?firstListenStationAudio().currentTime:undefined,
+    showingWelcome:()=>active()&&_prevNowKey==='opening',
     openAdmin:()=>{if(!active())return false;openFirstListenStation();return true;},
     metadata:data=>{if(active()&&'mediaSession' in navigator)try{navigator.mediaSession.metadata=new MediaMetadata(data);}catch(_){}},
     subscribe:notify=>{
@@ -6985,6 +6998,8 @@ async function toggleFirstListenStation(){
 async function continueFirstListenStation(expectedEpoch){
   const p=_firstListenPlayback,audio=firstListenStationAudio();
   if(expectedEpoch!==p.epoch||p.phase==='idle')return;
+  ++_fastPollGeneration;
+  if(_prevNowKey==='opening')_prevNowKey='';
   stopFirstListenGuide();
   const epoch=++p.epoch;
   p.intent=true;p.phase='starting';renderFirstListenPlayer();
@@ -7130,6 +7145,8 @@ async function startFirstListen(el){
     if(p.source&&(p.context.state!=='running'||p.unrecoverable))throw new Error('audio_interrupted');
     // Renew this explicit sound check. The server adds its opening only for a
     // fresh installation without heard proof; ordinary Resume always joins live.
+    ++_fastPollGeneration;
+    if(_prevNowKey==='opening')_prevNowKey='';
     audio.pause();audio.removeAttribute('src');audio.load();
     audio.src=`${_base}${FIRST_LISTEN_STREAM}`;
     const playResult=audio.play();
