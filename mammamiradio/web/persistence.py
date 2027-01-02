@@ -168,19 +168,26 @@ def _apply_live_credentials(state: StationState, config, updates: dict[str, str]
         os.environ[env_key] = value
 
     if "ANTHROPIC_API_KEY" in updates:
+        changed = config.anthropic_api_key != updates["ANTHROPIC_API_KEY"]
+        if changed:
+            state.anthropic_key_revision = getattr(state, "anthropic_key_revision", 0) + 1
+        if changed or state.anthropic_key_status != "rejected":
+            state.anthropic_key_status = "unverified"
+            state.anthropic_key_checked_at = 0.0
         config.anthropic_api_key = updates["ANTHROPIC_API_KEY"]
         from mammamiradio.hosts.scriptwriter import reset_provider_backoff
 
         reset_provider_backoff()
         state.anthropic_disabled_until = 0.0
         state.anthropic_last_error = ""
-        # New key: prior verdict is meaningless until re-probed (save_keys schedules it).
-        state.anthropic_key_status = "unverified"
-        state.anthropic_key_checked_at = 0.0
     if "OPENAI_API_KEY" in updates:
+        changed = config.openai_api_key != updates["OPENAI_API_KEY"]
+        if changed:
+            state.openai_key_revision = getattr(state, "openai_key_revision", 0) + 1
+        if changed or state.openai_key_status != "rejected":
+            state.openai_key_status = "unverified"
+            state.openai_key_checked_at = 0.0
         config.openai_api_key = updates["OPENAI_API_KEY"]
-        state.openai_key_status = "unverified"
-        state.openai_key_checked_at = 0.0
         state.openai_disabled_until = 0.0
         state.openai_last_error = ""
         state.openai_blocked_key_hash = ""

@@ -75,6 +75,7 @@ from mammamiradio.web.streamer import (
     StreamPacer,
     _ad_cast_status_payload,
     _apply_loaded_source,
+    _audio_generator,
     _commit_audible_stream_segment,
     _consume_queue_shadow,
     _continuity_reservation_segments,
@@ -5223,6 +5224,79 @@ async def test_fresh_unfinished_audio_generator_prepends_show_before_live_subscr
     assert app.state.station_state.listeners_active == 0
     assert approval_threads and approval_threads[0] != event_loop_thread
     assert read_threads and read_threads[0] != event_loop_thread
+
+
+def _opening_request(tmp_path, monkeypatch, data):
+    app = _make_test_app()
+    app.state.first_listen_cold_install = True
+    clip = tmp_path / "intro.mp3"
+    clip.write_bytes(data)
+    monkeypatch.setattr("mammamiradio.web.streamer.approved_first_listen_show_path", lambda **kwargs: clip)
+    request = SimpleNamespace(app=app, is_disconnected=AsyncMock(return_value=False))
+    return request, app.state.station_state, app.state.stream_hub
+
+
+@pytest.mark.asyncio
+async def test_opening_does_not_wake_the_hub_or_show_a_bookmarked_song(tmp_path, monkeypatch):
+    request, state, hub = _opening_request(tmp_path, monkeypatch, b"hello")
+    state.now_streaming = {"type": "music", "label": "Yesterday", "started": time.time(), "duration_sec": 180}
+    stream = _audio_generator(request)
+    async with _local_client(request.app) as client:
+        idle = await client.get("/public-status")
+        assert await anext(stream) == b"hello"
+        playing = await client.get("/public-status", headers={"If-None-Match": idle.headers["etag"]})
+        assert playing.status_code == 200
+        body = playing.json()
+        assert body["welcome_playing"] and not body["station_resting"]
+        assert body["now_streaming"] == {} and body["current_duration_sec"] is body["current_progress_sec"] is None
+        assert not {"listeners", "listeners_active", "listener_session", "first_listen"} & body.keys()
+        assert "intro.mp3" not in playing.text and state.now_streaming["label"] == "Yesterday"
+        assert (await client.get("/status")).json()["welcome_playing"]
+        assert state.listeners_active == state.listeners_total == hub.delivery_generation == 0
+        assert not hub._listener_arrived.is_set()
+        headers = {"If-None-Match": playing.headers["etag"]}
+        assert (await client.get("/public-status", headers=headers)).status_code == 304
+        live = asyncio.create_task(anext(stream))
+        await asyncio.wait_for(hub._listener_arrived.wait(), 1)
+        joining = (await client.get("/public-status", headers=headers)).json()
+        assert not joining["welcome_playing"] and not joining["station_resting"] and not joining["now_streaming"]
+        state.on_stream_segment(
+            Segment(type=SegmentType.MUSIC, path=Path("music.mp3"), duration_sec=140, metadata={"title": "Today"})
+        )
+        assert await hub.broadcast(b"live") == 1 and await live == b"live"
+        assert state.listeners_active == state.listeners_total == 1
+        another = _audio_generator(request, first_listen=True)
+        assert await anext(another) == b"hello"
+        shared = (await client.get("/public-status")).json()
+        assert shared["welcome_playing"] and shared["now_streaming"]["label"] == "Today"
+        assert shared["current_progress_sec"] >= 0
+        await another.aclose()
+        await stream.aclose()
+        assert (await client.get("/public-status")).json()["station_resting"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_path", ["disconnect", "stop", "close", "unreadable"])
+async def test_opening_clears_on_early_exit(tmp_path, monkeypatch, exit_path):
+    request, state, hub = _opening_request(tmp_path, monkeypatch, b"opening" * 5000)
+    stream = _audio_generator(request)
+    async with _local_client(request.app) as client:
+        assert await anext(stream)
+        assert (await client.get("/public-status")).json()["welcome_playing"]
+        if exit_path == "unreadable":
+            monkeypatch.setattr("mammamiradio.web.streamer._next_first_listen_chunk", MagicMock(side_effect=OSError))
+            live = asyncio.create_task(anext(stream))
+            await asyncio.wait_for(hub._listener_arrived.wait(), 1)
+            assert await hub.broadcast(b"fallback") == 1 and await live == b"fallback"
+        elif exit_path != "close":
+            request.is_disconnected.return_value = exit_path == "disconnect"
+            state.session_stopped = exit_path == "stop"
+            with pytest.raises(StopAsyncIteration):
+                await anext(stream)
+        await stream.aclose()
+        result = (await client.get("/public-status")).json()
+        assert not result["welcome_playing"] and result["station_resting"] is (exit_path != "stop")
+        assert state.listeners_active == 0 and state.listeners_total == int(exit_path == "unreadable")
 
 
 @pytest.mark.asyncio
@@ -15507,6 +15581,74 @@ def test_provider_health_distinguishes_quota_401_from_rejected_key(reason, key_s
     assert health["quota_exhausted"] is quota_exhausted
     assert health["key_status"] == key_status
     assert health["last_error"] == reason
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["anthropic", "openai"])
+async def test_provider_health_keeps_refused_script_key_degraded_after_backoff(provider, monkeypatch):
+    from mammamiradio.web.persistence import _apply_live_credentials
+
+    app = _make_test_app()
+    config, state = app.state.config, app.state.station_state
+    setattr(config, f"{provider}_api_key", "placeholder")
+    setattr(state, f"{provider}_key_status", "rejected")
+    setattr(state, f"{provider}_disabled_until", time.time() - 1)
+    async with _local_client(app) as client:
+        for route in ("/status", "/api/capabilities"):
+            response = await client.get(route)
+            health = response.json()["provider_health"][provider]
+            assert health["degraded"] and health["retry_after_s"] == 0
+            assert health["key_status"] == "rejected" and "placeholder" not in response.text
+        assert response.json()["capabilities"][f"{provider}_degraded"]
+        runtime = (await _runtime_status(client))["providers"]["script_provider"]
+        assert runtime["current_provider"] == "stock" and runtime["recovery_mode"] == "action_required"
+        public = await client.get("/public-status")
+        assert "provider_health" not in public.text and "key_status" not in public.text
+        assert not public.json()["capabilities"]["anthropic_degraded"]
+        setattr(state, f"{provider}_disabled_until", time.time() + 60)
+        timer = (await client.get("/public-status")).json()["capabilities"]["anthropic_degraded"]
+        assert timer is (provider == "anthropic")
+        setattr(state, f"{provider}_disabled_until", 0.0)
+        setattr(state, f"{provider}_key_status", "valid")
+        assert not (await client.get("/status")).json()["provider_health"][provider]["degraded"]
+        env_key = f"{provider.upper()}_API_KEY"
+        monkeypatch.setenv(env_key, "placeholder")
+        setattr(state, f"{provider}_disabled_until", time.time() + 45)
+        _apply_live_credentials(state, config, {env_key: "placeholder"})
+        assert getattr(state, f"{provider}_key_status") == "unverified"
+
+
+@pytest.mark.asyncio
+async def test_refusal_preserves_second_key_checks_and_last_audible_route():
+    app = _make_test_app()
+    config, state = app.state.config, app.state.station_state
+    config.anthropic_api_key, config.openai_api_key = "primary", "backup"
+    state.anthropic_key_status = "rejected"
+    state.update_runtime_provider(
+        "script_provider",
+        current_provider="openai",
+        primary_provider="anthropic",
+        fallback_active=True,
+        reason="anthropic_auth_failed",
+    )
+    async with _local_client(app) as client:
+        with patch("mammamiradio.web.streamer._provider_probe_in_flight", return_value=True):
+            pending = (await client.get("/api/capabilities")).json()["guided_setup"]["ai_hosts"]
+            assert pending["status"] == "checking"
+        result = (await client.get("/api/capabilities")).json()["guided_setup"]["ai_hosts"]
+        assert result["action"] == "check_ai_connection"
+        state.openai_key_status = "valid"
+        fallback = (await _runtime_status(client))["providers"]["script_provider"]["latest_observation"]
+        assert fallback["current_provider"] == "openai" and fallback["recovery_mode"] == "action_required"
+        state.anthropic_key_status = "valid"
+        provider = (await _runtime_status(client))["providers"]["script_provider"]
+        latest = provider["latest_observation"]
+        assert provider["current_provider"] == "openai" and latest["current_provider"] == "anthropic"
+        assert not latest["action_guidance"]
+        state.runtime_provider_state["script_provider"]["reason"] = "anthropic_transient"
+        state.openai_key_status = "rejected"
+        recovered = (await _runtime_status(client))["providers"]["script_provider"]
+        assert recovered["latest_observation"]["current_provider"] == "anthropic"
 
 
 def test_provider_health_marks_voice_cooldown_separately_from_session_disable():

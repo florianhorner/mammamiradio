@@ -866,7 +866,7 @@ def _public_now_streaming_payload(now_streaming: dict | None) -> dict:
     return payload
 
 
-def _status_now_playback(now_streaming: dict, now_ts: float) -> dict:
+def _status_now_playback(now_streaming: dict, now_ts: float, *, resting: bool = False) -> dict:
     duration_sec = _duration_sec_from_payload(now_streaming)
     public_now_streaming = _public_now_streaming_payload(now_streaming)
     if not now_streaming:
@@ -875,8 +875,10 @@ def _status_now_playback(now_streaming: dict, now_ts: float) -> dict:
             "current_progress_sec": None,
             "current_duration_sec": None,
         }
-    started = now_streaming.get("started")
-    progress_sec = max(0.0, now_ts - started) if isinstance(started, int | float) and started > 0 else None
+    started = _finite_timestamp(now_streaming.get("started"))
+    progress_sec = max(0.0, now_ts - started) if started and not resting else None
+    if progress_sec is not None and duration_sec is not None and progress_sec > duration_sec:
+        progress_sec = duration_sec if progress_sec <= duration_sec + 5 else None
     return {
         "now_streaming": public_now_streaming,
         "current_progress_sec": round(progress_sec, 1) if progress_sec is not None else None,
@@ -895,7 +897,8 @@ def normalize_public_status_json(payload: dict) -> dict:
 def public_status_etag(payload: dict) -> str:
     """Hash public facts only, keeping displayed minute ages so resets refresh."""
     normalized = normalize_public_status_json(payload)
-    normalized.pop("current_progress_sec", None)
+    if "current_progress_sec" in normalized:
+        normalized["current_progress_sec"] = normalized["current_progress_sec"] is not None
     normalized.pop("uptime_sec", None)
     runtime_health = normalized.get("runtime_health")
     if isinstance(runtime_health, dict):

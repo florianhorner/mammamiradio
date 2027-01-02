@@ -919,9 +919,13 @@ and `ELEVENLABS_API_KEY`.
   `provider_health.{anthropic,openai,azure_speech,elevenlabs_tts}.key_status`. Each is
   `"unverified"` (not yet checked, or a non-auth probe error such as quota/rate-limit/network),
   `"valid"`, or `"rejected"` (the provider actively refused the key with a 401).
-- A `"rejected"` key reads in the Engine Room as a persistent **key not working — replace key**
-  state, distinct from the transient time-based `anthropic_degraded` "suspended" fallback. When a
-  rejected key is the only configured LLM key, `capabilities.next_step` steers toward replacing it.
+- A writing request can also confirm or rule out a key problem. If the service
+  refuses the key, Engine Room shows **key not working** until you change the
+  key or the service accepts it. Admin `provider_health` keeps `degraded` true
+  even after `retry_after_s` reaches zero. A temporary overload clears when
+  the retry period ends. The public `anthropic_degraded` flag still reports
+  only that period, not the key verdict. If the only writing key fails,
+  `next_step` points to replacing it.
 - Admin capabilities and provider health expose `provider_probe_in_flight`. An unverified key
   reads as **Checking** only while a probe is active; an inconclusive completed probe asks the
   operator to check the AI connection again. OpenAI script failures have their own bounded

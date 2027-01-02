@@ -1731,8 +1731,10 @@ class StationState:
     # means not-yet-checked or a non-auth probe failure (quota/rate-limit/network).
     anthropic_key_status: KeyStatus = "unverified"
     anthropic_key_checked_at: float = 0.0
+    anthropic_key_revision: int = 0
     openai_key_status: KeyStatus = "unverified"
     openai_key_checked_at: float = 0.0
+    openai_key_revision: int = 0
     # Listener connection telemetry.  The hub is authoritative for membership;
     # listener_session is the identity-free station epoch used by prompts and
     # persona receipts.

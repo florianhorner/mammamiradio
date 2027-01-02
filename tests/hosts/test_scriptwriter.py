@@ -76,6 +76,8 @@ from mammamiradio.hosts.scriptwriter import (
     write_transition,
 )
 from mammamiradio.release_campaign import ReleaseBeatOffer
+from mammamiradio.web.persistence import _apply_live_credentials
+from mammamiradio.web.streamer import _provider_health_snapshot
 from tests.home_fixtures import SYNTHETIC_BINDINGS
 
 
@@ -4549,6 +4551,154 @@ async def test_auth_failure_is_memoized_and_skips_repeated_anthropic_calls(confi
     assert mock_client.messages.create.await_count == 1
     assert state.anthropic_disabled_until > 0
     assert state.anthropic_auth_failures == 1
+
+
+@pytest.fixture
+def writer(config, state, monkeypatch):
+    config.openai_api_key = "backup"
+    client = _mock_anthropic_response('{"ok":"primary"}').return_value
+    client.with_options.return_value = client
+    client.messages.create.return_value.usage = None
+    backup = _mock_openai_response('{"ok":"fallback"}')
+    monkeypatch.setattr(scriptwriter_module, "_get_client", lambda key: client)
+    monkeypatch.setattr(scriptwriter_module, "_get_openai_client", lambda key: backup)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "")
+
+    async def write():
+        return await scriptwriter_module._generate_json_response(
+            prompt="p", config=config, state=state, model="test", max_tokens=100, caller="banter"
+        )
+
+    return write, client.messages.create
+
+
+@pytest.mark.asyncio
+async def test_auth_rejection_stays_visible_after_backoff_until_key_changes(config, state, monkeypatch, writer):
+    write, send = writer
+    send.side_effect = _anthropic_status_error(anthropic.AuthenticationError, 401, message="private error body")
+    assert await write() == {"ok": "fallback"}
+    assert state.anthropic_key_status == "rejected"
+    assert "private error body" not in state.anthropic_last_error
+    assert _provider_health_snapshot(config, state)["anthropic"]["retry_after_s"] > 0
+    after = state.anthropic_disabled_until + 60
+    monkeypatch.setattr(scriptwriter_module.time, "time", lambda: after)
+    health = _provider_health_snapshot(config, state)["anthropic"]
+    assert health["degraded"] and health["retry_after_s"] == 0 and health["key_status"] == "rejected"
+    send.side_effect = ConnectionError()
+    assert await write() == {"ok": "fallback"}
+    assert state.anthropic_key_status == "rejected"
+    _apply_live_credentials(state, config, {"ANTHROPIC_API_KEY": "other"})
+    assert state.anthropic_key_status == "unverified"
+    send.side_effect = None
+    assert await write() == {"ok": "primary"}
+    assert state.anthropic_key_status == "valid"
+    assert not _provider_health_snapshot(config, state)["anthropic"]["degraded"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["refused", "accepted"])
+async def test_in_flight_verdict_never_lands_on_a_replacement_key(config, state, writer, outcome):
+    write, send = writer
+    denied = _anthropic_status_error(anthropic.AuthenticationError, 401)
+    busy = _anthropic_status_error(anthropic.RateLimitError, 429)
+
+    async def old_reply(**kwargs):
+        _apply_live_credentials(state, config, {"ANTHROPIC_API_KEY": "other"})
+        state.anthropic_key_status = "valid"
+        send.side_effect = busy if outcome == "refused" else denied
+        assert await write() == {"ok": "fallback"}
+        if outcome == "refused":
+            raise denied
+        return send.return_value
+
+    send.side_effect = old_reply
+    assert await write() == {"ok": "fallback" if outcome == "refused" else "primary"}
+    assert state.anthropic_key_status == ("valid" if outcome == "refused" else "rejected")
+    assert state.anthropic_auth_failures == int(outcome == "accepted")
+    assert scriptwriter_module._anthropic_auth_blocked_key == "other"
+    assert scriptwriter_module._anthropic_auth_blocked_until == state.anthropic_disabled_until
+    assert state.anthropic_disabled_until > scriptwriter_module.time.time()
+    assert await write() == {"ok": "fallback"}
+    assert send.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_old_refusal_cannot_block_a_working_replacement(config, state, writer):
+    write, send = writer
+
+    async def old_reply(**kwargs):
+        config.anthropic_api_key = "other"
+        state.anthropic_key_status = "valid"
+        raise _anthropic_status_error(anthropic.AuthenticationError, 401)
+
+    send.side_effect = old_reply
+    assert await write() == {"ok": "fallback"}
+    assert state.anthropic_key_status == "valid"
+    assert state.anthropic_disabled_until == state.anthropic_auth_failures == 0
+    assert not scriptwriter_module._anthropic_auth_blocked_key
+
+
+@pytest.mark.asyncio
+async def test_transient_overload_health_recovers_after_backoff(config, state, monkeypatch, writer):
+    write, send = writer
+    send.side_effect = _anthropic_status_error(anthropic.RateLimitError, 429, message="request 4012")
+    assert await write() == {"ok": "fallback"}
+    assert state.anthropic_key_status == "unverified"
+    assert _provider_health_snapshot(config, state)["anthropic"]["degraded"]
+    monkeypatch.setattr(scriptwriter_module.time, "time", lambda: state.anthropic_disabled_until + 1)
+    assert not _provider_health_snapshot(config, state)["anthropic"]["degraded"]
+
+
+@pytest.mark.asyncio
+async def test_same_key_warning_clears_on_acceptance_not_resave(config, state, writer):
+    write, send = writer
+    config.openai_api_key = ""
+    send.side_effect = _anthropic_status_error(anthropic.AuthenticationError, 401)
+    with pytest.raises(anthropic.AuthenticationError):
+        await write()
+    _apply_live_credentials(state, config, {"ANTHROPIC_API_KEY": config.anthropic_api_key})
+    assert state.anthropic_key_status == "rejected"
+    send.side_effect = None
+    assert await write() == {"ok": "primary"}
+    assert state.anthropic_key_status == "valid"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accepted", [True, False])
+async def test_openai_reply_before_two_key_changes_cannot_touch_new_block(config, state, monkeypatch, accepted):
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    config.anthropic_api_key, config.openai_api_key = "", "original"
+    request = httpx2.Request("POST", "https://api.openai.test/")
+    client = _mock_openai_response('{"ok":true}')
+    deadline = scriptwriter_module.time.time() + 90
+
+    def reply(**kwargs):
+        for key in ("other", "original"):
+            _apply_live_credentials(state, config, {"OPENAI_API_KEY": key})
+        state.openai_key_status = "rejected" if accepted else "valid"
+        state.openai_disabled_until = deadline
+        state.openai_blocked_key_hash = scriptwriter_module._openai_key_fingerprint(config.openai_api_key)
+        if not accepted:
+            raise openai.AuthenticationError("denied", response=httpx2.Response(401, request=request), body={})
+        return _openai_completion('{"ok":true}')
+
+    client.chat.completions.create.side_effect = reply
+    monkeypatch.setattr(scriptwriter_module, "_get_openai_client", lambda key: client)
+    if accepted:
+        assert await _call_openai_script(config, state) == {"ok": True}
+    else:
+        with pytest.raises(openai.AuthenticationError):
+            await _call_openai_script(config, state)
+    assert state.openai_key_status == ("rejected" if accepted else "valid")
+    assert state.openai_disabled_until == deadline and state.openai_blocked_key_hash
+
+
+def test_writer_auth_classification_distinguishes_status_from_incidental_text():
+    refused = scriptwriter_module._is_anthropic_auth_error
+    assert refused(RuntimeError("HTTP 401"))
+    assert not refused(TimeoutError("HTTP 401"))
+    assert not refused(RuntimeError("request number 4012"))
+    assert not refused(_anthropic_status_error(anthropic.PermissionDeniedError, 403, message="unauthorized"))
 
 
 @pytest.mark.asyncio

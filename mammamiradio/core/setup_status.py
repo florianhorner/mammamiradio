@@ -128,6 +128,13 @@ def home_context_availability(config: StationConfig, state: StationState) -> Hom
     )
 
 
+def _writer_retrying(health: dict) -> bool:
+    return any(
+        entry.get("degraded") and entry.get("key_status") != "rejected"
+        for entry in (health.get("anthropic", {}), health.get("openai", {}))
+    )
+
+
 def _llm_key_status(config: StationConfig, provider_health: dict | None = None) -> str:
     has_anthropic = bool(config.anthropic_api_key)
     has_openai = bool(config.openai_api_key)
@@ -149,7 +156,7 @@ def _llm_key_status(config: StationConfig, provider_health: dict | None = None) 
     configured_statuses = [status for status in statuses if status is not None]
     if configured_statuses and all(status == "rejected" for status in configured_statuses):
         return "rejected"
-    if any(provider_health.get(provider, {}).get("degraded") for provider in ("anthropic", "openai")):
+    if _writer_retrying(provider_health):
         return "degraded"
     if "unverified" in statuses and provider_health.get("probe_in_flight"):
         return "checking"
@@ -471,9 +478,7 @@ def build_guided_setup(
     home_ready = home_availability.home_context_ready
     stream_status = _stream_status(config, state, golden_path)
     ai_status = _llm_key_status(config, provider_health)
-    ai_retrying = ai_status == "degraded" and any(
-        (provider_health or {}).get(provider, {}).get("degraded") for provider in ("anthropic", "openai")
-    )
+    ai_retrying = ai_status == "degraded" and _writer_retrying(provider_health or {})
     home_status = _legacy_home_context_status(has_llm, home_availability)
 
     source_readiness = dict(golden_path.get("source_readiness") or {}) if isinstance(golden_path, dict) else {}

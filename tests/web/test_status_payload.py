@@ -231,6 +231,30 @@ def test_status_now_playback_redacts_internal_metadata_and_reports_progress():
     assert payload["now_streaming"]["metadata"] is not now_streaming["metadata"]
 
 
+def test_status_now_playback_never_counts_past_the_segment_length():
+    track = {"started": 100.0, "metadata": {"duration_ms": 347_000}}
+    for seconds, expected in ((-1, 0), (349, 347), (352, 347), (352.1, None), (3316, None)):
+        status = status_payload._status_now_playback(track, 100 + seconds)
+        assert status["current_duration_sec"] == 347
+        assert status["current_progress_sec"] == expected
+
+
+def test_status_now_playback_withholds_progress_while_resting():
+    track = {"title": "Yesterday", "started": 100.0, "duration_sec": 347, "metadata": {}}
+    status = status_payload._status_now_playback(track, 125, resting=True)
+    assert status["current_duration_sec"] == 347
+    assert status["current_progress_sec"] is None and status["now_streaming"] == track
+
+
+def test_progress_becoming_unknown_invalidates_the_cached_clock():
+    track = {"started": 100, "duration_sec": 12}
+    tags = [status_payload.public_status_etag(status_payload._status_now_playback(track, t)) for t in (101, 117, 118)]
+    assert tags[0] == tags[1] != tags[2]
+    for invalid in (None, True, 0, math.inf, math.nan):
+        track["started"] = invalid
+        assert status_payload._status_now_playback(track, 108)["current_progress_sec"] is None
+
+
 def test_status_now_playback_exposes_only_safe_provider_attribution():
     attribution = {
         "provider": "jamendo",

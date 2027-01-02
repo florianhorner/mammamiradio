@@ -21,6 +21,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BASE_CSS = REPO_ROOT / "mammamiradio" / "web" / "static" / "base.css"
 LISTENER_CSS = REPO_ROOT / "mammamiradio" / "web" / "static" / "listener.css"
@@ -803,6 +805,57 @@ def test_listener_progress_text_cannot_outrun_its_own_duration() -> None:
     assert "durationSec" in source and re.search(r"Math\.min|<=|<", source), (
         "renderProgress must bound elapsed against durationSec."
     )
+
+
+def test_listener_clears_rendered_progress_when_status_withholds_it() -> None:
+    js = LISTENER_JS.read_text(encoding="utf-8")
+    reset = js[js.index("state.currentProgressMs = 0;") : js.index("_statusEtag = responseEtag")]
+    assert "state.segmentDurationMs = 0;" in reset
+    assert "_stopProgressTicker();" in reset
+    assert "renderProgress(0, 0);" in reset
+
+
+def test_listener_refreshes_the_programme_on_start_and_cached_status() -> None:
+    js = LISTENER_JS.read_text(encoding="utf-8")
+    direct = js[js.index("function startStream(") : js.index("function stopStream(")]
+    parent = js[js.index("playbackHost.subscribe(") : js.index("window.addEventListener('pagehide', release")]
+    cached = js[js.index("if (r.status === 304)") : js.index("_renderLocalStatusClocks();")]
+    for transition in (direct, parent, cached):
+        assert "renderProgramme(" in transition
+    programme = js[js.index("function renderProgramme(") : js.index("function renderNowPlayingStrip(")]
+    assert "welcome_playing" in programme and "station_resting" in programme
+    assert "renderPalinsesto(" in programme and "renderProgress(0, 0)" in programme
+    assert "!starting && !status.station_resting && (welcome || buffered)" in programme
+    assert "if (starting) ++_statusPollGeneration;" in programme
+    assert "snapshot.phase === 'starting' && !state.wantsPlay" in parent
+    assert "if (starting) renderProgramme(true);" in parent
+    assert "stopStream()" not in programme
+
+
+def test_welcome_handoff_updates_background_metadata_without_announcing_a_song() -> None:
+    js = LISTENER_JS.read_text(encoding="utf-8")
+    poll = js[js.index("function _statusPollDelayMs(") : js.index("function _clearStatusPollTimer(")]
+    assert "document.hidden" in poll and "welcomeRemainingMs()" in poll
+    assert "region.textContent = isMusic && identity.title" in js
+    assert "immediate: !document.hidden || state.isPlaying" in js
+    assert "playbackHost?.showingWelcome?.()" in js
+    admin = LISTENER_HTML.with_name("admin.html").read_text(encoding="utf-8")
+    for action in ("startFirstListen", "continueFirstListenStation"):
+        start = admin.index(f"async function {action}(")
+        assert "if(_prevNowKey==='opening')_prevNowKey='';" in admin[start : admin.index("audio.load()", start)]
+        assert "++_fastPollGeneration;" in admin[start : admin.index("audio.load()", start)]
+
+
+@pytest.mark.requires_ffmpeg
+def test_welcome_clock_matches_both_packaged_openings() -> None:
+    from mammamiradio.audio.normalizer import probe_duration_sec
+    from mammamiradio.core.first_listen_show import approved_first_listen_show_path
+
+    clock = re.search(r"WELCOME_SECONDS = playbackHost \? ([\d.]+) : ([\d.]+);", LISTENER_JS.read_text())
+    assert clock
+    for english, seconds in zip((True, False), clock.groups(), strict=True):
+        path = approved_first_listen_show_path(english=english)
+        assert path is not None and probe_duration_sec(path) == pytest.approx(float(seconds), abs=0.01)
 
 
 def _read_base_css() -> str:

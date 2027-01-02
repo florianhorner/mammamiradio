@@ -951,11 +951,15 @@ def reset_provider_backoff() -> None:
 
 def _is_anthropic_auth_error(exc: Exception) -> bool:
     """Best-effort auth failure detection for Anthropic SDK/runtime variants."""
+    if (status := getattr(exc, "status_code", None)) is not None:
+        return status == 401
+    if isinstance(exc, (TimeoutError, ConnectionError, anthropic.APIConnectionError, json.JSONDecodeError)):
+        return False
     exc_type = type(exc).__name__.lower()
     text = str(exc).lower()
-    if "auth" in exc_type:
+    if "auth" in exc_type or re.match(r"^(?:http\s+|error code:\s*)?401\b", text):
         return True
-    return "invalid x-api-key" in text or "authentication_error" in text or "unauthorized" in text or "401" in text
+    return "invalid x-api-key" in text or "authentication_error" in text or "unauthorized" in text
 
 
 def _is_anthropic_transient_error(exc: Exception) -> bool:
@@ -1014,6 +1018,10 @@ def _anthropic_blocked_fallback_reason() -> str:
     return "anthropic_auth_blocked"
 
 
+def _writer_error(exc: Exception, key: str) -> Exception:
+    return RuntimeError("Writing request failed") if key and key in str(exc) else exc
+
+
 def _trip_anthropic_circuit_and_fallback(
     exc: Exception,
     *,
@@ -1037,12 +1045,14 @@ def _trip_anthropic_circuit_and_fallback(
     _anthropic_block_expired_logged = False
     state.anthropic_disabled_until = _anthropic_auth_blocked_until
     state.anthropic_last_error_at = time.time()
-    state.anthropic_last_error = f"{type(exc).__name__}: {exc}"
+    state.anthropic_last_error = f"{type(exc).__name__}: {reason}"
     if count_auth_failure:
         state.anthropic_auth_failures += 1
+        state.anthropic_key_status = "rejected"
+        state.anthropic_key_checked_at = state.anthropic_last_error_at
     if not config.openai_api_key:
-        raise exc
-    logger.warning(log_message, backoff_seconds, exc)
+        raise _writer_error(exc, config.anthropic_api_key) from None
+    logger.warning(log_message, backoff_seconds, type(exc).__name__)
 
 
 def _get_anthropic_attempt_lock() -> asyncio.Lock:
@@ -1188,8 +1198,10 @@ async def _generate_json_response(
                     _t_anthropic = time.perf_counter()
                     _anthropic_stop_reason: str | None = None
                     _anthropic_in = _anthropic_out = 0
+                    request_key = config.anthropic_api_key
+                    revision = state.anthropic_key_revision
                     try:
-                        client = _get_client(config.anthropic_api_key)
+                        client = _get_client(request_key)
                         create_kwargs: dict[str, Any] = {
                             "model": model,
                             "max_tokens": current_max_tokens,
@@ -1205,6 +1217,10 @@ async def _generate_json_response(
                             client.with_options(max_retries=0).messages.create(**create_kwargs),
                             timeout=_attempt_timeout(current_max_tokens),
                         )
+                        current = request_key == config.anthropic_api_key and revision == state.anthropic_key_revision
+                        if current:
+                            state.anthropic_key_status = "valid"
+                            state.anthropic_key_checked_at = time.time()
                         # Read stop_reason before indexing content: a max_tokens cut can
                         # return an empty content list, which would raise IndexError below
                         # and lose the truncation signal if captured after.
@@ -1222,7 +1238,7 @@ async def _generate_json_response(
                             _anthropic_auth_blocked_key == config.anthropic_api_key
                             and (not _anthropic_blocked_model or _anthropic_blocked_model == model or block_expired)
                         )
-                        if clears_current_block:
+                        if current and clears_current_block:
                             state.anthropic_disabled_until = 0.0
                             state.anthropic_last_error = ""
                             _anthropic_auth_blocked_key = ""
@@ -1275,8 +1291,10 @@ async def _generate_json_response(
                         )
                         # Decide the retry BEFORE the no-OpenAI-key raise below can fire:
                         # an Anthropic-only install must still get its escalated retry.
+                        current = request_key == config.anthropic_api_key and revision == state.anthropic_key_revision
                         will_retry = (
-                            _max_tokens_truncated
+                            current
+                            and _max_tokens_truncated
                             and attempt < _ANTHROPIC_MAX_TOKENS_RETRY_LIMIT
                             and time.monotonic() < deadline
                         )
@@ -1303,8 +1321,13 @@ async def _generate_json_response(
                             input_tokens=_anthropic_in,
                             output_tokens=_anthropic_out,
                             duration_ms=int((time.perf_counter() - _t_anthropic) * 1000),
-                            openai_fallback=not will_retry,
+                            openai_fallback=not will_retry and bool(config.openai_api_key),
                         )
+                        if not current:
+                            if not config.openai_api_key:
+                                raise _writer_error(exc, request_key) from None
+                            fallback_reason = "anthropic_exception"
+                            break
                         if will_retry:
                             escalated = round(current_max_tokens * _ANTHROPIC_MAX_TOKENS_ESCALATION_FACTOR)
                             logger.warning(
@@ -1331,7 +1354,7 @@ async def _generate_json_response(
                             fallback_reason = "anthropic_auth_failed"
                         elif _is_anthropic_transient_error(exc):
                             if not config.openai_api_key:
-                                raise
+                                raise _writer_error(exc, request_key) from None
                             transient_scope = model if getattr(exc, "status_code", None) == 429 else ""
                             _trip_anthropic_circuit_and_fallback(
                                 exc,
@@ -1377,7 +1400,7 @@ async def _generate_json_response(
                             fallback_reason = "anthropic_nonretryable"
                         else:
                             if not config.openai_api_key:
-                                raise
+                                raise _writer_error(exc, request_key) from None
                             if _max_tokens_truncated:
                                 fallback_reason = "anthropic_max_tokens_truncated"
                                 logger.warning(
@@ -1387,7 +1410,7 @@ async def _generate_json_response(
                                 )
                             else:
                                 fallback_reason = "anthropic_exception"
-                                logger.warning("Anthropic %s, falling back to OpenAI: %s", type(exc).__name__, exc)
+                                logger.warning("Anthropic %s, falling back to OpenAI", type(exc).__name__)
                         break
             if truncated_prior_attempt or fallback_reason == "anthropic_max_tokens_truncated":
                 # Attempt 0 proved the content is long — the OpenAI fallback
@@ -1398,6 +1421,7 @@ async def _generate_json_response(
                 final_anthropic_max_tokens = current_max_tokens
 
     openai_key = config.openai_api_key or os.getenv("OPENAI_API_KEY", "")
+    openai_revision = state.openai_key_revision
     if not openai_key:
         raise RuntimeError("No LLM API key configured for script generation")
     if state.openai_blocked_key_hash and state.openai_blocked_key_hash != _openai_key_fingerprint(openai_key):
@@ -1477,11 +1501,15 @@ async def _generate_json_response(
         except Exception as exc:
             if (
                 isinstance(exc, (openai.APIStatusError, openai.APIConnectionError, TimeoutError))
+                and openai_revision == state.openai_key_revision
                 and (config.openai_api_key or os.getenv("OPENAI_API_KEY", "")) == openai_key
             ):
                 _trip_openai_script_circuit(state, openai_key, exc)
-            raise
-        if (config.openai_api_key or os.getenv("OPENAI_API_KEY", "")) == openai_key:
+            raise _writer_error(exc, openai_key) from None
+        if (
+            openai_revision == state.openai_key_revision
+            and (config.openai_api_key or os.getenv("OPENAI_API_KEY", "")) == openai_key
+        ):
             state.openai_disabled_until = 0.0
             state.openai_last_error = ""
             state.openai_blocked_key_hash = ""

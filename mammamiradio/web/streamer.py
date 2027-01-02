@@ -3918,9 +3918,16 @@ def _script_provider_status(
 ) -> dict:
     anthropic_degraded = bool(provider_health.get("anthropic", {}).get("degraded"))
     saved = state.runtime_provider_state.get("script_provider", {}) if use_runtime_observation else {}
+    if saved.get("reason") in {"anthropic_auth_failed", "anthropic_auth_blocked"} and (
+        state.anthropic_key_status == "valid" or state.anthropic_key_revision
+    ):
+        saved = {}
     if config.anthropic_api_key:
         primary = "anthropic"
         saved_current = str(saved.get("current_provider") or "")
+        primary_ready = state.anthropic_key_status == "valid" and not anthropic_degraded
+        if primary_ready and saved_current == "openai" and state.openai_key_status == "rejected":
+            saved_current = ""
         saved_fallback = bool(saved.get("fallback_active", False))
         if saved_current and (saved_fallback or saved_current != primary):
             current = saved_current
@@ -3956,7 +3963,20 @@ def _script_provider_status(
     recovery_mode: str | None = None
     retry_in_seconds: int | None = None
     action_guidance = ""
-    if fallback_active:
+    rejected = [
+        name
+        for name in ("anthropic", "openai")
+        if name in (primary, current) and provider_health.get(name, {}).get("key_status") == "rejected"
+    ]
+    if rejected:
+        backup = config.openai_api_key and not provider_health["openai"]["degraded"]
+        current = "openai" if primary == "anthropic" and backup else "stock"
+        fallback_active = True
+        recovery_mode = "action_required"
+        writers = " and ".join(_runtime_provider_label(name) for name in rejected)
+        reason = f"{writers} did not accept the writing {'keys' if len(rejected) > 1 else 'key'}"
+        action_guidance = f"Replace the {writers} {'keys' if len(rejected) > 1 else 'key'} in First Listen"
+    elif fallback_active:
         if state.anthropic_disabled_until > time.time():
             recovery_mode = "circuit_breaker"
             _r = provider_health.get("anthropic", {}).get("retry_after_s")
@@ -5353,7 +5373,7 @@ def _provider_health_snapshot(config, state: StationState) -> dict:
     return {
         "anthropic": {
             "configured": anthropic_configured,
-            "degraded": anthropic_degraded,
+            "degraded": anthropic_degraded or (anthropic_configured and state.anthropic_key_status == "rejected"),
             "retry_after_s": retry_after,
             "last_error": state.anthropic_last_error if anthropic_degraded else "",
             "auth_failures": state.anthropic_auth_failures,
@@ -5362,7 +5382,7 @@ def _provider_health_snapshot(config, state: StationState) -> dict:
         # Keep OpenAI script-key and speech-breaker verdicts separate.
         "openai": {
             "configured": bool(config.openai_api_key),
-            "degraded": openai_degraded,
+            "degraded": openai_degraded or (bool(config.openai_api_key) and state.openai_key_status == "rejected"),
             "retry_after_s": openai_retry_after,
             "last_error": state.openai_last_error if openai_degraded else "",
             "key_status": state.openai_key_status,
@@ -5708,6 +5728,8 @@ class LiveStreamHub:
         # while it is still reading the current segment, rather than letting a
         # new listener inherit an old pacing origin.
         self._delivery_generation = 0
+        self.welcome_streams = 0
+        self.waiting_for_audio = False
         self._state: StationState | None = None
         # Set by subscribe() so the playback loop wakes the instant a listener
         # connects to an empty room, instead of sleeping out a fixed poll. Bound
@@ -5729,6 +5751,7 @@ class LiveStreamHub:
         self._listeners[listener_id] = queue
         if room_was_empty:
             self._delivery_generation += 1
+            self.waiting_for_audio = True
         active = len(self._listeners)
         logger.info("Listener connected (%d active)", active)
         if self._state is not None:
@@ -5788,6 +5811,8 @@ class LiveStreamHub:
             self.unsubscribe(listener_id)
         if slow_listeners and self._state is not None:
             self._state.record_slow_listener_drops(len(slow_listeners))
+        if accepted:
+            self.waiting_for_audio = False
         return accepted
 
     def close(self) -> None:
@@ -7700,6 +7725,7 @@ async def _audio_generator(request: Request, *, first_listen: bool = False, prel
         if await request.is_disconnected():
             return
         logger.info("First Listen client prelude: %s", show_path.name)
+        welcoming = False
         try:
             # Keep a small decoder cushion so WebKit can start immediately,
             # while bounding the backlog instead of sending the whole opening.
@@ -7711,6 +7737,9 @@ async def _audio_generator(request: Request, *, first_listen: bool = False, prel
                     return
                 if chunk is None:
                     break
+                if not welcoming:
+                    hub.welcome_streams += 1
+                    welcoming = True
                 yield chunk
                 # The prelude is audio a listener accepted, so it counts as air.
                 # Pacing it in real time means nobody reaches the hub for ~23s on
@@ -7730,6 +7759,9 @@ async def _audio_generator(request: Request, *, first_listen: bool = False, prel
             # an unreadable installation falls through to the normal instant-
             # audio ladder instead of terminating the speaker request.
             logger.warning("First Listen client prelude became unreadable; joining live station", exc_info=True)
+        finally:
+            if welcoming:
+                hub.welcome_streams -= 1
         if await request.is_disconnected() or state.session_stopped:
             return
 
@@ -8676,9 +8708,6 @@ async def capabilities(request: Request, _: None = Depends(require_admin_access)
     capabilities["anthropic_retry_after_s"] = provider_health["anthropic"]["retry_after_s"]
     capabilities["openai_degraded"] = provider_health["openai"]["degraded"]
     capabilities["openai_retry_after_s"] = provider_health["openai"]["retry_after_s"]
-    # Tri-state key-validation verdict ("unverified" | "valid" | "rejected"), distinct
-    # from the time-based `anthropic_degraded`. Lets the admin show a persistent
-    # "key not working" state WITHOUT waiting for a banter segment to 401.
     capabilities["anthropic_key_status"] = provider_health["anthropic"]["key_status"]
     capabilities["openai_key_status"] = provider_health["openai"]["key_status"]
     # If a configured key was actively refused and nothing else is confirmed working,
@@ -12395,7 +12424,14 @@ def _public_status_payload(request: Request) -> dict:
         ):
             ha_moments = None
 
-    playback = _status_now_playback(state.now_streaming, now_ts)
+    hub = request.app.state.stream_hub
+    live = state.listeners_active > 0
+    welcome = not state.session_stopped and hub.welcome_streams > 0
+    resting = not (live or welcome or state.session_stopped)
+    joining = hub.waiting_for_audio if live else welcome
+    playback = _status_now_playback(
+        {} if joining else state.now_streaming, now_ts, resting=resting or state.session_stopped
+    )
     return {
         "station": config.display_station_name,
         "identity": _serialize_identity(config),
@@ -12408,6 +12444,8 @@ def _public_status_payload(request: Request) -> dict:
         "golden_path": _golden_path_status(config, state),
         "runtime_health": runtime_health,
         "session_stopped": state.session_stopped,
+        "station_resting": resting,
+        "welcome_playing": welcome,
         "stream_log": [_serialize_stream_log_entry(e) for e in state.stream_log],
         "upcoming": upcoming,
         "upcoming_mode": upcoming_mode,
@@ -12438,7 +12476,7 @@ def _public_status_payload(request: Request) -> dict:
             "anthropic_key": bool(config.anthropic_api_key),
             "openai": bool(config.openai_api_key),
             "ha": ha_capable,
-            "anthropic_degraded": _provider_health_snapshot(config, state)["anthropic"]["degraded"],
+            "anthropic_degraded": bool(config.anthropic_api_key) and state.anthropic_disabled_until > now_ts,
         },
         # Cross-page invariant facts (must match admin /status exactly).
         "uptime_sec": uptime_sec,
